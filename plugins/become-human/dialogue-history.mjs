@@ -1,6 +1,7 @@
 import {developmentInput} from './knowledge-signals.mjs';
-import {agentExperienceRisk,careKnowledgeRisk,ownerAttributionRisk} from './learning.mjs';
-import {replyPressureRisk,outboundReplyRoleRisk} from './social.mjs';
+import {contactOwnerSourcesUsable} from './topic-memory.mjs';
+import {admittedOwnerSource} from './domain.mjs';
+
 
 const textOf=message=>(message?.content??[]).filter(part=>part.type==='text').map(part=>part.text??'').join('');
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
@@ -9,19 +10,28 @@ const originCache=new WeakMap();
 const excerpt=text=>{const chars=Array.from(text);return chars.length<=4096?{text,historyExcerpt:false}:{text:chars.slice(0,2048).join('')+'\n[中间内容未装入；这是历史摘录]\n'+chars.slice(-2048).join(''),historyExcerpt:true};};
 
 export function dialogueAssistantAllowed(agent,event){
-  const j=agent.factory.journal,id=agent.id,message=event.data.message,body=textOf(message);
-  if(agentExperienceRisk(body)||replyPressureRisk(body))return false;
-  if(outboundReplyRoleRisk(body)&&j.value(id,'socialContacts',[]).some(row=>row.messageId===message.id&&['chat','care'].includes(row.kind)))return false;
+  const {journal:j,autonomy,learningPack}=agent.factory,id=agent.id,message=event.data.message;
+  // Published assistant speech is evidence of its wording only. Access to a
+  // source can change; the wording itself cannot establish or revoke access.
+  if(j.value(id,'unscoped-work-reply:'+message.id,false))return false;
   const workRefs=j.value(id,'work-observation-message:'+message.id,null);
   if(workRefs?.length&&!workRefs.every(ref=>{const row=agent.factory.workObservation?.get(id,ref.id);return row?.valid===true&&row.version===ref.version;}))return false;
   const noteId=j.value(id,'learning-message:'+message.id,null);
-  if(!noteId)return !careKnowledgeRisk(body);
-  if(ownerAttributionRisk(body))return false;
-  if(typeof agent.factory.autonomy?.note==='function'){
-    const note=agent.factory.autonomy.note(id,noteId);
-    return !!note&&note.status==='active'&&note.sourceValid!==false;
+  const readRefs=j.value(id,'learning-read-refs:'+message.id,null);
+  if(!noteId&&readRefs===null)return true;
+  if(!learningPack?.available(autonomy.settings(id)))return false;
+  if(readRefs!==null){
+    if(!Array.isArray(readRefs)||!readRefs.length)return false;
+    try{
+      if(!readRefs.every(ref=>{
+        const note=agent.factory.actions.note(id,ref.noteId);
+        return note.sourceId===ref.sourceId&&note.sourceHash===ref.sourceHash&&note.memoryVersion===ref.memoryVersion;
+      }))return false;
+    }catch{return false;}
   }
-  return !!j.db?.prepare("SELECT 1 FROM learning_note n JOIN memory_record m ON m.id=n.memory_id WHERE n.id=? AND n.status='active' AND m.status='active'").get(noteId);
+  if(!noteId)return true;
+  const note=autonomy.note(id,noteId);
+  return note?.status==='active'&&note.sourceValid===true;
 }
 
 // Bind a reply to its durable admitted input, never to a nearby timestamp or
@@ -39,7 +49,7 @@ function publishedOrigins(journal,agent){
       let request;
       if(record.attemptId){const attempt=db.prepare('SELECT request FROM attempt WHERE agent=? AND id=?').get(agent,record.attemptId);request=attempt&&parse(attempt.request);}
       if(ids(request?.admittedIds)&&request.admittedIds.length)origins.set(record.messageId,{inputIds:request.admittedIds,lane:'foreground'});
-      else if(record.origin==='timer'&&(!request?.admittedIds?.length))origins.set(record.messageId,{inputIds:[],lane:'autonomous'});
+      else if(record.origin==='timer'&&(!request?.admittedIds?.length))origins.set(record.messageId,{inputIds:[],lane:'autonomous',attemptId:record.attemptId});
     }
     originCache.set(db,{agent,seq:latest,origins});return origins;
   }catch{return new Map();}
@@ -76,6 +86,25 @@ export function recentDialogue(agent,{lane='executor',admittedIds=[],assistantAl
   const adjacent=foreground&&scopePolicy==='adjacent';
   const allowed=(sourceRows,dev)=>sourceRows.every(usable)&&(adjacent|| (developmentOnly?dev&&sourceRows.every(row=>row.index>boundary):!dev));
   const origins=publishedOrigins(journal,id),associated=new Set(),groups=[];
+  let legacyContacts;
+  const contactSourcesAllowed=(origin,messageId)=>{
+    const refs=origin.contactOwnerRefs;
+    if(refs===undefined){
+      // Old proactive replies stored their admitted references in the executor
+      // receipt. Only resolve these for chat/care, never for unrelated notices.
+      legacyContacts??=new Map([...(journal.value(id,'socialTopicMemory',null)?.records??[]),...journal.value(id,'socialContacts',[])]
+        .filter(row=>row.kind==='chat'||row.kind==='care').map(row=>[row.messageId,row]));
+      const contact=legacyContacts.get(messageId);
+      if(!contact){
+        // Do not make an old contact visible again when its chronology row
+        // ages out. Other autonomous replies retain their existing admission.
+        if(!origin.attemptId||!agent.factory.autonomy?.getTask)return true;
+        return !journal.db.prepare("SELECT 1 FROM attempt a JOIN autonomy_task t ON t.agent=a.agent AND t.id=json_extract(a.request,'$.taskId') WHERE a.agent=? AND a.id=? AND t.kind IN ('chat','care')").get(id,origin.attemptId);
+      }
+      return contactOwnerSourcesUsable(journal,domain,id,contact,origin.attemptId);
+    }
+    return Array.isArray(refs)&&refs.every(ref=>typeof ref==='string'&&admittedOwnerSource(journal,domain,id,ref));
+  };
   const ownerRow=(row,group,dev)=>({role:'user',id:row.id,...excerpt(row.text),time:row.event.time,dialogueTurnId:group,developmentOnly:dev});
   const lastPrior=adjacent?assistants.filter(row=>row.index<currentIndex).at(-1):null;
   const scannedAssistants=retained?assistants.filter(row=>retained.has(row.id)):adjacent?(lastPrior?[lastPrior]:[]):assistants.slice(-256),scanBoundary=assistants.length>256&&!adjacent&&!retained?scannedAssistants[0].index:-1;
@@ -85,7 +114,8 @@ export function recentDialogue(agent,{lane='executor',admittedIds=[],assistantAl
     const local=journal.value(id,'local-admitted:'+assistant.id,null);
     if(!origin&&ids(local)&&local.length)origin={inputIds:local,lane:'foreground'};
     origin??=origins.get(assistant.id);
-    if(!origin){
+    const nativeFallback=!origin;
+    if(nativeFallback){
       // Conservative legacy fallback: same concrete native run, completed, one
       // reply, all preceding owner events. Repeated turn numbers are not joined.
       const native=runs.get(assistant.run),sourceRows=native?.owners.map(key=>owners.get(key));
@@ -96,13 +126,13 @@ export function recentDialogue(agent,{lane='executor',admittedIds=[],assistantAl
     for(const key of origin.inputIds)associated.add(key);
     const dev=sourceRows.some(row=>row?.developmentOnly===true);
     if(assistant.event.time<=barrier)continue;
-    if(adjacent||retained){
+    if(adjacent||retained||nativeFallback){
       const published=journal.db.prepare("SELECT text FROM outbox WHERE agent=? AND kind='assistant' AND event_key=?").get(id,'assistant:'+assistant.id);
       if(!published||published.text!==assistant.text)continue;
     }
     if(origin.lane==='foreground'){
       if(!sourceRows.length||sourceRows.some(row=>!row||row.index>=assistant.index)||!allowed(sourceRows,dev)||sourceRows.some(row=>admitted.has(row.id)))continue;
-    }else if(origin.inputIds.length||!adjacent&&developmentOnly||developmentInput(assistant.text))continue;
+    }else if(origin.inputIds.length||!adjacent&&developmentOnly||developmentInput(assistant.text)||!contactSourcesAllowed(origin,assistant.id))continue;
     const group='reply:'+assistant.id;
     if(!dialogueAssistantAllowed(agent,assistant.event)||!assistantAllowed(assistant.event)){
       // Withholding an assistant reply whose external evidence expired must

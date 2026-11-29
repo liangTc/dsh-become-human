@@ -8,7 +8,7 @@ const rootFiles=['README.md','README.en.md','CONTRIBUTING.md','SECURITY.md','CHA
 const skippedSegments=new Set(['node_modules','.git','build-meta']);
 const skippedExtensions=/\.(?:sqlite(?:-[a-z]+)?|db(?:-[a-z]+)?|log|bhbackup|tgz|zip|docx|pdf|pem|key)$/i;
 const generated=['plugins/become-human-web/runtime/','plugins/become-human-web/runtime-bundle/','plugins/become-human-web/docs/','plugins/become-human-web/im/lib/'];
-const omitted=new Set(['plugins/become-human-web/client.js','plugins/become-human-web/im-client.js','docs/assets/banner-concept.png','plugins/become-human-web/im/src/channels/shared/i18n-en/whatsapp.mjs']);
+const omitted=new Set(['plugins/become-human-web/client.js','plugins/become-human-web/im-client.js','plugins/become-human-web/plugin-development-verifier.bundle.mjs','docs/assets/banner-concept.png','plugins/become-human-web/im/src/channels/shared/i18n-en/whatsapp.mjs']);
 export function sourceAllowed(relative){
  const parts=relative.split('/');if(parts.some(part=>skippedSegments.has(part)||part==='whatsapp'))return false;
  if(skippedExtensions.test(relative)||omitted.has(relative)||generated.some(prefix=>relative.startsWith(prefix)))return false;
@@ -31,3 +31,12 @@ export function checkPublicText(file,bytes){
  if(findings.length)throw Error('PUBLIC_EXPORT_REVIEW_REQUIRED:'+file+':'+findings.join(','));
 }
 export async function version(){return JSON.parse(await fs.readFile(path.join(root,'plugins/become-human-web/package.json'),'utf8')).version;}
+// Bind regression evidence to executable maintained source and dependency pins.
+// Documentation-only edits do not invalidate runtime tests; package acceptance
+// independently binds every distributed byte to the final archive SHA-256.
+export async function sourceFingerprint(){
+ const files=(await sourceFiles()).filter(file=>file.startsWith('plugins/')&&/\.(?:mjs|js|tsx|css|json|ya?ml)$/.test(file));
+ const hash=createHash('sha256');
+ for(const file of files){hash.update(file+'\0');hash.update(digest(await fs.readFile(path.join(root,file))));hash.update('\n');}
+ return hash.digest('hex');
+}

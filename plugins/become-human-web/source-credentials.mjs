@@ -5,6 +5,16 @@ import {parseCredentialsDocument} from '@deepseek-ai/dsh-credentials-local';
 
 const credentialName=value=>typeof value==='string'&&/^\w+$/.test(value);
 const lookupName=value=>process.platform==='win32'?value.toUpperCase():value;
+const retryableReadCodes=new Set(['EBUSY','EIO','EMFILE','ENFILE','ENOSPC','EACCES','EPERM','ETIMEDOUT','ECONNRESET']);
+export function retryableSourceRead(error){
+  for(let depth=0;error&&depth<4;depth++,error=error.cause)if(error.recoveryRetryable===true||retryableReadCodes.has(error.code))return true;
+  return false;
+}
+export function sourceReadError(code,error){
+  // Keep only a non-enumerable classification bit: no upstream text, path,
+  // credential reference or cause crosses this private boundary.
+  const safe=new Error(code);if(retryableSourceRead(error))Object.defineProperty(safe,'recoveryRetryable',{value:true});return safe;
+}
 
 function absoluteDirectory(value){
   if(typeof value!=='string'||!value||value.includes('\0')||!path.isAbsolute(value))throw new Error();
@@ -71,9 +81,9 @@ export async function readSourceCredentialReferences(config,refs){
       }
     }
     return resolved;
-  }catch{
+  }catch(error){
     // Upstream parse errors can contain document text, paths, or references.
     // Keep this boundary opaque and never attach the original error as cause.
-    throw new Error('SOURCE_CREDENTIALS_INVALID');
+    throw sourceReadError('SOURCE_CREDENTIALS_INVALID',error);
   }
 }

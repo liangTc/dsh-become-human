@@ -1,5 +1,5 @@
 const visibleMessage = row => ['assistant','budget-request','model-error'].includes(row?.kind)
-  && Number.isSafeInteger(row.seq) && row.seq > 0 && !!String(row.displayText ?? row.text ?? '').trim();
+  && Number.isSafeInteger(row.seq) && row.seq > 0 && !!String(row.text ?? row.displayText ?? '').trim();
 export class UnreadMessages {
   constructor(storage){this.storage=storage;this.seen=new Map();this.session=null;this.rows=[];}
   key(session){return 'become-human:read:'+session;}

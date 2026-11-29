@@ -135,9 +135,9 @@ Object.assign(messages,{
   DEVELOPMENT_REVIEW_FAILED:'经历回顾未完成，请核对模型服务和任务记录；不会自动重试。',
 });
 Object.assign(messages,{INVALID_QUIET_TIME_ZONE:'无法识别这个时区。请填写 Asia/Shanghai 这样的地区名称，或留空以使用固定偏移。',INVALID_GOAL_REQUEST_ID:'目标创建请求缺少有效编号，请刷新页面后重新提交。',REQUEST_ID_CONFLICT:'同一请求编号对应的内容已变化，请核对最新记录后重新提交。',DSH_SESSION_TASK_CHANGED:'目标任务已经结束或切换，旧取消操作未执行。请重新读取目标会话并核对要取消的轮次。',DSH_SESSION_CANCEL_UNAVAILABLE:'宿主未提供可核对轮次的取消能力，本次未执行。'});
-class HumanClient {
+export class HumanClient {
   ctx:any; snapshot:any={state:null,error:'',transportError:'',busy:false,notice:'',formVersion:0};listeners=new Set<()=>void>();timer:any;inflight:any;closed=false;generation=0;im:any=null;
-  unread:UnreadMessages; detailReaders=0;
+  unread:UnreadMessages; detailReaders=0; openWorkSession?: (sessionId:string)=>void;
   retainDetails(){this.detailReaders++;void this.refresh();return ()=>{this.detailReaders--;};}
   constructor(ctx:any){this.ctx=ctx;let storage;try{storage=window.localStorage;}catch{}this.unread=new UnreadMessages(storage);}
   getSnapshot=()=>this.snapshot;
@@ -153,7 +153,14 @@ class HumanClient {
       .finally(()=>{this.inflight=null;if(detailed!==(this.detailReaders>0)&&this.listeners.size)void this.refresh();});
     return this.inflight;
   }
-  async control(body:any){if((this.snapshot.transportError||!this.snapshot.state?.management)&&!['runtime-restart','runtime-stop','setup-refresh','setup-complete','setup-reset','extension-apply','update-check','update-apply'].includes(body.op))throw new Error('WORKER_UNAVAILABLE');this.generation++;const sid=this.snapshot.state?.sessionId,value=await this.rpc('control',configurationOperations.has(body.op)?{op:'configuration-save',sessionId:sid,command:body}:{sessionId:sid,...body});const state=value?.state??value;if(state?.sessionId||state?.setup||state?.status==='unavailable')this.publish({state,formVersion:this.snapshot.formVersion+(['profile-rollback','execution-save','data-save','autonomy-configure'].includes(body.op)?1:0)});return value;}
+  async control(body:any){
+    if((this.snapshot.transportError||!this.snapshot.state?.management)&&!['runtime-restart','runtime-stop','setup-refresh','setup-complete','setup-reset','extension-apply','update-check','update-apply'].includes(body.op))throw new Error('WORKER_UNAVAILABLE');
+    this.generation++;const sid=this.snapshot.state?.sessionId,value=await this.rpc('control',configurationOperations.has(body.op)?{op:'configuration-save',sessionId:sid,command:body}:{sessionId:sid,...body}),state=value?.state??value;
+    // Proposals, uploads and other operation results can also carry sessionId.
+    // Only runtime snapshots may replace the state used by the connection gate.
+    if(state?.management||state?.setup||state?.status==='unavailable'||state?.retiring===true)this.publish({state,formVersion:this.snapshot.formVersion+(['profile-rollback','execution-save','data-save','autonomy-configure'].includes(body.op)?1:0)});
+    return value;
+  }
   read(body:any){return this.rpc('read',{sessionId:this.snapshot.state?.sessionId,...body});}
   run=async(action:()=>Promise<any>,notice='已完成')=>{if(this.snapshot.busy)return;this.publish({busy:true,error:'',notice:''});try{await action();this.publish({notice});}catch(e:any){this.publish({error:messages[e.message]??e.message});}finally{this.publish({busy:false});await this.refresh();}};
   dispose(){this.closed=true;clearInterval(this.timer);this.listeners.clear();}
@@ -229,6 +236,7 @@ function Autonomy({api,s,busy,onSection}:any){
  return <>
   <SettingRow title="自主运行" description="有合适的事情时主动安排，也可以等待。"><Check label="" aria-label="自主运行" value={v.enabled} onChange={(value:boolean)=>patch('enabled',value)}/></SettingRow>
   <SettingRow title="主动联系我" description="分享值得聊的发现，或关心你的近况。"><Check label="" aria-label="主动联系我" value={v.proactiveEnabled} onChange={(value:boolean)=>patch('proactiveEnabled',value)}/></SettingRow>
+  {v.initiativeIntervalMs!==undefined&&<Field label="自主提议间隔（小时）" hint="默认 6 小时。填 0 可停止提出新想法，已有事项仍可推进。"><Input type="number" min={0} max={168} step={1} value={v.initiativeIntervalMs/3600000} onChange={(hours:number)=>patch('initiativeIntervalMs',hours*3600000)}/></Field>}
   <section className="hn-form-section"><div className="hn-row hn-between"><h3>自主额度</h3><Check label="启用预算" value={v.quotaEnabled} onChange={(value:boolean)=>patch('quotaEnabled',value)}/></div>{v.quotaEnabled?<QuickPresetPicker kind="autonomy-budget" value={v} dirty={dirty} onCustom={()=>setBudgetOpen(true)} onApply={(config:any)=>setV((previous:any)=>({...previous,...config}))} ui={nativeUi}/>:<p className="hn-help">当前不按本地累计用量拦截，仍记录实际消耗。</p>}<p className="hn-help">预算只管理自主活动，你主动发起的聊天不占自主额度。</p></section>
   <section className="hn-form-section"><div className="hn-fields"><Field label="检查间隔 · 分钟"><Input type="number" min={1/6} max={60} step="any" value={v.wakeIntervalMs/60000} onChange={(value:any)=>patch('wakeIntervalMs',Math.round(value*60000))}/></Field><QuietHours start={v.quietStart} end={v.quietEnd} patch={patch} Select={Select}/><Field label="安静时段时区" hint="填写地区名称可跟随夏令时；留空使用日常 UTC 偏移。"><Input aria-label="安静时段时区" value={v.quietTimeZone??''} maxLength={100} placeholder="例如 America/New_York" onChange={(value:string)=>patch('quietTimeZone',value.trim()||null)}/></Field></div><p className="hn-help">起止时间相同可关闭安静时段。当前按{v.quietTimeZone??('UTC'+(v.timeZoneOffsetMinutes<0?'−':'+')+Math.abs(v.timeZoneOffsetMinutes/60))}计算。</p></section>
   <details className="hn-advanced hn-optional" open={budgetOpen} onToggle={event=>setBudgetOpen(event.currentTarget.open)}><summary>详细额度与执行时限</summary>{budgetOpen&&<div className="hn-optional-body"><div className="hn-fields">{[['token','token 用量',1024,20000000],['request','请求次数',1,10000],['round','自主轮次',1,10000]].map(([key,label,min,max]:any)=><div className="hn-field" key={key}><Check label={'限制'+label} disabled={!v.quotaEnabled} value={v[key+'QuotaEnabled']} onChange={(value:boolean)=>patch(key+'QuotaEnabled',value)}/><Input aria-label={label+'上限'} type="number" min={min} max={max} disabled={!v.quotaEnabled||!v[key+'QuotaEnabled']} value={v[key+'Limit']} onChange={(value:any)=>patch(key+'Limit',value)}/></div>)}<Field label="额度统计周期"><Select value={v.budgetWindow} options={[["local-day","本地自然日"],["utc-day","UTC 自然日"],["rolling-day","滚动24小时"]]} onChange={(value:any)=>patch('budgetWindow',value)}/></Field><Field label="每轮累计执行 · 分钟"><Input type="number" min={1/60} max={60} step="any" value={v.roundTimeoutMs/60000} onChange={(value:any)=>patch('roundTimeoutMs',Math.round(value*60000))}/></Field></div><p className="hn-help">同一轮的选题与执行合计，聊天抢占期间不计时。额外额度在任务的授权与补额中处理。</p><Button onClick={()=>onSection('permission')}>查看授权与补额</Button></div>}</details>
@@ -372,9 +380,21 @@ Object.assign(messages,{
 
 function Panel(props:any){return <DraftProvider ui={nativeUi}><PanelContent {...props}/></DraftProvider>;}
 
+Object.assign(messages,{
+  DSH_SESSION_CREATE_UNAVAILABLE:'当前 DSH 宿主缺少本次创建所需的会话接口，请检查宿主版本。',
+  DSH_SESSION_CREATE_INTERRUPTED:'创建流程已中断，请在 DSH 中核对会话和首条任务的状态。',
+  DSH_SESSION_TITLE_UNCONFIRMED:'DSH 尚未确认保存会话标题。',
+  DSH_SESSION_TASK_UNCONFIRMED:'DSH 尚未确认接收首条任务。',
+});
+
 export function apply(ctx:any){
   const api=new HumanClient(ctx);
   ctx.effect(()=>()=>api.dispose(),'Human native client model');
+  ctx.inject(['uiWorkspace'],(scope:any)=>{
+    api.openWorkSession=(sessionId:string)=>scope.uiWorkspace.openSession(sessionId);
+    api.publish({});
+    scope.effect(()=>()=>{api.openWorkSession=undefined;api.publish({});});
+  });
   ctx.inject(['dshImClient'],(scope:any)=>{api.im=scope.dshImClient;const was=api.im.settingsVisible();api.im.setSettingsVisible(false);scope.effect(()=>()=>{api.im?.setSettingsVisible(was);api.im=null;});});
   const register=(key:string,fn:()=>any)=>ctx.slots.inject(key,fn);
   register('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:11,label:'Human'},()=> <HumanSidebar api={api}/>));

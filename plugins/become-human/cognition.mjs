@@ -1,4 +1,5 @@
 import {activityOutcome} from './activity-outcome.mjs';
+import {usesWorkMaterial} from './work-observation.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {currentPersonaProfile,DEFAULT_PERSONA_CORE} from './persona-profile.mjs';
 
@@ -83,21 +84,42 @@ export class CognitionStore {
     const row=this.db.prepare("SELECT namespace,status FROM source_record WHERE agent=? AND id=?").get(agent,id);
     return row?.status==='active'&&row.namespace==='real'&&this.domain.sourceUsable(agent,id);
   }
+  checkedWait(agent,value){
+    if(value===null||value===undefined)return null;
+    if(!plain(value))fail('INVALID_MATTER_WAIT');
+    const fields={time:['kind','until'],behavior:['kind','behaviorId'],'owner-input':['kind','after']},allowed=fields[value.kind];
+    if(!allowed||Object.keys(value).length!==allowed.length||Object.keys(value).some(key=>!allowed.includes(key)))fail('INVALID_MATTER_WAIT');
+    if(value.kind==='behavior'){if(!ident(value.behaviorId))fail('INVALID_MATTER_WAIT');}
+    else {const at=value.kind==='time'?value.until:value.after;if(!Number.isSafeInteger(at)||at<0||at>this.now(agent)+366*DAY)fail('INVALID_MATTER_WAIT');}
+    return {...value};
+  }
+  waitState(agent,value){
+    if(!value)return {waiting:false,condition:null};
+    let satisfied=false;
+    if(value.kind==='time')satisfied=this.now(agent)>=value.until;
+    else if(value.kind==='behavior'){try{satisfied=!!this.factory?.behaviors?.definition({id:agent,factory:this.factory},value.behaviorId);}catch{/* A broken optional provider leaves only this intention waiting. */}}
+    else if(value.kind==='owner-input'&&this.table('source_record'))satisfied=this.db.prepare("SELECT id FROM source_record WHERE agent=? AND kind='user' AND namespace='real' AND status='active' AND occurred>? AND occurred<=? ORDER BY occurred DESC LIMIT 128").all(agent,value.after,this.now(agent)).some(row=>this.sourceValid(agent,row.id)&&!this.domain.sourceIsDevelopmentTest?.(agent,row.id));
+    return {waiting:!satisfied,condition:value,satisfied};
+  }
   checked(agent,input,base={}){
-    if(!plain(input)||Object.keys(input).some(k=>!['requestId','expectedVersion','title','description','reason','why','expectedOutcome','stopCondition','nextAction','priority','dueAt','reviewAt','cooldownMs','links','refs','goalId','taskId','tags','kind'].includes(k)))fail('INVALID_MATTER');
+    if(!plain(input)||Object.keys(input).some(k=>!['requestId','expectedVersion','title','description','reason','why','expectedOutcome','stopCondition','nextAction','priority','dueAt','reviewAt','cooldownMs','links','refs','goalId','taskId','tags','kind','waitFor'].includes(k)))fail('INVALID_MATTER');
     if(input.reason!==undefined&&input.why!==undefined&&input.reason!==input.why||input.links!==undefined&&input.refs!==undefined&&hash(input.links)!==hash(input.refs))fail('INVALID_MATTER');
     const links=[...(input.links??input.refs??base.links??[])];
     for(const [key,type] of [['goalId','goal'],['taskId','task']])if(input[key]!==undefined&&input[key]!==null){if(!ident(input[key]))fail('INVALID_MATTER_LINK');if(!links.some(ref=>ref.type===type&&ref.id===input[key]))links.push({type,id:input[key]});}
     const next={title:text(input.title??base.title??'',160,true),description:text(input.description??base.description??'',1200),reason:text(input.reason??input.why??base.reason??'',500),expectedOutcome:text(input.expectedOutcome??base.expectedOutcome??'',500),stopCondition:text(input.stopCondition??base.stopCondition??'',500),nextAction:text(input.nextAction??base.nextAction??'',500),priority:integer(input.priority??base.priority??50,0,100),dueAt:input.dueAt===undefined?base.dueAt??null:input.dueAt,reviewAt:input.reviewAt===undefined?base.reviewAt??null:input.reviewAt,cooldownMs:integer(input.cooldownMs??base.cooldownMs??cognitionPolicy.defaultCooldownMs,600000,30*DAY),kind:input.kind??base.kind??'other',links:this.validateLinks(agent,links),tags:input.tags??base.tags??[]};
     if(!cognitionPolicy.kinds.includes(next.kind)||[next.dueAt,next.reviewAt].some(at=>at!==null&&(!Number.isSafeInteger(at)||at<0||at>this.now(agent)+366*DAY))||!Array.isArray(next.tags)||next.tags.length>8||next.tags.some(tag=>typeof tag!=='string'||!tag.trim()||tag.length>32||secret(tag))||new Set(next.tags).size!==next.tags.length)fail('INVALID_MATTER');
+    if(Object.hasOwn(input,'waitFor')||Object.hasOwn(base,'waitFor'))next.waitFor=this.checkedWait(agent,input.waitFor===undefined?base.waitFor:input.waitFor);
     next.tags=next.tags.map(tag=>tag.trim());return next;
   }
   public(row){const {data,request_hash,...result}=row;return result;}
-  getMatter(agent,id){const row=this.raw(agent,id),links=row.links.map(ref=>this.linkState(agent,ref));return {...this.public(row),why:row.reason,links,refs:links,goalId:links.find(ref=>ref.type==='goal')?.id??null,taskId:links.findLast(ref=>ref.type==='task')?.id??null,source:{kind:this.source(row.origin),actor:row.origin,confirmed:row.origin==='owner'},sourceKind:this.source(row.origin),proposal:row.origin==='agent',attentionReady:row.status==='watching'&&!!row.reason&&!!row.expectedOutcome&&!!row.stopCondition&&links.every(ref=>ref.valid)};}
+  getMatter(agent,id){const row=this.raw(agent,id),links=row.links.map(ref=>this.linkState(agent,ref)),wait=this.waitState(agent,row.waitFor);return {...this.public(row),wait,why:row.reason,links,refs:links,goalId:links.find(ref=>ref.type==='goal')?.id??null,taskId:links.findLast(ref=>ref.type==='task')?.id??null,source:{kind:this.source(row.origin),actor:row.origin,confirmed:row.origin==='owner'},sourceKind:this.source(row.origin),proposal:row.origin==='agent',attentionReady:row.status==='watching'&&!wait.waiting&&!!row.reason&&!!row.expectedOutcome&&!!row.stopCondition&&links.every(ref=>ref.valid)};}
+  hasMatterCapacity(agent){
+    return this.db.prepare("SELECT count(*) n FROM human_matter WHERE agent=? AND status NOT IN ('completed','dropped')").get(agent).n<cognitionPolicy.activeLimit;
+  }
   createMatter(agent,input,{actor='owner'}={}){
     this.admitted(agent);this.actor(actor);if(!ident(input?.requestId)||input.requestId.length<8)fail('INVALID_MATTER_REQUEST');const data=this.checked(agent,input),requestHash=hash({actor,data}),old=this.db.prepare('SELECT id,request_hash FROM human_matter WHERE agent=? AND request_id=?').get(agent,input.requestId);
     if(old){if(old.request_hash!==requestHash)fail('REQUEST_ID_CONFLICT');return this.getMatter(agent,old.id);}
-    if(this.db.prepare("SELECT count(*) n FROM human_matter WHERE agent=? AND status NOT IN ('completed','dropped')").get(agent).n>=cognitionPolicy.activeLimit)fail('MATTER_LIMIT');
+    if(!this.hasMatterCapacity(agent))fail('MATTER_LIMIT');
     if(actor==='system'&&data.links.length===0)fail('RUNTIME_MATTER_REQUIRES_EVIDENCE');
     const id=randomUUID();this.journal.transaction(()=>{const now=this.checkpoint(agent);this.db.prepare("INSERT INTO human_matter VALUES(?,?,?,?,'inbox',?,1,?,?,?)").run(id,agent,input.requestId,requestHash,actor,JSON.stringify(data),now,now);this.saveRevision(this.raw(agent,id),actor,'created');this.journal.audit(agent,'matter-created',{matterId:id,version:1,actor,sourceKind:this.source(actor),kind:data.kind,linked:data.links});});return this.getMatter(agent,id);
   }
@@ -181,12 +203,13 @@ export class CognitionStore {
     const rows=this.db.prepare("SELECT id FROM human_matter WHERE agent=? AND status='watching' ORDER BY created,id LIMIT ?").all(agent,cognitionPolicy.activeLimit),eligible=[],held=[];
     for(const {id} of rows){const item=this.getMatter(agent,id),last=this.db.prepare("SELECT max(created) at FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.decision')='focus'").get(agent,id)?.at??0,latest=this.latestReflectionForMatter(agent,item),reasons=[];
       const resumeTask=input.resumeTaskId&&this.taskLinkedToMatter(agent,item.id,input.resumeTaskId)?this.db.prepare("SELECT id FROM autonomy_task WHERE agent=? AND id=? AND status IN ('ready','suspended','waiting-budget')").get(agent,input.resumeTaskId):null,resuming=!!resumeTask&&!!this.db.prepare("SELECT 1 FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.taskId')=? AND json_extract(data,'$.decision')='focus' LIMIT 1").get(agent,id,input.resumeTaskId);
-      if(!item.attentionReady)reasons.push('evidence-or-contract-unavailable');if(last&&last+item.cooldownMs>now&&!resuming)reasons.push('cooldown');if(item.reviewAt!==null&&item.reviewAt>now)reasons.push('review-not-due');if(latest?.recommendation?.action==='stop-and-review'&&!latest.review)reasons.push('reflection-review-required');
+      if(item.wait.waiting)reasons.push('waiting-condition');else if(!item.attentionReady)reasons.push('evidence-or-contract-unavailable');if(last&&last+item.cooldownMs>now&&!resuming)reasons.push('cooldown');if(item.reviewAt!==null&&item.reviewAt>now)reasons.push('review-not-due');if(latest?.recommendation?.action==='stop-and-review'&&!latest.review)reasons.push('reflection-review-required');
       const age=Math.min(20,Math.floor(Math.max(0,now-item.created)/DAY)),due=item.dueAt===null?0:item.dueAt<=now?25:item.dueAt-now<=DAY?15:0,owner=item.origin==='owner'?10:0,score=item.priority+age+due+owner;
       const candidate={matterId:item.id,title:item.title,kind:item.kind,priority:item.priority,score,scoreParts:{priority:item.priority,age,due,owner},reason:item.reason,why:item.reason,expectedOutcome:item.expectedOutcome,stopCondition:item.stopCondition,nextAction:item.nextAction,links:item.links,refs:item.links,origin:item.origin,sourceKind:item.sourceKind,nextEligibleAt:Math.max(last?last+item.cooldownMs:0,item.reviewAt??0)||null,reflection:latest?{id:latest.id,recommendation:latest.recommendation,suggestion:latest.suggestion,review:latest.review}:null};
       if(reasons.length)held.push({...candidate,reasons});else eligible.push(candidate);
     }
-    eligible.sort((a,b)=>b.score-a.score||a.matterId.localeCompare(b.matterId));
+    const lastFocus=id=>this.db.prepare("SELECT max(created) at FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.decision')='focus'").get(agent,id)?.at??0;
+    eligible.sort((a,b)=>b.score-a.score||lastFocus(a.matterId)-lastFocus(b.matterId)||a.matterId.localeCompare(b.matterId));
     const state=this.attentionState(agent);return {...state,at:now,method:'deterministic-priority-age-deadline-owner-v1',gates:gate,focus:state,candidates:eligible.slice(0,integer(input.candidateLimit??8,1,cognitionPolicy.activeLimit)),held:held.slice(0,12),totalEligible:eligible.length,totalHeld:held.length,selected:gate.allowed?eligible[0]??null:null,proposalOnly:true};
   }
   recordDecision(agent,input){
@@ -234,10 +257,13 @@ export class CognitionStore {
       const state=this.linkState(agent,{type:'note',id:note.id});
       return {...note,recordedSourceValid:note.sourceValid===true,sourceValid:state.valid===true,currentStatus:state.status};
     });
+    const taskId=evidence.task?.id;
+    const checkpoint=taskId&&this.table('autonomy_task')?parse(this.db.prepare('SELECT checkpoint FROM autonomy_task WHERE agent=? AND id=?').get(agent,taskId)?.checkpoint):null;
+    const workScoped=usesWorkMaterial(checkpoint);
     const evidenceValidityChanged=notes.some(note=>note.recordedSourceValid!==note.sourceValid);
     // This is a read-only view. The original basis, review and audit remain
     // immutable; deliberate reconciliation can later record a new reflection.
-    return {id:row.id,created:row.created,...recorded,evidence:{...evidence,notes},comparison:{...recorded.comparison,validLearningNotes:notes.filter(note=>note.sourceValid).length},evidenceValidityChanged,requiresReevaluation:evidenceValidityChanged,review:this.reflectionReview(agent,row.id)};
+    return {id:row.id,created:row.created,...recorded,evidence:{...evidence,notes,...(workScoped?{task:{...evidence.task,question:''},digitalOutcome:null}:{})},comparison:{...recorded.comparison,...(workScoped?{expected:null}:{}),validLearningNotes:notes.filter(note=>note.sourceValid).length},evidenceValidityChanged,requiresReevaluation:evidenceValidityChanged,review:this.reflectionReview(agent,row.id)};
   }
   reflectionEvidence(agent,task){
     const checkpoint=parse(task.checkpoint)??{},attempts=this.table('attempt')?this.db.prepare("SELECT id,state,error,usage_confidence,usage,started,ended FROM attempt WHERE agent=? AND json_extract(request,'$.taskId')=? ORDER BY started DESC,id DESC LIMIT 32").all(agent,task.id).reverse().map(row=>({...row,usage:parse(row.usage)})):[],notes=this.table('learning_note')?this.db.prepare("SELECT id,memory_id,source_id,status,feedback FROM learning_note WHERE agent=? AND json_extract(data,'$.taskId')=? ORDER BY created,id LIMIT 8").all(agent,task.id).map(row=>{const feedback=parse(row.feedback);return {id:row.id,status:row.status,sourceValid:this.linkState(agent,{type:'note',id:row.id}).valid,feedback:feedback?{value:feedback.value,time:feedback.time,comment:typeof feedback.comment==='string'&&!secret(feedback.comment)?feedback.comment.slice(0,500):null}:null};}):[],published=this.table('audit')?this.db.prepare("SELECT seq,data FROM audit WHERE agent=? AND kind='response-published' AND json_extract(data,'$.taskId')=? ORDER BY seq LIMIT 8").all(agent,task.id).map(row=>({auditSeq:row.seq,messageId:parse(row.data)?.messageId??null,at:parse(row.data)?.time??null})):[];
@@ -259,17 +285,20 @@ export class CognitionStore {
     // question. Pause by default so accepting it cannot dispatch that note as
     // the next public search; a future executable step needs explicit planning.
     const suggestion={action:'pause',nextAction:reason,allowedActions:['pause','watch','drop','nextAction'],requiresOwnerReview:true,scope:'Only modifies this board matter. This rule proposes waiting for review, not executable future work. Never retries a failed task, changes permissions, changes personality or dispatches work.'};
-    const checkpoint=parse(task.checkpoint)??{},expected=checkpoint.matterContract?.expectedOutcome??checkpoint.plan?.value,expectedText=typeof expected==='string'&&!secret(expected)?expected.slice(0,500):null;
+    const checkpoint=parse(task.checkpoint)??{},expected=checkpoint.matterContract?.expectedOutcome??checkpoint.plan?.value,expectedText=!usesWorkMaterial(checkpoint)&&typeof expected==='string'&&!secret(expected)?expected.slice(0,500):null;
     const outcome=activityOutcome({...task,checkpoint});if(outcome.status==='unknown'){action='verify-outcome';reason='执行结果尚未确认；保留回执并等待核对，不判定成功、方法失效或自动重试。';suggestion.nextAction=reason;}
     const data={kind:'rule-derived-outcome-review',evidence,outcome,comparison:{expected:expectedText,executionStatus:task.status,validLearningNotes:validNotes.length,localPublishedMessages:evidence.published.length,ownerSatisfaction:'unknown',expectedOutcomeVerified:false},recommendation:{action,reason,inference:true,requiresNewDispatchChecks:true},suggestion,automaticChanges:{persona:false,permissions:false,quota:false,retry:false},basis};
     const id=randomUUID();this.journal.transaction(()=>{const now=this.checkpoint(agent);this.db.prepare('INSERT INTO human_reflection VALUES(?,?,?,?,?,?)').run(id,agent,taskId,basis,JSON.stringify(data),now);this.journal.audit(agent,'result-reflected',{reflectionId:id,taskId,basis,status:task.status,recommendation:action,inference:true});if(this.attentionState(agent).taskId===taskId)this.clearFocus(agent,'task-'+task.status);this.finalizeTaskMatter(agent,task,{basis,hadOutput});});return {id,created:this.now(agent),...data};
   }
   finalizeTaskMatter(agent,task,{basis,hadOutput}){
-    const record=this.db.prepare("SELECT id FROM human_matter WHERE agent=? AND request_id=? AND origin='agent'").get(agent,'autonomy-task:'+task.id);if(!record)return;
-    // Only close the mechanically created single-task card. A later explicit
-    // owner edit, or an owner-authored matter, takes precedence over this rule.
+    const matterId=parse(task.checkpoint)?.matterId;
+    const record=this.db.prepare("SELECT id FROM human_matter WHERE agent=? AND origin='agent' AND (request_id=? OR (id=? AND request_id GLOB 'initiative:*' AND status='watching'))").get(agent,'autonomy-task:'+task.id,matterId??null);if(!record)return;
+    // An initiative can outlive a successful step. Link its receipt now; the
+    // next selection can close it when actual evidence satisfies its condition.
     if(this.db.prepare("SELECT 1 FROM human_matter_revision WHERE agent=? AND matter=? AND actor='owner' LIMIT 1").get(agent,record.id))return;
-    const row=this.raw(agent,record.id),status=task.status==='completed'&&hadOutput?'completed':task.status==='cancelled'?'paused':'blocked';if(row.status===status)return;
+    const row=this.raw(agent,record.id);
+    if(row.request_id.startsWith('initiative:')&&task.status==='completed'&&parse(task.checkpoint)?.behaviorResult?.status==='completed')return;
+    const status=task.status==='completed'&&hadOutput?'completed':task.status==='cancelled'?'paused':'blocked';if(row.status===status)return;
     const data=this.checked(agent,{},row),requestId='task-outcome:'+basis,requestHash=hash({task:task.id,status,basis});this.saveChange(row,data,status,{actor:'system',reason:'actual-task-outcome:'+task.status,requestId,requestHash});
   }
   reflectionReview(agent,id){const row=this.db.prepare('SELECT matter,version,status,data,updated FROM human_reflection_review WHERE agent=? AND reflection=?').get(agent,id);return row?{matterId:row.matter,version:row.version,status:row.status,updated:row.updated,...parse(row.data)}:null;}
@@ -307,7 +336,8 @@ export class CognitionStore {
     const requestId='autonomy-task:'+task.id,prior=this.db.prepare('SELECT id FROM human_matter WHERE agent=? AND request_id=?').get(agent,requestId);if(prior)return this.getMatter(agent,prior.id);
     // Retain only the accepted task's question/value as an agent inference.
     // A task is not an owner promise or a new persistent personal preference.
-    const title=String(question||checkpoint.plan?.question||checkpoint.candidate?.question||'自主任务').slice(0,160),why=String(value||checkpoint.plan?.value||'按现有自主任务记录继续推进。').slice(0,500),kind=['research','learn-ai'].includes(task.kind)?'research':['chat','care','share'].includes(task.kind)?'conversation':'other',refs=[{type:'task',id:task.id}];if(checkpoint.goal?.id&&this.linkState(agent,{type:'goal',id:checkpoint.goal.id}).exists)refs.push({type:'goal',id:checkpoint.goal.id});
+    const workScoped=usesWorkMaterial(checkpoint);
+    const title=workScoped?'与已授权工作记录相关的任务':String(question||checkpoint.plan?.question||checkpoint.candidate?.question||'自主任务').slice(0,160),why=workScoped?'工作依据可在授权范围内查看。':String(value||checkpoint.plan?.value||'按现有自主任务记录继续推进。').slice(0,500),kind=['research','learn-ai'].includes(task.kind)?'research':['chat','care','share'].includes(task.kind)?'conversation':'other',refs=[{type:'task',id:task.id}];if(checkpoint.goal?.id&&this.linkState(agent,{type:'goal',id:checkpoint.goal.id}).exists)refs.push({type:'goal',id:checkpoint.goal.id});
     const created=this.createMatter(agent,{requestId,title,kind,why,expectedOutcome:'按已接受任务计划形成可核对结果；是否有价值仍需结果与反馈。',stopCondition:'主人介入、权限或预算不足、任务失败/取消，或本次任务结束时停止；失败不会自动重试。',nextAction:title,priority:50,refs},{actor:'agent'});
     return this.transitionMatter(agent,created.id,'watch',{requestId:'watch-task:'+task.id,expectedVersion:created.version,reason:'已存在的自主任务进入观察'},{actor:'agent'});
   }

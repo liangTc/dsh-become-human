@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
-import {readSourceCredentialReferences} from './source-credentials.mjs';
+import {readSourceCredentialReferences,retryableSourceRead,sourceReadError} from './source-credentials.mjs';
 import {resolveDshManifest} from './dsh-launch.mjs';
 import {supportedRuntimeVersion} from './runtime/dsh-compatibility.mjs';
 
@@ -29,7 +29,7 @@ async function officialModules(config){
       return import(pathToFileURL(createRequire(manifestFile).resolve(name)).href);
     };
     return {installAnchor,boot:await load('@deepseek-ai/dsh-app-boot'),native:()=>load('@deepseek-ai/dsh-llm-deepseek-api-key')};
-  }catch{throw new Error('SOURCE_NATIVE_ADAPTER_UNSUPPORTED');}
+  }catch(error){throw sourceReadError('SOURCE_NATIVE_ADAPTER_UNSUPPORTED',error);}
 }
 
 async function exists(file){try{await fs.access(file);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}}
@@ -51,14 +51,14 @@ async function composition(config,modules){
           const manifest=JSON.parse(await fs.readFile(path.join(packageDir,'package.json'),'utf8'));
           const patches=boot.bundlePatchPaths(packageDir,manifest.dsh?.bundle).flatMap(file=>boot.loadOverlayPatches('become-human',file));
           layers.push({packageName,patches});
-        }catch{skippedBundles.push({packageName});}
+        }catch(error){if(retryableSourceRead(error))throw sourceReadError('SOURCE_MODEL_CONFIGURATION_INVALID',error);skippedBundles.push({packageName});}
       }
       profile={layers,patches:boot.loadOptionalPatches('become-human',path.join(dir,'cordis.patch.yml'))??[],skippedBundles};
     }
     const home=boot.loadOptionalPatches('become-human',path.join(config.sourceHome,'cordis.patch.yml'))??[];
     return {entries:boot.composeEntries([...profile.layers.map(layer=>layer.patches),profile.patches,home]),
       warnings:profile.skippedBundles.map(bundle=>({code:'SOURCE_BUNDLE_UNAVAILABLE',bundle:bundle.packageName}))};
-  }catch(error){if(error.message==='SOURCE_PROFILE_NOT_FOUND')throw error;throw new Error('SOURCE_MODEL_CONFIGURATION_INVALID');}
+  }catch(error){if(error.message==='SOURCE_PROFILE_NOT_FOUND')throw error;throw sourceReadError('SOURCE_MODEL_CONFIGURATION_INVALID',error);}
 }
 
 function findRow(entries,id,inheritedDisabled=false){
@@ -118,7 +118,7 @@ export async function readSourceModelConfiguration(config){
       // Resolve the original plain options, not the schema's volatile wrappers.
       adapter.Config(safeConfig(raw,nativeFields));
       resolved=adapter.resolveAdapterOptions(safeConfig(raw,nativeFields),environment);
-    }catch(error){if(error.message==='SOURCE_NATIVE_ADAPTER_UNSUPPORTED')throw error;throw new Error('SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID');}
+    }catch(error){if(error.message==='SOURCE_NATIVE_ADAPTER_UNSUPPORTED')throw error;throw sourceReadError('SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID',error);}
     if(!credentialName(resolved.apiKeyEnv)||!Array.isArray(resolved.models))throw new Error('SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID');
     const clean=safeConfig(raw,nativeFields);
     clean.apiKeyEnv=resolved.apiKeyEnv;clean.baseURL=resolved.baseURL;clean.models=structuredClone(resolved.models);

@@ -2,8 +2,8 @@ import React,{useState} from 'react';
 import {useDraftGuard} from './native-shell';
 
 export function Recovery({api,s,ui}:any){
-  const {Button,Band}=ui,health=s?.manager?.health;
-  return <section className="hn-group"><h3>运行恢复</h3><Band>状态：{s?.manager?.error??(s?.status==='unavailable'?'运行模块不可用':s?.run?.text??(s?.desired==='running'?'正在运行':'已暂停'))}。手动重启运行模块后，需要手动恢复运行。</Band>{health?.lastExit&&<p>最近退出：{new Date(health.lastExit.at).toLocaleString()} · 退出码 {health.lastExit.exitCode??'未知'} · 信号 {health.lastExit.signal??'无'}</p>}<Button disabled={api.snapshot.busy||s?.agentBusy} onClick={()=>api.run(()=>api.control({op:'runtime-restart'}),'运行模块已重启，保持暂停')}>重启运行模块</Button><Button onClick={()=>api.refresh()}>重新读取状态</Button></section>;
+  const {Button,Band}=ui,health=s?.manager?.health,recovery=health?.recovery;
+  return <section className="hn-group"><h3>运行恢复</h3><Band>状态：{s?.manager?.error??(s?.status==='unavailable'?'运行模块不可用':s?.run?.text??(s?.desired==='running'?'正在运行':'已暂停'))}。意外退出后会自动重试，持续失败时最多每 15 分钟尝试一次。原有暂停仍保留；手动重启运行模块后，需要手动恢复运行。</Band>{recovery?.blockedReason?<Band>自动恢复已停止：{ui.errorText?.(recovery.blockedReason)??recovery.blockedReason}。修正配置或数据问题后，再手动重启。</Band>:recovery?.inProgress?<p role="status">正在尝试恢复运行模块。</p>:recovery?.nextAt?<p role="status">{recovery.phase==='slow'?'低频自动恢复':'自动恢复'}：下次尝试 {new Date(recovery.nextAt).toLocaleString()}。</p>:null}{health?.lastExit&&<p>最近退出：{new Date(health.lastExit.at).toLocaleString()} · 退出码 {health.lastExit.exitCode??'未知'} · 信号 {health.lastExit.signal??'无'}</p>}<Button disabled={api.snapshot.busy||s?.agentBusy||recovery?.canRestart===false} onClick={()=>api.run(()=>api.control({op:'runtime-restart'}),'运行模块已重启，保持暂停')}>重启运行模块</Button><Button onClick={()=>api.refresh()}>重新读取状态</Button></section>;
 }
 
 export function Readiness({api,s,ui,onSection,initialOpen=false}:any){

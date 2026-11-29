@@ -161,6 +161,13 @@ try{
     yield {type:'usage',usage:{inputTokens:20,outputTokens:6}};yield {type:'finish',reason:{kind:'stop'}};
   }})}};
   const first=readTask();
+  autonomy.defer(id,first,'behavior-completed',600000,now);
+  assert.equal(journal.value(id,'autonomyDeferrals',[]).some(d=>d.key===autonomy.candidateKey(first.checkpoint)),false);
+  journal.put(id,'autonomyDeferrals',[{key:autonomy.candidateKey(first.checkpoint),reason:'behavior-completed',until:now+600000}]);
+  assert.equal(autonomy.deferred(id,first.checkpoint,now+60001),null,'the observation interval takes precedence over a legacy success deferral');
+  autonomy.defer(id,first,'WORK_OBSERVATION_FAILED',600000,now);
+  assert.equal(autonomy.deferred(id,first.checkpoint,now+60001).reason,'WORK_OBSERVATION_FAILED');
+  autonomy.clearDeferral(id,first.checkpoint);
   await runAutonomyTurn(agent,new AbortController().signal);
   const finished=autonomy.getTask(first.id);
   assert.equal(finished.status,'completed',JSON.stringify(finished.checkpoint));assert.match(finished.checkpoint.behaviorResult.summary,/保存 1 条/);

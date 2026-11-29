@@ -2,6 +2,7 @@ import {modelRequest,requestCost} from './model-gateway.mjs';
 import {assertCurrentWorkMemories} from './work-observation.mjs';
 import {selectionMessages,learningSemanticPolicy} from './task-prompts.mjs';
 import {DshTaskExecutor} from './task-executor.mjs';
+import {contactSourceHandles,contactEvidence,contactReviewMessages} from './contact-grounding.mjs';
 import {discoverPublicSource} from './research-discovery.mjs';
 export {modelRequest,requestCost,DshTaskExecutor,learningSemanticPolicy};
 import {createHash} from 'node:crypto';
@@ -9,19 +10,20 @@ import {isDeepStrictEqual} from 'node:util';
 import {selectedTaskWorkflow} from './autonomy-workflows.mjs';
 import {drainActivityFeedback} from './activity-feedback.mjs';
 import {candidate,selectionMemoryKey} from './autonomy-opportunities.mjs';
+import {noteInitiativeConsidered,noteInitiativeReview} from './initiative.mjs';
 export {candidate} from './autonomy-opportunities.mjs';
 import {checkpointForOpportunity,resolveBehaviorChoice} from './behavior-selection.mjs';
 import {matterAllowed,linkMatterTask,bindMatterTask,reconcileCognition} from './cognition-runtime.mjs';
-import {capabilityDialogue,isSourceGroundedReply} from './capability-dialogue.mjs';
+import {capabilityDialogue} from './capability-dialogue.mjs';
 import {choiceDialogueRequest} from './choice-dialogue.mjs';
 import {recentDialogue} from './dialogue-history.mjs';
 import {compactConversation} from './dialogue-compaction.mjs';
 import {cachedLearningDraft,learningSelectionPolicy} from './learning-selection-review.mjs';
 import {createAssistantMessage} from './api.mjs';
-import {conversationPolicy as baseConversationPolicy,experienceGroundingPolicy,foregroundConversationPolicy,conversationalText,conversationOptions} from './conversation.mjs';
+import {conversationPolicy as baseConversationPolicy,experienceGroundingPolicy,foregroundConversationPolicy} from './conversation.mjs';
 import {learningPlanFields,validateLearningPlan,admitLearningRoute,learningOfferReceipt,isLearningActivity} from './learning-pack.mjs';
-import {learningEngagementSnapshot,explicitLearningNoteRequest,delegateLearningLookup} from './learning-engagement.mjs';
-import {structured,claimTextProjection,assertAgentExperience,outputDiagnostic,requireOutputText} from './learning.mjs';
+import {currentLearningOffer} from './learning-engagement.mjs';
+import {structured,outputDiagnostic,requireOutputText} from './learning.mjs';
 import {expressionPrompt} from './expression.mjs';
 import {autonomousBudgetEstimate} from './model-policy.mjs';
 import {transientModelFailure} from './model-failure.mjs';
@@ -42,7 +44,7 @@ const selectionRejections=new Set([
   'INVALID_BEHAVIOR_SELECTION','INVALID_TOOL_INPUT','INVALID_CAPABILITY_INPUT','BEHAVIOR_INPUT_CHANGED',
   'BEHAVIOR_UNAVAILABLE','BEHAVIOR_DEFINITION_CHANGED','INVALID_TASK_OUTPUT','GOAL_DIRECTION_CHANGED',
   'MATTER_DIRECTION_CHANGED','REPEATED_SOCIAL_TOPIC','SOCIAL_REPLY_PRESSURE','SOCIAL_TASK_ROLE_MISMATCH',
-  'INVALID_PUBLIC_SEARCH_QUERY','UNSUPPORTED_OWNER_ATTRIBUTION',
+  'INVALID_PUBLIC_SEARCH_QUERY',
 ]);
 
 function deferAutonomousModel(journal,id,modelFailure,wakeIntervalMs){
@@ -69,10 +71,13 @@ export function estimateTaskBudget(agent,task){
   if(task.kind==='behavior-choice'){const selection=requestCost(selectionMessages(agent,task,store.persona(agent.id,'selection')),agent.factory.management?.options(agent.id,'selection')??config);return {tokens:selection,requests:1,selection,executor:0,review:0};} // Execution is unknown until chosen; each later call reserves separately.
   // Preliminary material estimate only; every actual call reserves again using
   // the host adapter's resolved output/default or context capacity.
-  const executor=planned&&(task.kind!=='research'||task.checkpoint.source)?requestCost(new DshTaskExecutor().input(agent,{task,source:task.checkpoint.source,persona:store.persona(agent.id,'execution')}),config):requestCost({candidate:task.checkpoint.candidate??null,source:task.checkpoint.source??null},config);
+  const contact=['chat','care','share-insight'].includes(task.kind);
+  const messages=contact||planned&&(task.kind!=='research'||task.checkpoint.source)?new DshTaskExecutor().input(agent,{task,source:task.checkpoint.source,persona:store.persona(agent.id,'execution')}):null;
+  const executor=requestCost(messages??{candidate:task.checkpoint.candidate??null,source:task.checkpoint.source??null},config);
   const selection=planned?0:requestCost(selectionMessages(agent,task,store.persona(agent.id,'selection')),agent.factory.management?.options(agent.id,'selection')??config);
   const reviewing=agent.factory.learningSelectionReview===true&&['research','learn-ai'].includes(task.kind),hasDraft=reviewing&&!!task.checkpoint.source&&!!cachedLearningDraft(task),review=reviewing?requestCost({policy:learningSelectionPolicy,question:task.checkpoint.plan?.question??task.checkpoint.candidate?.question,source:task.checkpoint.source??null,selectedText:' '.repeat(3200)},config):0;
-  return {tokens:selection+(hasDraft?0:executor)+review,requests:(planned?1:2)+(reviewing?1:0)-(hasDraft?1:0),selection,executor:hasDraft?0:executor,review};
+  const contactReview=contact?requestCost(contactReviewMessages('文'.repeat(600),contactEvidence(agent,contactSourceHandles(JSON.parse(messages[1].content[0].text),task.kind==='share-insight'?task.checkpoint.noteId:null)),undefined,true),config):0;
+  return {tokens:selection+(hasDraft?0:executor)+review+contactReview,requests:(planned?1:2)+(reviewing||contact?1:0)-(hasDraft?1:0),selection,executor:hasDraft?0:executor,review:review+contactReview};
 }
 
 
@@ -96,28 +101,20 @@ export async function runAutonomyTurn(agent,signal){
       await agent.flush();valid(agent,signal,epoch);
       const persona=store.persona(id,'dialogue');
       const learningProvider=f.learningPack?.provider;
-      let learningContext={},learningReference=null,clarifyText=null;
-      if(learningProvider){
-        const engagement=learningEngagementSnapshot(j,f.domain,id),followUp=engagement.offers.findLast(offer=>admitted.some(m=>m.id===offer.interestedSourceId));
-        const noteProbe=explicitLearningNoteRequest(admitted,[]),requestedNote=noteProbe.requested?explicitLearningNoteRequest(admitted,(f.actions?.eligibleNotes(id,{limit:100})?.items??[]).filter(n=>n.eligible===true).map(n=>store.note(id,n.id)).filter(Boolean)):noteProbe;
-        const followUpNote=['explicit-url-needs-current-read','owner-changed-topic','owner-stopped-note-request'].includes(requestedNote.reason)?null:requestedNote.requested?(requestedNote.noteId?store.note(id,requestedNote.noteId):null):followUp?store.note(id,followUp.noteId):null,noteOwnerSourceId=requestedNote.requested?requestedNote.ownerSourceId:followUp?.interestedSourceId;
-        const clarifyNote=requestedNote.requested&&!followUpNote&&!delegateLearningLookup(requestedNote,admitted),followUpEvidence=followUpNote?f.actions.note(id,followUpNote.id):null;
-        learningReference=followUpEvidence?{noteId:followUpEvidence.id,sourceId:followUpEvidence.sourceId,sourceHash:followUpEvidence.sourceHash,memoryVersion:followUpEvidence.memoryVersion,ownerSourceId:noteOwnerSourceId}:null;
-        const learningLookup={requested:requestedNote.requested,reason:requestedNote.reason,ownerSourceId:admitted.at(-1).id,currentOffers:engagement.offers.slice(-3).map(offer=>({messageId:offer.messageId,noteId:offer.noteId,title:offer.title,question:offer.question,text:offer.text})),scope:'Already shared topics only; interpret the current owner input before reading. Not permission to share on a casual turn.'};
-        if(requestedNote.requested)j.audit(id,'learning-note-requested',{turn,noteId:followUpNote?.id??null,ownerMessageIds:admitted.map(m=>m.id),reason:requestedNote.reason,matched:!!followUpNote,lane:'foreground'});
-        if(clarifyNote)clarifyText=requestedNote.ambiguous?'有几份同名或相近的学习笔记。你想核对哪一份？可以再给一个主题或更完整的标题。':'这次没有唯一定位到那份有效学习笔记。告诉我具体标题或主题，我再核对，不沿用旧网页当作这份笔记。';
-        learningContext={learningLookup};
-        if(followUpNote){
-          const note={id:followUpNote.id,title:followUpNote.data.title,summary:claimTextProjection(followUpNote.data.claims,{maxChars:800}).text,claims:followUpNote.data.claims.map(c=>({text:c.text,scope:c.scope??null})),coverage:followUpNote.data.coverage??null,source:followUpNote.data.source,ownerAnnotation:followUpNote.data.ownerRevision??null};
-          learningContext.learningConversation={noteId:followUpNote.id,ownerSourceId:noteOwnerSourceId,kind:'explicit-current-topic-follow-up',reference:learningReference,scope:'本轮主人明确追问的学习笔记',note};
-        }
+      let learningContext={};
+      const reader=f.tools?.registry?.get('read-learning-note');
+      if(f.learningPack?.available(settings)&&reader&&f.tools.enabled(reader,id)){
+        const latestOffer=currentLearningOffer(j,f.domain,id);
+        if(latestOffer)learningContext={learningLookup:{
+          currentOffers:[latestOffer],
+          scope:'Previously published invitation only. Interpret the current owner input before reading its note.'
+        }};
       }
-      const command=recoveredCommand?.receipt??ownerCommand(agent,admitted[0],settings.timeZoneOffsetMinutes);
+      const command=recoveredCommand?.receipt??ownerCommand(agent,admitted,settings.timeZoneOffsetMinutes);
       if(command&&agent.session.snapshotEvents().some(e=>e.type==='assistant/message'&&e.data.message.id===command.messageId)){phase('idle');return;}
-      if(!command&&!clarifyText){await compactConversation(agent,signal,{turn,epoch,admittedIds:admitted.map(m=>m.id)},modelRequest);valid(agent,signal,epoch);}
-      if(learningReference&&learningProvider!==f.learningPack?.provider)throw failure('LEARNING_PACK_UNAVAILABLE');
-      response=command?{rid:crypto.randomUUID(),text:command.text,provider:command.provider,model:'command',localMessageId:command.messageId,reasoningChars:0}:clarifyText?{rid:crypto.randomUUID(),text:clarifyText,provider:'local-learning-recall',model:'command',localMessageId:crypto.randomUUID(),reasoningChars:0}:await capabilityDialogue(agent,signal,{request:choiceDialogueRequest(modelRequest),turn,epoch,lane,admittedIds:admitted.map(m=>m.id),messages:contextMessages(agent,'foreground',foregroundSystem(agent,admitted),{persona,input:admitted,history:recentMessages(agent,{lane:'foreground',admittedIds:admitted.map(m=>m.id)}),domain:{},...learningContext})});
-      if((learningReference||response.learningFollowUp)&&learningProvider!==f.learningPack?.provider)throw failure('LEARNING_PACK_UNAVAILABLE');
+      if(!command){await compactConversation(agent,signal,{turn,epoch,admittedIds:admitted.map(m=>m.id)},modelRequest);valid(agent,signal,epoch);}
+      response=command?{rid:crypto.randomUUID(),text:command.text,provider:command.provider,model:'command',localMessageId:command.messageId,reasoningChars:0}:await capabilityDialogue(agent,signal,{request:choiceDialogueRequest(modelRequest),turn,epoch,lane,admittedIds:admitted.map(m=>m.id),messages:contextMessages(agent,'foreground',foregroundSystem(agent,admitted),{persona,input:admitted,history:recentMessages(agent,{lane:'foreground',admittedIds:admitted.map(m=>m.id)}),domain:{},...learningContext})});
+      if(response.learningFollowUp&&learningProvider!==f.learningPack?.provider)throw failure('LEARNING_PACK_UNAVAILABLE');
       valid(agent,signal,epoch,persona.version);
     }else{
       if(!settings.enabled){phase('idle');return;}
@@ -161,7 +158,7 @@ export async function runAutonomyTurn(agent,signal){
         valid(agent,signal,epoch,persona.version);
         const selectionInput=selectionMessages(agent,task,persona,hint);
         store.update(task.id,task.status,{...task.checkpoint,strategyCandidates:selectionInput.strategyCandidates??[]});task=store.getTask(task.id);
-        const selection=await modelRequest(agent,signal,{turn,epoch,lane:'selection',taskId:task.id,messages:selectionInput});
+        const selection=await modelRequest(agent,signal,{turn,epoch,lane:'selection',taskId:task.id,messages:selectionInput,onDispatch:()=>noteInitiativeConsidered(agent,task,Date.now())});
         valid(agent,signal,epoch,persona.version);let plan,selectedOpportunity,normalizedFields;const selectionTask=task;
         try{
           plan=structured(selection.text);
@@ -178,8 +175,8 @@ export async function runAutonomyTurn(agent,signal){
           if(plan.decision==='execute'){requireOutputText(plan,'question',240);requireOutputText(plan,'value',400);}
           if((task.checkpoint.goal||task.checkpoint.matterId)&&plan.decision==='execute'&&plan.question.trim()!==task.checkpoint.candidate.question.trim())throw failure(task.checkpoint.goal?'GOAL_DIRECTION_CHANGED':'MATTER_DIRECTION_CHANGED');
           if(task.kind==='behavior'&&plan.decision==='execute'){f.behaviors.validate(agent,task.checkpoint.behaviorId,plan.input,task.checkpoint.behaviorFingerprint);if(task.checkpoint.behaviorInput!==undefined&&!isDeepStrictEqual(plan.input,task.checkpoint.behaviorInput))throw failure('BEHAVIOR_INPUT_CHANGED');}
-          if(task.kind==='chat'&&plan.decision==='execute'&&!task.checkpoint.social?.topics.some(t=>t.key===plan.topicKey))throw contractFailure('topicKey','outside-eligible-topics');
-          if(task.kind==='chat'&&plan.decision==='execute')assertSocialNovelty(j,id,plan.question,'',Date.now(),settings.socialTopicCooldownMs,{unanswered:task.checkpoint.social?.unanswered??0,domain:f.domain});
+          if(task.kind==='chat'&&plan.topicKey!==undefined)requireOutputText(plan,'topicKey',64);
+          if(task.kind==='chat'&&plan.decision==='execute')assertSocialNovelty(j,id,plan.question,'',Date.now(),settings.socialTopicCooldownMs,{domain:f.domain});
           validateLearningPlan(task,plan);
         }catch(error){
           // An invalid proposal never becomes an executable task or an orphan
@@ -199,15 +196,19 @@ export async function runAutonomyTurn(agent,signal){
           if(task.kind==='research')j.put(id,'lastResearchAt',Date.now());
           j.put(id,'autonomyWait',error.message);phase('waiting');return;
         }
-        if(selectedOpportunity)j.transaction(()=>{f.pluginEvents?.claim(id,task.checkpoint.pluginEventIds??[]);task=store.selectOpportunity(task.id,selectedOpportunity,task.checkpoint);});
+        if(selectedOpportunity)j.transaction(()=>{f.pluginEvents?.claim(id,task.checkpoint.pluginEventIds??[]);task=store.selectOpportunity(task.id,selectedOpportunity,task.checkpoint);noteInitiativeReview(agent,selectionTask,selectedOpportunity,plan);});
+        else if(plan.decision==='wait')noteInitiativeReview(agent,selectionTask,null,plan);
         j.audit(id,'direction-selected',{taskId:task.id,roundId:agent.activeRoundId,decision:plan.decision,question:plan.question,value:plan.value,...(normalizedFields?.length?{normalizedFields}:{}),...(plan.topicKey?{topicKey:plan.topicKey}:{}),...(plan.learningIntent?{learningIntent:plan.learningIntent}:{})});
         if(plan.decision==='wait'){if(task.kind==='research')j.put(id,'lastResearchAt',Date.now());store.defer(id,task,'selection-wait',task.kind==='behavior-choice'?settings.wakeIntervalMs:socialDelay(settings,task));store.update(task.id,task.checkpoint.goal?'suspended':'cancelled',{...task.checkpoint,reason:'selection-wait',selectionReason:plan.value});phase('waiting');return;}
         if(!admitLearningRoute(agent,task,plan,settings)){phase('waiting');return;}
-        j.transaction(()=>{store.update(task.id,'ready',{...task.checkpoint,plan});task=store.getTask(task.id);f.experience?.strategies.bind(id,task,task.checkpoint.strategyUses??[]);});
+        const workMemoryRefs=selection.workMemoryRefs??[];
+        assertCurrentWorkMemories(agent,workMemoryRefs);
+        j.transaction(()=>{store.update(task.id,'ready',{...task.checkpoint,plan,...(workMemoryRefs.length?{workMemoryRefs}:{})});task=store.getTask(task.id);f.experience?.strategies.bind(id,task,task.checkpoint.strategyUses??[]);});
         if(task.checkpoint.goal&&!f.goals.linked(id,task.id)&&task.kind!=='write-report')f.goals.attachTask(id,task.checkpoint.goal,task.id);
         if(task.checkpoint.goal)agent.activeGoalTask=task;
       }
       j.put(id,'lastAutonomousFamily',['chat','care'].includes(task.kind)?'social':isLearningActivity(task.kind)?'learning':'activity');
+      assertCurrentWorkMemories(agent,task.checkpoint.workMemoryRefs??[]);
       const workflow=selectedTaskWorkflow(task.kind,agent),work={agent,task,response:null,signal,turn,epoch,phase,valid,modelRequest,discoverSource,executeModel:current=>new DshTaskExecutor().execute(agent,signal,{task:current,source:current.checkpoint.source,persona:store.persona(id,'execution'),turn,epoch})};
       try{
         if(workflow.prepare&&!await workflow.prepare(work))return;
@@ -221,31 +222,19 @@ export async function runAutonomyTurn(agent,signal){
       if(!response)return;
     }
     valid(agent,signal,epoch);
-    // Proven source quotations are explicitly attributed to the page, including
-    // an author's first person. Free model prose still uses the normal guard.
-    if(lane==='foreground'&&!response.localMessageId&&!isSourceGroundedReply(response)){
-      try{assertAgentExperience(response.text);}catch(error){
-        if(error.message!=='UNSUPPORTED_AGENT_EXPERIENCE')throw error;
-        const diagnostic=outputDiagnostic(error,{phase:'execution',text:response.text});
-        j.audit(id,'foreground-output-rejected',{attemptId:response.rid,turn,lane:'foreground',code:error.message,responseHash:key(response.text),textChars:response.text.length,validationDiagnostic:diagnostic});
-        j.endAttempt(response.rid,{state:'validation-rejected',usage:response.usage,usageConfidence:response.usage?'reported':'unknown',error:error.message,textChars:response.text.length,reasoningChars:response.reasoningChars});
-        // Account for the rejected model response once, then commit one local
-        // correction through the normal owner-batch/outbox path. No model retry
-        // and no global autonomy pause are needed for this isolated bad claim.
-        response={rid:crypto.randomUUID(),text:'刚才那种说法不准确，我没有实际做过这件事，不能当作亲身经历。',provider:'local-grounding',model:'command',localMessageId:crypto.randomUUID(),reasoningChars:0};
-      }
-    }
-    if(lane==='foreground'&&response.workMemoryRefs?.length)assertCurrentWorkMemories(agent,response.workMemoryRefs);
-    const ownerText=lane==='foreground'?admitted.map(m=>m.content.filter(c=>c.type==='text').map(c=>c.text).join('')).join(' '):'';response.text=conversationalText(response.text,conversationOptions(ownerText));if(!response.text)throw failure('EMPTY_MODEL_OUTPUT');
+    if(response.workMemoryRefs?.length)assertCurrentWorkMemories(agent,response.workMemoryRefs);
+    if(response.contactSourcesCurrent&&!response.contactSourcesCurrent())throw failure('STALE_CONTACT_EVIDENCE');
+    if(!response.text?.trim())throw failure('EMPTY_MODEL_OUTPUT');
     const message={...createAssistantMessage({content:[{type:'text',text:response.text}],source:{provider:response.provider,model:response.model}}),...(response.localMessageId?{id:response.localMessageId}:{})};
     const data={turn,step:1,message,stream:[],...(response.usage?{usage:response.usage}:{})};
     if(response.workMemoryRefs?.length)j.put(id,'work-observation-message:'+data.message.id,response.workMemoryRefs);
     if(response.noteId)j.put(id,'learning-message:'+data.message.id,response.noteId);
+    if(response.learningReadRefs?.length)j.put(id,'learning-read-refs:'+data.message.id,response.learningReadRefs);
     const contactTime=Date.now(),ownerAnchor=lane==='foreground'?null:socialStatus(j,f.domain,id,settings).ownerAnchor;
     const learningOffer=lane==='foreground'?null:learningOfferReceipt(agent,response,data.message.id,ownerAnchor,contactTime);
     if(response.localMessageId)j.put(id,'local-admitted:'+data.message.id,admitted.map(m=>m.id));
     bindOwnerResponse(agent,ownerBatch,message.id);
-    j.stageResponse(id,response.rid,turn,epoch,'MESSAGE',{data,usage:response.usage,textChars:response.text.length,reasoningChars:response.reasoningChars,...(response.dialogueState?{dialogueCommit:{assistantMessageId:data.message.id,state:response.dialogueState}}:{}),...(response.relationshipDecision?{relationshipCommit:{...response.relationshipDecision,assistantMessageId:data.message.id}}:{}),...(response.learningFollowUp?{learningFollowUpCommit:{...response.learningFollowUp,assistantMessageId:data.message.id}}:{}),...(ownerBatch?{ownerBatch:{id:ownerBatch.id,inputIds:ownerBatch.inputIds}}:{}),...(lane!=='foreground'?{autonomyCommit:{contactAt:contactTime,noteId:response.noteId??null,...(learningOffer?{learningOffer}:{}),careAnchor:task?.kind==='care'?task.checkpoint.anchor:null,social:{at:contactTime,messageId:data.message.id,taskId:task?.id,kind:task?.kind??'autonomous',topicKey:task?.checkpoint.plan?.topicKey??(response.noteId?'insight:'+response.noteId:task?.kind??'autonomous'),question:task?.checkpoint.plan?.question?.slice(0,240)??'',ownerAnchor}}}:{})});stageId=response.rid;
+    j.stageResponse(id,response.rid,turn,epoch,'MESSAGE',{data,...(lane==='foreground'&&response.createdWorkSessionId?{createdWorkSessionId:response.createdWorkSessionId}:{}),...(response.preferenceReadings?{preferenceReadings:response.preferenceReadings}:{}),usage:response.usage,textChars:response.text.length,reasoningChars:response.reasoningChars,...(response.dialogueState?{dialogueCommit:{assistantMessageId:data.message.id,state:response.dialogueState}}:{}),...(response.relationshipDecision?{relationshipCommit:{...response.relationshipDecision,assistantMessageId:data.message.id}}:{}),...(response.learningFollowUp?{learningFollowUpCommit:{...response.learningFollowUp,assistantMessageId:data.message.id}}:{}),...(ownerBatch?{ownerBatch:{id:ownerBatch.id,inputIds:ownerBatch.inputIds}}:{}),...(lane!=='foreground'?{autonomyCommit:{contactAt:contactTime,noteId:response.noteId??null,...(learningOffer?{learningOffer}:{}),careAnchor:task?.kind==='care'?task.checkpoint.anchor:null,social:{at:contactTime,messageId:data.message.id,taskId:task?.id,kind:task?.kind??'autonomous',topicKey:task?.checkpoint.plan?.topicKey??(response.noteId?'insight:'+response.noteId:task?.kind??'autonomous'),question:task?.checkpoint.plan?.question?.slice(0,240)??'',ownerAnchor,...(response.contactClosing?{closing:response.contactClosing}:{}),...(response.contactOwnerRefs?{ownerSourceIds:response.contactOwnerRefs}:{})}}}:{})});stageId=response.rid;
     valid(agent,signal,epoch);agent.session.append('assistant/message',data,{surfaceOp:'append'});await agent.flush();j.reconcile(agent.session);
     j.put(id,'lastError',null);store.completeEvents(id,task?.checkpoint.eventIds??[]);phase('idle');
   }catch(error){
@@ -260,7 +249,7 @@ export async function runAutonomyTurn(agent,signal){
       if(current&&current.status!=='completed')store.update(task.id,parentSignal.aborted?'suspended':code==='MATTER_NO_LONGER_ACTIVE'?'cancelled':code==='AUTONOMOUS_BUDGET_EXHAUSTED'?'waiting-budget':'failed',{...current.checkpoint,reason:/^[A-Z_]{3,64}$/.test(code)?code:'TASK_EXECUTION_FAILED'});
       if(backoff)deferAutonomousModel(j,id,error.modelFailure,settings.wakeIntervalMs);
     });
-    if(code==='GOAL_NO_LONGER_ACTIVE'||code==='MATTER_NO_LONGER_ACTIVE'){j.put(id,'autonomyWait',code);phase('waiting');}
+    if(code==='GOAL_NO_LONGER_ACTIVE'||code==='MATTER_NO_LONGER_ACTIVE'||code==='STALE_CONTACT_EVIDENCE'||code==='STALE_WORK_MEMORY'&&lane!=='foreground'){j.put(id,'autonomyWait',code);phase('waiting');}
     else if(backoff){reason={kind:'error',error:{code:'HUMAN_AUTONOMY_ERROR',message:code}};phase('waiting');}
     else if(!parentSignal.aborted&&!roundTimeout&&code!=='AUTONOMOUS_BUDGET_EXHAUSTED'&&(task?.kind==='behavior'||['INVALID_BEHAVIOR_SELECTION','BEHAVIOR_UNAVAILABLE','BEHAVIOR_DEFINITION_CHANGED','BEHAVIOR_INPUT_CHANGED'].includes(code))){
       const delay=transient&&Number.isSafeInteger(error.behaviorRetryAfterMs)&&error.behaviorRetryAfterMs>0?Math.min(settings.sourceIntervalMs,error.behaviorRetryAfterMs):settings.sourceIntervalMs;

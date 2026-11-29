@@ -7,7 +7,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {resolveDshEntry,nodeChild} from './dsh-launch.mjs';
 import {spawn,execFile} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
-import {gunzipSync} from 'node:zlib';
+import {archiveManifest} from './extension-archive.mjs';
+export {archiveManifest} from './extension-archive.mjs';
 import YAML from 'yaml';
 import {runtimeExtensionPatch,behaviorReplacementIds,workflowIds,externalBehaviorOwners,runtimeProfileManifest} from './runtime-profile.mjs';
 import {extensionEditors,validateEditorEntries} from './extension-config.mjs';
@@ -26,21 +27,6 @@ export function extensionTarget(source){
   if(path.isAbsolute(source)){if(!/\.tgz$/i.test(source))fail('EXTENSION_ARCHIVE_REQUIRED');return {kind:'archive',path:source};}
   const m=/^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)@(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)$/.exec(source);
   if(!m||!editable(m[1]))fail('EXTENSION_SOURCE_INVALID');return {kind:'registry',name:m[1],version:m[2],spec:source};
-}
-export function archiveManifest(bytes){
-  let tar;try{tar=gunzipSync(bytes,{maxOutputLength:32*1024*1024});}catch{fail('EXTENSION_ARCHIVE_INVALID');}
-  let found;
-  for(let offset=0;offset+512<=tar.length;){
-    const h=tar.subarray(offset,offset+512);if(h.every(v=>v===0))break;
-    const str=(a,b)=>h.subarray(a,b).toString('utf8').replace(/\0.*$/s,'').trim(),name=[str(345,500),str(0,100)].filter(Boolean).join('/'),type=str(156,157);
-    const sizeText=str(124,136),sumText=str(148,156);if(!/^[0-7]+$/.test(sizeText)||!/^[0-7]+$/.test(sumText))fail('EXTENSION_ARCHIVE_INVALID');
-    const size=parseInt(sizeText,8),checksum=h.reduce((n,b,i)=>n+(i>=148&&i<156?32:b),0);
-    if(checksum!==parseInt(sumText,8)||!name.startsWith('package/')||name.includes('\\')||name.split('/').some(p=>p==='..'||p==='.')||!['','0','5'].includes(type)||offset+512+size>tar.length)fail('EXTENSION_ARCHIVE_INVALID');
-    if(name==='package/package.json'){if(found||size>524288)fail('EXTENSION_ARCHIVE_INVALID');try{found=JSON.parse(tar.subarray(offset+512,offset+512+size).toString());}catch{fail('EXTENSION_ARCHIVE_INVALID');}}
-    offset+=512+Math.ceil(size/512)*512;
-  }
-  if(!found||!editable(found.name)||typeof found.version!=='string'||typeof found.dsh?.bundle?.patch!=='string')fail('EXTENSION_PACKAGE_UNSUPPORTED');
-  return found;
 }
 export async function runExtensionCli({entry,home,profile,args,signal}){
   const env={};for(const key of ['PATH','Path','PATHEXT','SYSTEMROOT','SystemRoot','WINDIR','COMSPEC','ComSpec','TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA','HOME','HTTPS_PROXY','HTTP_PROXY','NO_PROXY'])if(process.env[key])env[key]=process.env[key];
@@ -200,6 +186,11 @@ export class RuntimeExtensions {
     const manifest=archiveManifest(bytes),sha256=hash(bytes),source=path.join(this.root,sha256+'.tgz');
     try{await fs.writeFile(source,bytes,{flag:'wx'});}catch(error){if(error.code!=='EEXIST')throw error;if(hash(await regular(source,{limit:5*1024*1024}))!==sha256)fail('EXTENSION_FILE_INVALID');}
     return {source,name:manifest.name,version:manifest.version,sha256};
+  }
+  lookupRequest(requestId){
+    if(typeof requestId!=='string'||!/^[a-zA-Z0-9-]{8,100}$/.test(requestId))fail('EXTENSION_REQUEST_INVALID');
+    const job=this.jobs.find(j=>j.requestId===requestId)??JSON.parse(this.archive.prepare('SELECT job FROM completed_job WHERE request_id=?').get(requestId)?.job??'null');
+    return job?structuredClone(job):null;
   }
   submit(input){const next=(this.submission??Promise.resolve()).catch(()=>{}).then(()=>this.submitOne(input));this.submission=next;return next;}
   async submitOne(input){

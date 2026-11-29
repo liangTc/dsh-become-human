@@ -55,7 +55,7 @@ export class HumanManagement {
     }
     if(input.op==='goal-transition')return this.factory.goals.transition(id,input.goalId,input.action,{expectedVersion:input.expectedVersion});
     if(input.op==='goal-retry')return this.factory.goals.retry(id,input.goalId,{expectedVersion:input.expectedVersion,overrideBackoff:input.overrideBackoff});
-    if(input.op==='goal-revise'){checkGoalPack(this.factory,input.appendMilestones);return this.factory.goals.revise(id,input.goalId,input);}
+    if(input.op==='goal-revise'){checkGoalPack(this.factory,input.appendMilestones);checkGoalPack(this.factory,input.replacePendingMilestones);return this.factory.goals.revise(id,input.goalId,{...input,revisionActor:'owner'});}
     if(input.op==='goal-review')return this.factory.goals.review(id,input.goalId,input);
     if(input.op==='goal-propose-gap'){
       if(this.factory.learningPack&&!this.factory.learningPack.provider)fail('LEARNING_PACK_UNAVAILABLE');

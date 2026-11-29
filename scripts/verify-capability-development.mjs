@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {BehaviorRegistry} from '../plugins/become-human/behaviors.mjs';
+import {registerPluginDevelopmentCapability,pluginDevelopmentBehavior} from '../plugins/become-human/capability-plugin-development.mjs';
+const cases=[],check=async(name,fn)=>{await fn();cases.push(name);};
+const calls=[],tools=new Map(),metadata=new Map();let matters=[],goals=[];
+const factory={behaviors:new BehaviorRegistry(),autonomy:{quiet:()=>false},journal:{assertAdmitted(){},db:{prepare:()=>({get:()=>({request:JSON.stringify({context:{developmentRequirementMatters:[{id:'matter',version:1}]}})})})},value:(_id,key,fallback)=>metadata.get(key)??fallback,put:(_id,key,value)=>metadata.set(key,value),audit(){}},cognition:{listMatters:()=>({items:matters}),getMatter:()=>({id:'matter',version:1,origin:'agent',status:'watching',refs:[],title:'Capability gap',expectedOutcome:'Repeatable result'})},goals:{list:()=>goals,get:()=>goals[0]}};
+const registry={register:(id,descriptor)=>{tools.set(id,descriptor);return ()=>tools.delete(id);}};
+const dispose=registerPluginDevelopmentCapability(registry,{factory,request:async(operation,input,options)=>{calls.push({operation,input,context:options.context});return {id:'proposal',status:'proposed'};}});
+const agent={id:'human-one',factory},behavior=factory.behaviors.providers.get(pluginDevelopmentBehavior),input={need:'缺少日志读取能力',expectedOutcome:'提取测试日志错误',scope:'本任务目录',packageName:'human-log-parser',requirementKind:'agent-proposal',matterId:'matter'},task={id:'task-one',checkpoint:{}},now=Date.now();
+await check('no existing matter means no speculative development opportunity',()=>assert.deepEqual(behavior.opportunities(agent,{now,settings:{enabled:true}}),[]));
+matters=[{status:'watching',refs:[]}];
+await check('an active matter exposes a proposal but never an approve or install tool',()=>{assert.equal(behavior.opportunities(agent,{now,settings:{enabled:true}}).length,1);assert.deepEqual([...tools.keys()],['list-plugin-development']);assert.equal(tools.get('list-plugin-development').effect,'read');});
+await check('withdrawn work material cannot be copied into a developer specification',async()=>{const result=await behavior.execute(agent,input,{task:{...task,checkpoint:{workMemoryRefs:[{id:'private-work'}]}},valid(){}});assert.equal(result.status,'failed');assert.equal(calls.length,0);});
+await check('cancellation is checked before proposal persistence',async()=>{await assert.rejects(()=>behavior.execute(agent,input,{task,valid(){throw Error('CANCELLED');}}),/CANCELLED/);assert.equal(calls.length,0);});
+await check('registration only submits a stable task-bound pending proposal',async()=>{const result=await behavior.execute(agent,input,{task,valid(){}});assert.equal(result.proposalId,'proposal');assert.equal(calls.length,1);assert.equal(calls[0].operation,'plugin-development-propose');assert.equal(calls[0].context.requestId,'plugin-development:task-one');assert.equal(calls[0].context.agent,agent.id);assert.equal(behavior.opportunities(agent,{now,settings:{enabled:true}}).length,0);});
+await check('an expired matter cannot execute a previously listed opportunity',async()=>{matters=[];const result=await behavior.execute(agent,input,{task,valid(){}});assert.equal(result.error,'PLUGIN_DEVELOPMENT_NEED_EXPIRED');assert.equal(calls.length,1);});
+await check('disposal removes both the read tool and proposal behavior',()=>{dispose();assert.equal(tools.size,0);assert.equal(factory.behaviors.providers.size,0);});
+console.log(JSON.stringify({passed:cases.length,cases,scope:'Actual behavior registration; synthetic manager transport; no development execution or external effects.'}));

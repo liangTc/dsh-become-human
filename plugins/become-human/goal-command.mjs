@@ -3,12 +3,11 @@ import {createHash} from 'node:crypto';
 const labels={proposed:'待确认',active:'推进中',paused:'已暂停',blocked:'等待处理','needs-evidence':'需要补证','awaiting-review':'等待主人验收',completed:'验收已达成',cancelled:'已取消',expired:'已到期',pending:'待执行',running:'执行中',failed:'失败','awaiting-approval':'报告等待单独批准'};
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const clip=(value,max=100)=>Array.from(String(value??'')).slice(0,max).join('');
-const usage='可发 /goals 查看；/goal <ID> 查看价值、执行与验收；/goal confirm|pause|cancel|retry <ID> 操作；/goal accept <ID> 明确验收；/goal reject <ID> 补证意见；/goal gap <已确认研究问题> 提出知识缺口目标。也可说“确认目标 <ID>”或“验收目标 <ID>”。';
+const usage='可发 /goals 查看；/goal <ID> 查看价值、执行与验收；/goal confirm|pause|cancel|retry <ID> 操作；/goal accept <ID> 明确验收；/goal reject <ID> 补证意见；/goal gap <已确认研究问题> 提出知识缺口目标。也可在聊天中说明要更改哪个目标。';
 export function parseGoalCommand(text){
   const t=text.normalize('NFKC').trim();let match;
-  if(/^\/goals(?:\s*)$/iu.test(t)||/^(?:请)?(?:查看目标(?:列表)?|有哪些目标|目标进展)[。？?！!]?$/u.test(t))return {action:'list'};
+  if(/^\/goals$/iu.test(t))return {action:'list'};
   if((match=/^\/goal(?:\s+([\s\S]*))?$/iu.exec(t))){const args=(match[1]??'').trim().split(/\s+/u).filter(Boolean);if(!args.length)return {action:'list'};if(args.length===1&&/^(?:help|帮助)$/iu.test(args[0]))return {action:'help'};if(args.length>=2&&/^gap$/iu.test(args[0]))return {action:'gap',question:args.slice(1).join(' ')};if(args.length>=3&&/^reject$/iu.test(args[0]))return {action:'reject',ref:args[1],comment:args.slice(2).join(' ')};if(args.length===1&&!/^(?:confirm|activate|pause|cancel|retry|accept|review|reject|gap)$/iu.test(args[0]))return {action:'show',ref:args[0]};if(args.length===2&&/^(?:show|confirm|activate|pause|cancel|retry|accept|review)$/iu.test(args[0]))return {action:/^(?:accept|review)$/iu.test(args[0])?'review':args[0].toLowerCase()==='activate'?'confirm':args[0].toLowerCase(),ref:args[1]};return {action:'help'};}
-  if((match=/^(?:请)?(查看|确认|激活|暂停|取消|重试|验收)(?:这个|该)?目标(?:\s+([0-9a-f-]{4,36}))?[。？?！!]?$/iu.exec(t)))return {action:({查看:'show',确认:'confirm',激活:'confirm',暂停:'pause',取消:'cancel',重试:'retry',验收:'review'})[match[1]],ref:match[2]};
   return null;
 }
 const formatted=(time,offset)=>new Date(time+offset*60000).toISOString().slice(0,19).replace('T',' ')+` UTC${offset<0?'-':'+'}${String(Math.floor(Math.abs(offset)/60)).padStart(2,'0')}:${String(Math.abs(offset)%60).padStart(2,'0')}`;
@@ -18,7 +17,7 @@ function sourceEligible(engine,agent,message,text){
   return !!source&&source.root===source.id&&source.body===text&&engine.domain.sourceUsable(agent,message.id);
 }
 function resolve(engine,agent,ref){
-  if(typeof ref!=='string'||!/^[0-9a-f-]{4,36}$/iu.test(ref))return {error:'请明确目标 ID，可先发送 /goals 查看。确认时请使用“确认目标 <ID>”。'};
+  if(typeof ref!=='string'||!/^[0-9a-f-]{4,36}$/iu.test(ref))return {error:'请明确目标 ID，可先发送 /goals 查看。确认时请使用“/goal confirm <ID>”。'};
   const exact=engine.db.prepare('SELECT g.id FROM goal_record g JOIN human_goal_plan p ON p.goal=g.id AND p.agent=g.agent WHERE g.agent=? AND lower(g.id)=?').get(agent,ref.toLowerCase());
   const rows=exact?[exact]:engine.db.prepare('SELECT g.id FROM goal_record g JOIN human_goal_plan p ON p.goal=g.id AND p.agent=g.agent WHERE g.agent=? AND lower(g.id) LIKE ? ORDER BY g.id LIMIT 6').all(agent,ref.toLowerCase()+'%');
   if(!rows.length)return {error:'没有找到这个目标。请发送 /goals 核对当前会话的目标 ID。'};
@@ -26,12 +25,12 @@ function resolve(engine,agent,ref){
   return {id:rows[0].id};
 }
 function show(engine,agent,id,offset){
-  const g=engine.get(agent,id);return [`目标 ${g.id}`,g.description,`${labels[g.status]??g.status} · 执行 ${g.progress.completed}/${g.progress.total} 步 · 优先级 ${g.priority} · 到期 ${formatted(g.expires,offset)}`,...(g.expectedValue?['预期价值：'+g.expectedValue]:[]),...g.steps.map((s,n)=>`${n+1}. ${s.status==='completed'?'步骤已完成':labels[s.status]??s.status} · ${clip(s.question,180)}${s.noteId?' · 已保存来源笔记':''}${s.actionId?' · 报告动作 '+s.actionId:''}${s.receipt?.sha256?' · 文件哈希 '+s.receipt.sha256:''}`),...(g.reason?[`等待原因：${g.reason}${g.retryAt?'；最早重试 '+formatted(g.retryAt,offset):''}`]:[]),...(g.status==='proposed'?[`如要推进，请明确发送：确认目标 ${g.id.slice(0,8)}`]:[]),...(g.steps.some(s=>s.kind==='write-report'&&s.status!=='completed')?['报告草稿需在动作详情单独批准写入。']:[]),...(g.evaluation?[`验收：有效笔记 ${g.evaluation.noteCount}/${g.acceptance.minNotes}；不同站点与内容来源 ${g.evaluation.independentSourceCount}/${g.acceptance.minIndependentSources}。`,...g.evaluation.unmet.map(item=>'尚未满足：'+clip(item.label,180)),g.evaluation.scope]:[]),...(g.status==='awaiting-review'?[`检查结果后明确验收：/goal accept ${g.id.slice(0,8)}`]:[])].join('\n');
+  const g=engine.get(agent,id);return [`目标 ${g.id}`,g.description,`${labels[g.status]??g.status} · 执行 ${g.progress.completed}/${g.progress.total} 步 · 优先级 ${g.priority} · 到期 ${formatted(g.expires,offset)}`,...(g.expectedValue?['预期价值：'+g.expectedValue]:[]),...g.steps.map((s,n)=>`${n+1}. ${s.status==='completed'?'步骤已完成':labels[s.status]??s.status} · ${clip(s.question,180)}${s.noteId?' · 已保存来源笔记':''}${s.actionId?' · 报告动作 '+s.actionId:''}${s.receipt?.sha256?' · 文件哈希 '+s.receipt.sha256:''}`),...(g.reason?[`等待原因：${g.reason}${g.retryAt?'；最早重试 '+formatted(g.retryAt,offset):''}`]:[]),...(g.status==='proposed'?[`如要推进，请明确发送：/goal confirm ${g.id.slice(0,8)}`]:[]),...(g.steps.some(s=>s.kind==='write-report'&&s.status!=='completed')?['报告草稿需在动作详情单独批准写入。']:[]),...(g.evaluation?[`验收：有效笔记 ${g.evaluation.noteCount}/${g.acceptance.minNotes}；不同站点与内容来源 ${g.evaluation.independentSourceCount}/${g.acceptance.minIndependentSources}。`,...g.evaluation.unmet.map(item=>'尚未满足：'+clip(item.label,180)),g.evaluation.scope]:[]),...(g.status==='awaiting-review'?[`检查结果后明确验收：/goal accept ${g.id.slice(0,8)}`]:[])].join('\n');
 }
 function list(engine,agent){
   const rows=engine.list(agent,{limit:128}).sort((a,b)=>Number(['completed','cancelled','expired'].includes(a.status))-Number(['completed','cancelled','expired'].includes(b.status))||b.priority-a.priority||b.created-a.created).slice(0,8);
   if(!rows.length)return {goalIds:[],reply:'当前没有分步目标。学习后的建议会保持待确认；也可在 Web 目标面板添加。'};
-  return {goalIds:rows.map(r=>r.id),reply:'当前会话的目标：\n'+rows.map(g=>`${g.id.slice(0,8)} · ${labels[g.status]??g.status} · 执行 ${g.progress.completed}/${g.progress.total} · 优先级 ${g.priority} · ${clip(g.description,110)}`).join('\n')+'\n查看价值与未满足项：/goal <ID>；确认推进：确认目标 <ID>；验收：/goal accept <ID>。低风险自动激活仅在明确预授权启用后生效。'};
+  return {goalIds:rows.map(r=>r.id),reply:'当前会话的目标：\n'+rows.map(g=>`${g.id.slice(0,8)} · ${labels[g.status]??g.status} · 执行 ${g.progress.completed}/${g.progress.total} · 优先级 ${g.priority} · ${clip(g.description,110)}`).join('\n')+'\n查看价值与未满足项：/goal <ID>；确认推进：/goal confirm <ID>；验收：/goal accept <ID>。低风险自动激活仅在明确预授权启用后生效。'};
 }
 function action(engine,agent,command,offset,ownerSourceId){
   engine.reconcile(agent);if(command.action==='help')return {reply:usage};if(command.action==='list')return list(engine,agent);

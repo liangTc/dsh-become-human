@@ -1,5 +1,6 @@
 import {createAssistantMessage} from './api.mjs';
 import {runToolTurn} from './tool-executor.mjs';
+import {isForegroundPriority} from './owner-turns.mjs';
 
 const statuses=new Set(['proposed','completed','blocked','expired']);
 const noticeKey=r=>'action-notice:'+r.id+':'+r.status;
@@ -48,7 +49,7 @@ export async function runActionTurn(agent,signal,work){
     valid();agent.session.append('assistant/message',data,{surfaceOp:'append'});await agent.flush();j.reconcile(agent.session);j.commitResponse(stageId);
     j.audit(id,'action-notified',{actionId:row.id,title:row.title,status:row.status,messageId:notice.messageId,origin:'owner',lane:'action'});
   }catch(error){
-    if(signal.aborted||error.message==='STALE_RESULT')reason={kind:'aborted',reason:{kind:'user'}};
+    if(signal.aborted||error.message==='STALE_RESULT')reason={kind:'aborted',reason:isForegroundPriority(signal.reason)?signal.reason:{kind:'user'}};
     else {reason={kind:'error',error:{code:'ACTION_EXECUTION_FAILED',message:'ACTION_EXECUTION_FAILED'}};const code=/^[A-Z_]{3,64}$/.test(error.message)?error.message:'ACTION_EXECUTION_FAILED';j.put(id,'actionLoopError',{actionId:row?.id,code});if(row?.id)j.put(id,'action-loop-error:'+row.id,{code});j.audit(id,'action-turn-failed',{actionId:row?.id,code,lane:'action'});}
   }finally{
     if(stageId){const staged=j.db.prepare('SELECT state,payload FROM response_stage WHERE id=?').get(stageId);if(staged?.state==='ready'){const payload=JSON.parse(staged.payload),exists=agent.session.snapshotEvents().some(e=>e.type==='assistant/message'&&e.data.message.id===payload.data.message.id);if(exists){await agent.flush();j.reconcile(agent.session);j.commitResponse(stageId);}else j.db.prepare("UPDATE response_stage SET state='discarded',payload='null' WHERE id=?").run(stageId);}}

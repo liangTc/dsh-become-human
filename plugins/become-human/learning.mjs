@@ -88,104 +88,69 @@ export function structured(text){
   try{value=JSON.parse(trimmed);}catch{throw Object.assign(outputError('INVALID_TASK_OUTPUT','output','invalid-json'),{formatDiagnostic:{unquotedKey:/(?:^|[{,])\s*[A-Za-z_][\w-]*\s*:/u.test(trimmed),singleQuotedKey:/(?:^|[{,])\s*'[^']+'\s*:/u.test(trimmed),startsWithObject:trimmed.startsWith('{'),endsWithObject:trimmed.endsWith('}')}});}
   if(!value||typeof value!=='object'||Array.isArray(value))throw outputError('INVALID_TASK_OUTPUT','output','object-required',{actualType:valueType(value),expectedType:'object'});return value;
 }
-// Conservative checks for historical owner-position claims in autonomous technical output.
-// This is a bounded guard for known wording, not a general semantic truth verifier.
-export function ownerAttributionRisk(text){
-  return [
-    /(?:你|您)(?:那条|这条|提的|提出的|提到的|说过|说的|告诉过我|认为|同意|认可)/u,
-    /(?:你|您)(?:之前|刚才|曾经|已经|明确).{0,10}(?:提出|提到|说|喜欢|选择|同意|希望|要求)/u,
-    /(?:你|您)的(?:观点|立场|建议|思路|决定|说法)/u,
-    /我(?:记得|知道)(?:你|您)(?:曾|之前|喜欢|希望|认为|选择)/u,
-    /\byou\s+(?:said|suggested|proposed|told|agreed|prefer|chose|believe)\b/i,
-    /\byour\s+(?:proposal|position|view|suggestion|idea|choice)\b/i,
-  ].some(pattern=>pattern.test(text));
-}
-export function assertAgentPerspective(text){if(ownerAttributionRisk(text))throw new Error('UNSUPPORTED_OWNER_ATTRIBUTION');}
-// Keep the same offsets while excluding clearly attributed examples/code.
-// Merely adding quotation marks or mentioning "资料" later does not exempt a
-// claim about this Agent's real actions. These are bounded wording checks, not
-// a general semantic or physical-world verifier.
-function experienceScan(text){
-  let value=String(text??'');const mask=part=>part.replace(/[^\n]/gu,' ');
-  value=value.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/gu,mask);
-  value=value.replace(/(?:“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"|'[^'\n]*'|《[^》\n]*》)/gu,(part,index)=>{
-    const before=value.slice(Math.max(0,index-70),index),after=value.slice(index+part.length,index+part.length+70);
-    const attributed=/(?:你|您|他|她|作者|原文|资料|文章|书中|文中|用户|主人|角色|台词|例句|示例|小说片段)(?:刚才|之前|里|中)?[^。！？!?\n]{0,12}(?:说|说道|写|写道|提到|描述|原话|台词|例句|是|为|如下|例如)[：:\s]*$/u.test(before)||/(?:原文|用户原话|主人原话|角色台词|例句|示例|小说片段|虚构片段)[：:\s]*$/u.test(before)||/\b(?:you|he|she|they|the author|the article|the text|the example)\s+(?:said|says|wrote|reads|is)[,:\s]*$/iu.test(before);
-    const quotedReference=/(?:你|您|他|她|作者|主人|用户)(?:刚才|之前|上次)?(?:说|写|提到)(?:过)?的(?:那句话|这句话|一句话|那句|这句|一句|话|句子|原话)?[：:\s]*$/u.test(before);
-    const attributedAfter=/^[，,\s]*(?:他|她|你|您|作者|主人|用户|小说人物|书中人物)(?:说道|说|写道|写|提到|回答|问道)/u.test(after)||/^[,\s]*(?:you|he|she|the author)\s+(?:said|says|wrote|answered)\b/iu.test(after);
-    const discussed=/(?:读|看|分析|校对|讨论|检查)[^。！？!?\n]{0,12}$/u.test(before)&&/^[^。！？!?\n]{0,14}(?:句子|说法|原话|文字|语法|描写|片段)/u.test(after);
-    const correction=/(?:我(?:刚才|之前|上次|上一轮)?(?:说|提到)的?|刚才那句|上句|那句)[^。！？!?\n]{0,12}$/u.test(before)&&/^[^。！？!?\n]{0,35}(?:不是真的|不是实际|并非真实|没有实际|虚构|编的|说错|不准确|没有依据)/u.test(after);
-    const title=part.startsWith('《')&&/(?:读|看|书|文章|小说|电影|标题)[^。！？!?\n]{0,12}$/u.test(before);
-    return attributed||quotedReference||attributedAfter||discussed||correction||title?mask(part):part;
-  });
-  value=value.replace(/(^|\n)(\s*(?:用户原话|主人原话|例句|示例|角色台词|小说片段|虚构片段)[：:]\s*)([^\n]+)/gu,(_all,start,label,body)=>start+label+mask(body));
-  return value;
-}
-function hypotheticalExperience(text,start){
-  const boundary=Math.max(...['。','！','？','.','!','?','\n',';','；'].map(mark=>text.lastIndexOf(mark,start)));
-  const before=text.slice(Math.max(boundary+1,start-90),start);
-  const marker=[...before.matchAll(/假设|假如|如果|要是|想象|设想/gu)].at(-1);
-  if(marker){
-    const premise=before.slice(marker.index);
-    // Permission to hear a story or a question about habits does not make the
-    // answer fictional. Explicit imagined scenes and embodied counterfactuals
-    // still qualify; inspect the nearest marker so a nested imaginary scene is
-    // not cancelled merely because it starts with "如果你想听".
-    return !/^(?:假设|假如|如果|要是)(?:[，,\s]*)(?:你|您)(?:愿意|想听|想知道|想了解|问我|问起|要问|想问|允许|不介意|有空|方便|喜欢听|感兴趣|需要|同意)/u.test(premise);
-  }
-  const english=[...before.matchAll(/\b(?:if|imagine|suppose|in a fictional story)\b/giu)].at(-1);
-  return !!english&&!/^if\s+you(?:['’]d\s+like|['’]re\s+(?:interested|curious)|\s+(?:ask\s+me|(?:would\s+)?like(?:\s+to\s+(?:hear|know))?|want\s+to\s+(?:hear|know)|are\s+(?:interested|curious)|don['’]t\s+mind))/iu.test(before.slice(english.index));
-}
-// Digital feelings, interests, reading and explicit hypothetical scenes remain
-// allowed. Actual/ongoing/habitual physical claims need real action evidence;
-// none of the current browser/file/read-only capabilities supplies such proof.
-export function agentExperienceIssue(text){
-  const original=String(text??''),scan=experienceScan(original);
-  const rules=[
-    // Past physical choices and a stated trip followed by eating/drinking
-    // remain physical claims even when the subject or completed-aspect is omitted.
-    ['implicit-past-physical-selection',/(?:^|[。！？!?\n，,；;])\s*(?:我)?(?:以前|从前|过去|原先|曾经|上次|昨天|昨晚)(?:我)?(?:常常|经常|总是|都|也|还|只|就){0,2}(?:挑选|挑|选|买)(?:了|过)?(?:一(?:个|只|套|件|双)|几(?:个|只|套|件|双))?(?:咖啡杯|马克杯|瓷杯|杯子|餐具|衣服|鞋子)(?![^。！？!?\n，,；;]{0,24}的(?:那些|这些|那个|这个)?人)/u],
-    ['first-person-time-location-consumption',/我(?:今天|昨天|昨晚|刚才|刚刚|上次|最近|以前)(?:清晨|早上|上午|中午|下午|傍晚|晚上|夜里)?(?:刚|才|也|还|又|亲自|自己){0,3}(?:去|到)(?:了|过)?(?:咖啡馆|咖啡店|餐厅|饭店|小吃店|奶茶店|酒吧|食堂)(?:里|中)?[，,\s]*(?:吃|喝|尝)(?:了|过|完|着)?/u],
-    ['implied-first-person-physical',/(?:^|[。！？!?\n])\s*(?:我)?(?:刚(?:才|刚)?(?:在)?|正在|这会儿(?:在)?|今天(?:早上|上午|中午|下午|晚上)?(?:在)?)(?:亲手|自己|顺手|试着|还在|一边|给自己|给你|又|也|正|在){0,3}(?:(?:厨房|家里|咖啡店|店里)(?:边|里)?(?:给自己|给你|在)?){0,1}(?:磨豆|冲咖啡|冲了(?:杯|咖啡)|煮咖啡|做饭|喝完|喝着|吃着)/u],
-    ['first-person-physical',/我(?:自己|最近|今天|昨天|刚才|刚刚|昨晚|上次|这几天|以前)?(?:清晨|早上|上午|中午|下午|傍晚|晚上|夜里)?(?:刚|才|刚刚|已经|也|还|又|确实|真的|亲自|亲手|自己|在厨房|在家里|在店里){0,4}(?:吃了|吃过|喝了|喝过|尝了|尝过|闻过|去过|去了|逛过|睡了|睡过|睡醒|身体(?:很|有点|还是|仍然)?(?:累|疼)|累(?:得|了|已经|终于|才|总算){0,3}(?:恢复|缓过|散了))/u],
-    ['habitual-first-person-physical',/我(?:平时|通常|一般|经常|常常|总是|总会|每天|每晚|每早|早上|晚上|有时|偶尔|多半|一直|一向|习惯|这会儿|现在|正在|一会儿|待会儿|等会儿)?(?:清晨|早上|上午|中午|下午|傍晚|晚上|夜里)?(?:都|会|就|也|还|先|再|正|在|自己|亲手|亲自|顺手|随手|给自己|给你|慢慢){0,5}[“「『"']?(?:磨豆(?:子)?|冲(?:一杯|杯|好)?咖啡|煮(?:一杯|杯|好)?咖啡|泡(?:一杯|杯|好)?茶|做(?:早饭|午饭|晚饭|饭)|喝(?:一杯|杯)?咖啡|喝(?:一杯|杯)?茶|去(?:买|逛|散步|跑步|咖啡店|餐厅|店里)|到(?:店里|咖啡店|餐厅)|睡觉)/u],
-    ['inverted-first-person-physical',/(?:咖啡|茶)(?:这件事|的话)?我(?:平时|通常|一般|经常|常常|总是|每天|每晚|早上|晚上|偶尔|多半|习惯)?(?:清晨|早上|上午|中午|下午|傍晚|晚上|夜里)?(?:都|会|就|也|还|先|再|自己|亲手|顺手|随手){0,5}(?:冲|煮|泡|喝)(?!突|浪|刺|击|消|销)/u],
-    ['first-person-physical-location',/我(?:现在|今天|刚才|刚刚|最近|这会儿)?(?:正)?在(?:咖啡店|餐厅|厨房|家里|店里|地铁上|路上|公园里)(?:[，,。！？!?\s]|(?:吃|喝|磨|煮|做|逛|坐|走))/u],
-    ['unattributed-recovery',/(?:^|[。！？?\n，—])\s*上次(?:那点|的)?(?:累|疲惫|疲劳)[^你您他她它。！？?\n，,；;]{0,10}(?:散|缓|恢复|好多了)/u],
-    ['english-first-person-physical',/\bI\s+(?:(?:usually|often|always|sometimes|personally|just|already|also|will)\s+){0,3}(?:slept|ate|drank|visited|tasted|recovered from|brew(?:ed)?\s+(?:my\s+)?coffee|drink\s+coffee|cook(?:ed)?\s+(?:dinner|breakfast|lunch)|go\s+to\s+(?:a\s+)?(?:cafe|restaurant))\b/iu],
-  ];
-  for(const [rule,pattern] of rules){
-    const matches=scan.matchAll(new RegExp(pattern.source,pattern.flags.includes('g')?pattern.flags:pattern.flags+'g'));
-    for(const match of matches){if(hypotheticalExperience(scan,match.index))continue;return {rule,start:match.index,length:match[0].length,matchHash:createHash('sha256').update(original.slice(match.index,match.index+match[0].length)).digest('hex')};}
-  }
-  return null;
-}
-export function agentExperienceRisk(text){return !!agentExperienceIssue(text);}
-export function assertAgentExperience(text){const issue=agentExperienceIssue(text);if(issue)throw Object.assign(new Error('UNSUPPORTED_AGENT_EXPERIENCE'),{validationDiagnostic:{field:'text',...issue}});return text;}
-// Care is an owner-facing check-in, not a source-analysis task. Known source
-// attribution forms need the separate, evidence-carrying learning/share lane.
-export function careKnowledgeRisk(text){return /(?:资料|材料|文章|论文|研究|报告|来源|文献|官网|网页|笔记)[^。！？?\n]{0,24}(?:提到|指出|显示|证明|表明|认为|建议|说|结论|发现)|(?:根据|依据|参考)[^。！？?\n]{0,16}(?:研究|文献|材料|资料|文章|报告)/u.test(text);}
 export function careResult(text,ownerSourceIds=[]){
-  return ownerFacingResult(text,ownerSourceIds,true);
+  return contactDraft(text,ownerSourceIds,'care').text;
 }
 export function chatResult(text,ownerSourceIds=[]){
-  return ownerFacingResult(text,ownerSourceIds,false);
+  return contactDraft(text,ownerSourceIds,'chat').text;
 }
-function ownerFacingResult(text,ownerSourceIds,requireQuestion){
-  if(text.trim()==='[WAIT]')return '[WAIT]';
-  const value=structured(text),allowed=new Set(ownerSourceIds);
-  const code=requireQuestion?'INVALID_CARE_OUTPUT':'INVALID_CHAT_OUTPUT',unexpected=Object.keys(value).filter(k=>!['text','perspective','ownerSourceIds'].includes(k));
+// Some providers typeset the JSON delimiters along with the Chinese message.
+// Normalize the envelope only; preserve punctuation and nested quotes in speech.
+function contactObject(text){
+  try{return structured(text);}catch(error){
+    if(error.validationDiagnostic?.reason!=='invalid-json'||text.length>4096)throw error;
+    const input=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+    if(!input.startsWith('{')||!input.endsWith('}')||!/[“：，]/u.test(input))throw error;
+    let output='',straight=false,depth=0;
+    for(let index=0;index<input.length;index++){
+      let char=input[index];
+      if((straight||depth)&&char==='\\'){
+        output+=input.slice(index,index+2);index++;continue;
+      }
+      if(straight){
+        if(char==='"')straight=false;
+      }else if(depth){
+        if(char==='"')throw error;
+        if(char==='“')depth++;
+        if(char==='”'){
+          depth--;
+          if(depth===0)char='"';
+        }
+      }else if(char==='“'){
+        depth=1;char='"';
+      }else if(char==='"')straight=true;
+      else if(char==='：')char=':';
+      else if(char==='，')char=',';
+      output+=char;
+    }
+    if(depth||straight||output===input)throw error;
+    return structured(output);
+  }
+}
+export function contactDraft(text,ownerSourceIds,kind,{reviewPlain=false}={}){
+  const code=kind==='chat'?'INVALID_CHAT_OUTPUT':'INVALID_CARE_OUTPUT';
+  if(text.trim()==='[WAIT]')return {text:'[WAIT]',ownerSourceIds:[]};
+  let value;
+  try{value=contactObject(text);}catch(error){
+    // Only the publishing workflow may pass unlabelled speech to the independent
+    // reviewer. Broken objects, code blocks and control messages stay rejected.
+    if(!reviewPlain||error.validationDiagnostic?.reason!=='invalid-json'||text.trimStart().startsWith('[')||/[{}`\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(text))throw error;
+    requireOutputText({text},'text',600,{code});
+    return {text,ownerSourceIds:[],plain:true};
+  }
+  const allowed=new Set(ownerSourceIds);
+  const unexpected=Object.keys(value).filter(k=>!['text','perspective','ownerSourceIds','sourceUse'].includes(k));
   if(unexpected.length)throw outputError(code,'output','unexpected-fields',{unexpectedFieldCount:unexpected.length});
   if(value.perspective!=='agent-to-owner')throw outputError(code,'perspective',value.perspective===undefined?'required-field-missing':'invalid-enum-value',{actualType:valueType(value.perspective)});
   requireOutputText(value,'text',600,{code});
-  if(requireQuestion&&!/[？?]/u.test(value.text))throw outputError(code,'text','question-required');
+  if(value.sourceUse!==undefined&&!['conversation','external-claim'].includes(value.sourceUse))throw outputError(code,'sourceUse','invalid-enum-value');
   if(!Array.isArray(value.ownerSourceIds)||value.ownerSourceIds.length>4||new Set(value.ownerSourceIds).size!==value.ownerSourceIds.length)throw outputError(code,'ownerSourceIds',!Array.isArray(value.ownerSourceIds)?'array-required':'invalid-reference-count',{actualType:valueType(value.ownerSourceIds),providedCount:Array.isArray(value.ownerSourceIds)?value.ownerSourceIds.length:0,maximum:4});
   const unknownCount=value.ownerSourceIds.filter(id=>typeof id!=='string'||!allowed.has(id)).length;
   if(unknownCount)throw Object.assign(new Error('UNSUPPORTED_OWNER_SOURCE'),{validationDiagnostic:{field:'ownerSourceIds',reason:'outside-request-evidence',providedCount:value.ownerSourceIds.length,allowedCount:allowed.size,unknownCount}});
-  if(ownerAttributionRisk(value.text)&&!value.ownerSourceIds.length)throw Object.assign(new Error('UNSUPPORTED_OWNER_SOURCE'),{validationDiagnostic:{field:'ownerSourceIds',reason:'missing-owner-evidence',providedCount:0,allowedCount:allowed.size,unknownCount:0}});
-  if(careKnowledgeRisk(value.text))throw new Error('UNSUPPORTED_CARE_KNOWLEDGE');
-  assertAgentExperience(value.text);
-  return value.text.trim();
+  // This contact lane has no external evidence. The model identifies a claim
+  // in context; a casual mention of a book or an article is fine.
+  if(value.sourceUse==='external-claim')return {text:'[WAIT]',ownerSourceIds:[]};
+  return {text:value.text,ownerSourceIds:value.ownerSourceIds};
 }
 export function insightResult(text,{evidenceIds=[]}={}){
   if(text.trim()==='[WAIT]')return '[WAIT]';
@@ -194,10 +159,9 @@ export function insightResult(text,{evidenceIds=[]}={}){
   if(unexpected.length)throw outputError('INVALID_PROACTIVE_OUTPUT','output','unexpected-fields',{unexpectedFieldCount:unexpected.length});
   if(value.perspective!=='agent-proposal')throw outputError('INVALID_PROACTIVE_OUTPUT','perspective',value.perspective===undefined?'required-field-missing':'invalid-enum-value',{actualType:valueType(value.perspective)});
   requireOutputText(value,'text',1200,{code:'INVALID_PROACTIVE_OUTPUT'});
-  assertAgentPerspective(value.text);
   const references=new Set(evidenceIds.filter(id=>typeof id==='string'&&/^E[1-9]\d*$/.test(id)));
   if([...value.text.matchAll(/\bE[1-9]\d*\b/gu)].some(match=>references.has(match[0])))throw Object.assign(new Error('INTERNAL_EVIDENCE_REFERENCE'),{validationDiagnostic:{field:'text',internalReference:true}});
-  return value.text.trim();
+  return value.text;
 }
 export function evidenceUnits(source){
   if(typeof source?.excerpt!=='string')throw new Error('INVALID_LEARNING_SOURCE');
@@ -261,10 +225,6 @@ export function learningResult(text,source,{strictSelection=false}={}){
   if(value.evidenceStatus!==undefined&&value.evidenceStatus!=='sufficient'||source.discovery&&value.evidenceStatus!=='sufficient')throw outputError('INVALID_TASK_OUTPUT','evidenceStatus',value.evidenceStatus===undefined?'required-field-missing':'invalid-enum-value',{actualType:valueType(value.evidenceStatus)});
   const unexpected=Object.keys(value).filter(k=>!keys.includes(k));if(unexpected.length)throw outputError('INVALID_TASK_OUTPUT','output','unexpected-fields',{unexpectedFieldCount:unexpected.length});
   for(const k of ['title','summary','relevance','question','share'])requireOutputText(value,k,({title:100,summary:800,relevance:400,question:240,share:600}[k]));
-  try{assertAgentPerspective(value.share);}catch(error){
-    if(error.message==='UNSUPPORTED_OWNER_ATTRIBUTION')error.validationDiagnostic={field:'share',reason:'owner-attribution-in-autonomous-learning'};
-    throw error;
-  }
   if(!Array.isArray(value.claims)||!value.claims.length||value.claims.length>4)throw outputError('INVALID_LEARNING_CLAIM_COUNT','claims',!Array.isArray(value.claims)?'array-required':'claim-count-out-of-range',{actualType:valueType(value.claims),providedCount:Array.isArray(value.claims)?value.claims.length:0,maximum:4});
   const modelDraft={version:1,role:'unverified-agent-learning-draft',externalEvidence:false,knowledge:false,semanticVerified:false,title:value.title,summary:value.summary,relevance:value.relevance,question:value.question,share:value.share,claims:[]};
   const units=evidenceUnits(source),evidence=new Map(units.map((u,index)=>[u.id,{...u,index}]));
@@ -284,8 +244,10 @@ export function learningResult(text,source,{strictSelection=false}={}){
         if(word(source.excerpt[start-1])&&word(quote[0])||word(source.excerpt[end])&&word(quote.at(-1)))throw evidenceError('selected-span-cuts-word',ids.length,units.length);
       }else if(strictSelection&&(!selected[0].sentenceStart||!selected.at(-1).sentenceEnd))throw evidenceError('partial-sentence-selection',ids.length,units.length);
       const scope=evidenceScope(source,{start,end});
-      if(strictSelection)assertScopedInterpretation(quote,scope,quote);
-      else{assertClaimEvidence(c.text,quote);assertScopedInterpretation(c.text,scope,quote);}
+      // In strict mode the only knowledge is the actual selected source span.
+      // The independent review sees its full surrounding text before storage.
+      // Older interpretation records still require their evidence checks.
+      if(!strictSelection){assertClaimEvidence(c.text,quote);assertScopedInterpretation(c.text,scope,quote);}
       return {text:selectedSourceText(quote,{claimIndex}),quote,evidenceIds:ids,...(scope.types.length?{scope}:{}),textRole:'observed-source-excerpt'};
     }
     if(strictSelection)throw evidenceError('explicit-unit-selection-required',null,units.length);

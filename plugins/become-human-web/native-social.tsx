@@ -8,7 +8,7 @@ const reasons:Record<string,string>={
 };
 const clock=(n:number|null)=>n?new Date(n).toLocaleString('zh-CN',{hour12:false}):'等待条件变化';
 const topicLabels:Record<string,string>={daily:'日常与时段',interests:'人格兴趣',connection:'关系互动','open-thread':'接续话题',curiosity:'好奇与观点',reflection:'生活与成长',care:'生活关心'};
-const topic=(key:string)=>topicLabels[key]??(key?.startsWith('insight:')?'学习分享':'主动交流');
+const topic=(key:string)=>Object.hasOwn(topicLabels,key)?topicLabels[key]:key?.startsWith('insight:')?'学习分享':key||'主动交流';
 
 export default function SocialSettings({value:v,patch,status:s,ui}:any){
   const {Check,Field,Input,Band}=ui;
@@ -20,7 +20,7 @@ export default function SocialSettings({value:v,patch,status:s,ui}:any){
       {[
         ['socialIntervalMs','闲聊基础间隔 · 分钟',10,1440],
         ['socialMinGapMs','任意两条主动消息最小间隔 · 分钟',10,1440],
-        ['socialTopicCooldownMs','同类话题冷却 · 分钟',10,10080],
+        ['socialTopicCooldownMs','相同问题或原句的发送间隔 · 分钟',10,10080],
       ].map(([key,label,min,max]:any)=><Field key={key} label={label}><Input type="number" min={min} max={max} value={v[key]/60000} onChange={(x:number)=>patch(key,Math.round(x*60000))}/></Field>)}
       <Field label="未回复时最多主动联系 · 条" hint="包括新版闲聊、关心和学习分享；定时提醒单独执行。"><Input type="number" min={1} max={8} value={v.socialMaxUnanswered} onChange={(x:number)=>patch('socialMaxUnanswered',x)}/></Field>
     </div>

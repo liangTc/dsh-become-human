@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import ReactPage from './native-react-page';
 import Extensions from './native-extensions';
+import PluginDevelopment from './native-plugin-development';
 import {SectionWorkspace,useDraftNavigation} from './native-shell';
 import {useLocationValue} from './native-navigation';
 const hookNames:Record<string,string>={input:'收到消息',selection:'选择行动',result:'行动结果',feedback:'用户反馈',memory:'记忆变化',growth:'人物成长',delivery:'回复发布'};
@@ -9,7 +10,7 @@ export default function PluginWorkspace({api,s,ui,renderSlot,pageSlot}:any){
  const reload=()=>setNonce(n=>n+1),{Band,Button,OptionalSection}=ui;
  useEffect(()=>{let live=true,timer:any;const read=async()=>{let delay=15000;try{const next=await api.read({kind:'plugin-center'});if(live){setData(next);setError('');delay=next.busy?2000:15000;}}catch{if(live)setError('插件列表暂时无法读取，请检查后台连接。');}finally{if(live)timer=setTimeout(read,delay);}};void read();return ()=>{live=false;clearTimeout(timer);};},[api,nonce]);
  const selected=data?.items.find((item:any)=>item.name===active),lifecycle=data?.lifecycle?.find((entry:any)=>entry.owner===active),pages=(data?.pages??[]).filter((page:any)=>page.packageName===active),page=pages.find((p:any)=>p.key===pageKey)??pages[0];
- const sections=[{id:'install',title:'安装与管理',description:'为 Human 添加可选能力，已有会话与记忆继续沿用。',group:'管理',keywords:'安装 更新 恢复 插件'},...(data?.items??[]).map((item:any)=>({id:item.name,title:item.title??item.name,description:item.description,group:'已安装',keywords:item.name}))];
+ const sections=[{id:'install',title:'安装与管理',description:'为 Human 添加可选能力，已有会话与记忆继续沿用。',group:'管理',keywords:'安装 更新 恢复 插件'},{id:'development',title:'能力开发',description:'查看缺失能力，批准开发与宿主安装，跟进结果。',group:'管理',keywords:'能力 缺口 开发 审批'},...(data?.items??[]).map((item:any)=>({id:item.name,title:item.title??item.name,description:item.description,group:'已安装',keywords:item.name}))];
  const choose=(key:string)=>navigation.navigate(()=>{setActive(key);setPageKey('');});
  return <SectionWorkspace kind="插件" sections={sections} active={active} onSelect={choose} headerActions={
   <div className="hn-row">
@@ -18,7 +19,7 @@ export default function PluginWorkspace({api,s,ui,renderSlot,pageSlot}:any){
   </div>
  }>
   {error&&<Band>{error}</Band>}{!data?<p role="status">正在读取插件…</p>:<>
-   {active==='install'?<Extensions {...{api,s,ui}} embedded catalog={data} onReload={reload}/>:!selected?<Band>该插件已移除，请从左侧选择其他插件。</Band>:<>
+   {active==='development'?<PluginDevelopment {...{api,s,ui}}/>:active==='install'?<Extensions {...{api,s,ui}} embedded catalog={data} onReload={reload}/>:!selected?<Band>该插件已移除，请从左侧选择其他插件。</Band>:<>
     <Extensions key={active} {...{api,s,ui}} embedded selected={active} catalog={data} onReload={reload}/>
     {data.pageError&&<Band>{data.pageError}</Band>}
     {data.busy?<Band>正在应用插件变更，完成后自动恢复页面…</Band>:selected.nodes?.every((node:any)=>node.disabled)?<Band>插件已停用。历史数据保留；启用后可使用它的页面和能力。</Band>:page?<>

@@ -17,7 +17,22 @@ await test('a fragment of a long sentence cannot bypass strict whole-sentence se
 await test('a complete long sentence can be selected across contiguous units',()=>{const src={...source,excerpt:'A preparation step '+('with careful handling '.repeat(12))+'finishes the sequence.'},units=evidenceUnits(src);assert(src.excerpt.length<400);assert(units.length>1&&units.length<=3);const saved=learningResult(draft([{text:'A preparation step finishes the sequence.',evidenceIds:units.map(u=>u.id)}]),src,{strictSelection:true});assert.equal(saved.claims[0].quote,src.excerpt);});
 await test('legacy exact quotations remain readable but are not new strict learning selections',()=>{const text=draft([{text:source.excerpt.split('. ')[0]+'.',quote:source.excerpt.split('. ')[0]+'.'}]);assert(learningResult(text,source).claims.length);assert.throws(()=>learningResult(text,source,{strictSelection:true}),/UNSUPPORTED_LEARNING_EVIDENCE/);});
 await test('an explicitly selected exact clause does not import the neighbouring independent clause',()=>{const src={...source,excerpt:'The response must not contain a body and it includes several headers used by caches.'},quote='The response must not contain a body',saved=learningResult(draft([{text:quote,evidenceIds:['E1'],quote}]),src,{strictSelection:true});assert.equal(saved.claims[0].text,quote);assert(!saved.summary.includes('headers'));});
-await test('an exact clause cannot remove its preceding conditional premise',()=>{const src={...source,excerpt:'If the validator matches, the response does not contain a body.'};assert.throws(()=>learningResult(draft([{text:'If the validator matches, the response does not contain a body.',evidenceIds:['E1'],quote:'the response does not contain a body'}]),src,{strictSelection:true}),/UNSUPPORTED_LEARNING_EVIDENCE_COVERAGE/);});
+await test('The existing semantic review sees both an omitted conditional premise and the verbatim clause before saving',async()=>{
+ const f=fixture(),src={...source,excerpt:'If the validator matches, the response does not contain a body.'},quote='the response does not contain a body';
+ const task=f.store.getTask();task.checkpoint.source=src;
+ const parsed=learningResult(draft([{text:quote,evidenceIds:['E1'],quote}]),src,{strictSelection:true});
+ const reviewed=await reviewLearningSelection(f.agent,new AbortController().signal,{task,response:f.response,result:parsed,request:async(_a,_s,o)=>{
+   const packet=JSON.parse(o.messages[1].content[0].text);
+   assert.equal(packet.source.excerpt,src.excerpt);assert.equal(packet.selectedQuotes[0].text,quote);
+   return {rid:'review',text:'{"decision":"reject","issues":[{"claimIndex":0,"kind":"incomplete-scope","reason":"The proposed clause omits the validator condition."}]}'};
+ }});
+ assert.equal(reviewed.decision,'reject');
+});
+await test('A whole verbatim example can reach semantic review without restating a bilingual cue',()=>{
+ const src={...source,excerpt:'We get the following sequence from this measurement.'};
+ const parsed=learningResult(draft([single(src)]),src,{strictSelection:true});
+ assert.equal(parsed.claims[0].quote,src.excerpt);assert.equal(parsed.modelDraft.semanticVerified,false);
+});
 await test('unverified draft additions cannot change the exact strict knowledge projection',()=>{const quote=evidenceUnits(source)[0].quote,result=learningResult(draft([{text:'The draft invents 999 extra results.',evidenceIds:['E1'],quote}]),source,{strictSelection:true});assert.equal(result.claims[0].text,quote);assert(!result.summary.includes('999'));assert(result.modelDraft.claims[0].text.includes('999'));assert.equal(result.modelDraft.knowledge,false);});
 await test('an exact selection cannot cut through an English word',()=>{const src={...source,excerpt:'The material has unreactive particles.'};assert.throws(()=>learningResult(draft([{text:'reactive particles',evidenceIds:['E1'],quote:'reactive particles'}]),src,{strictSelection:true}),/UNSUPPORTED_LEARNING_EVIDENCE/);});
 await test('an ambiguous repeated clause requires more precise evidence units',()=>{const src={...source,excerpt:'A complete repeated phrase, a complete repeated phrase.'};assert.throws(()=>learningResult(draft([{text:'complete repeated phrase',evidenceIds:['E1'],quote:'complete repeated phrase'}]),src,{strictSelection:true}),/UNSUPPORTED_LEARNING_EVIDENCE/);});

@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {modelFailureDiagnostic,saveModelFailure,clearModelFailure,transientModelFailure} from './model-failure.mjs';
 import {ModelStreamOutput} from './model-stream.mjs';
 import {Service,createScope,agentEvents,z,createAssistantMessage,interruptedTurnClosers} from './api.mjs';
+import {prepareRunRecovery,completeRunRecovery} from './run-recovery.mjs';
 import {DomainMemory} from './domain.mjs';
 import {RelationshipChoice} from './relationship-choice.mjs';
 import {RollingDialogueSummary} from './dialogue-summary.mjs';
@@ -20,6 +21,7 @@ import {MemoryLifecycle} from './memory-lifecycle.mjs';
 import {runDevelopmentReview} from './development-runtime.mjs';
 import {WorkObservation} from './work-observation.mjs';
 import {registerWorkObservationBehaviors} from './work-observation-runtime.mjs';
+import {registerInitiative} from './initiative.mjs';
 import {quietUntil} from './quiet-hours.mjs';
 import {runAutonomyTurn} from './autonomy.mjs';
 import {drainActivityFeedback} from './activity-feedback.mjs';
@@ -39,11 +41,13 @@ import {registerMcpCapabilities} from './capability-mcp.mjs';
 import {CustomMcpCapabilities} from './capability-custom-mcp.mjs';
 import {registerBridgeCapabilities} from './capability-bridge.mjs';
 import {registerReportCapability,cancelLearningReportPreview} from './capability-report.mjs';
+import {registerOrganizerCapabilities} from './capability-organizer.mjs';
 import {registerCalculationCapability} from './capability-calculation.mjs';
+import {registerPluginDevelopmentCapability} from './capability-plugin-development.mjs';
 import {registerConversationRecall} from './conversation-recall.mjs';
 import {parentCapabilityRequest} from './capability-parent.mjs';
 import {nextActionWork,runActionTurn} from './action-loop.mjs';
-import {ownerTurnPlan,beginOwnerBatch,bindOwnerResponse,restoreOwnerBatch,finishOwnerBatch,recoverOwnerBatch} from './owner-turns.mjs';
+import {ownerTurnPlan,beginOwnerBatch,bindOwnerResponse,restoreOwnerBatch,finishOwnerBatch,recoverOwnerBatch,isForegroundPriority} from './owner-turns.mjs';
 import {DialogueState} from './dialogue-frame.mjs';
 import {modelCallOptions,estimateModelCost} from './model-policy.mjs';
 
@@ -128,10 +132,10 @@ export class ControlJournal {
     if(!row||row.status!=='pending')return;
     // Missing usage keeps the full conservative reservation. Never assumes a canceled request was free.
     const amount=this.safety?.budget.entries.get(rid)?.amount??(actual===undefined?row.amount:actual);
-    this.db.exec('BEGIN IMMEDIATE');
-    this.db.prepare('UPDATE control SET used=used+? WHERE id=?').run(amount-row.amount,row.agent);
-    this.db.prepare("UPDATE reservation SET status='settled',amount=? WHERE id=?").run(amount,rid);
-    this.db.exec('COMMIT');
+    this.transaction(()=>{
+      this.db.prepare('UPDATE control SET used=used+? WHERE id=?').run(amount-row.amount,row.agent);
+      this.db.prepare("UPDATE reservation SET status='settled',amount=? WHERE id=?").run(amount,rid);
+    });
   }
   release(rid){
     this.safety?.releaseBudget(rid);
@@ -186,6 +190,13 @@ export class ControlJournal {
     });
   }
   staged(id){return this.db.prepare("SELECT * FROM response_stage WHERE agent=? AND state='ready' ORDER BY created").all(id);}
+  settleContactTask(agent,commit,status){
+    const social=commit?.social;
+    if(!['chat','care','share-insight'].includes(social?.kind)||!social.taskId)return;
+    const task=this.autonomy?.getTask(social.taskId);
+    if(task?.agent===agent&&task.kind===social.kind&&task.status!==status)
+      this.autonomy.update(task.id,status,status==='cancelled'?{...task.checkpoint,reason:'STALE_STAGED_RESULT'}:task.checkpoint);
+  }
   recoverResponses(session){
     const recovered=[];
     for(const row of this.staged(session.id)){
@@ -195,8 +206,23 @@ export class ControlJournal {
       const closed=events.some(e=>e.type==='turn/end'&&e.data.turn===row.turn);
       const batch=payload.ownerBatch?this.value(session.id,'ownerBatch',null):null;
       const batchValid=!payload.ownerBatch||batch?.id===payload.ownerBatch.id&&!batch.invalidated&&!batch.failed;
-      const valid=existing||start&&!closed&&batchValid&&this.get(session.id).epoch===row.epoch&&!this.db.prepare('SELECT 1 FROM retirement WHERE id=?').get(session.id);
-      if(!valid){this.db.prepare("UPDATE response_stage SET state='discarded',payload='null' WHERE id=?").run(row.id);this.settle(row.id);this.endAttempt(row.id,{state:'interrupted',usageConfidence:'unknown',error:'STALE_STAGED_RESULT'});continue;}
+      // A reviewed spontaneous draft only had permission in that live moment.
+      // After restart the source may have been withdrawn or the owner may be
+      // asleep. Existing native messages still reconcile exactly once.
+      const spontaneous=['chat','care','share-insight'].includes(payload.autonomyCommit?.social?.kind)||!!payload.autonomyCommit?.careAnchor;
+      // A scheduled model draft also depends on live evidence. Fixed-text
+      // reminders are authored by the owner and retain their normal replay.
+      const reminder=payload.reminderCommit;
+      const generatedReminder=reminder&&(reminder.mode??this.db.prepare('SELECT mode FROM reminder WHERE agent=? AND id=?').get(row.agent,reminder.id)?.mode)!=='notify';
+      const valid=existing||!spontaneous&&!generatedReminder&&start&&!closed&&batchValid&&this.get(session.id).epoch===row.epoch&&!this.db.prepare('SELECT 1 FROM retirement WHERE id=?').get(session.id);
+      if(!valid){
+        this.transaction(()=>{
+          this.db.prepare("UPDATE response_stage SET state='discarded',payload='null' WHERE id=?").run(row.id);
+          this.settle(row.id);this.endAttempt(row.id,{state:'interrupted',usageConfidence:'unknown',error:'STALE_STAGED_RESULT'});
+          this.settleContactTask(row.agent,payload.autonomyCommit,'cancelled');
+        });
+        continue;
+      }
       if(!existing&&row.kind==='MESSAGE')session.append('assistant/message',payload.data,{surfaceOp:'append'});
       if(!closed){
         if(!events.some(e=>e.type==='step/end'&&e.data.turn===row.turn&&e.data.step===1))session.append('step/end',{turn:row.turn,step:1});
@@ -217,6 +243,7 @@ export class ControlJournal {
       this.put(row.agent,'lastError',null);
       if(payload.autonomyCommit&&row.kind==='MESSAGE'){
         const committed=payload.autonomyCommit;
+        this.settleContactTask(row.agent,committed,'completed');
         this.put(row.agent,'lastAutonomousContact',Math.max(this.value(row.agent,'lastAutonomousContact',0),committed.contactAt));
         if(committed.noteId)this.put(row.agent,'learning-shared:'+committed.noteId,true);
         if(committed.learningOffer)commitLearningOffer(this,row.agent,committed.learningOffer);
@@ -234,9 +261,19 @@ export class ControlJournal {
       if(row.kind==='MESSAGE'){
         // The native reply is durable before recording this relationship. Keep
         // the whole input batch for reconstruction after restart or compaction.
-        if(messageId&&Array.isArray(inputIds)&&inputIds.every(key=>typeof key==='string')&&(inputIds.length||request.lane||payload.autonomyCommit||payload.reminderCommit))this.put(row.agent,'dialogue-origin:'+messageId,{inputIds,lane:inputIds.length?'foreground':'autonomous',turn:row.turn,attemptId:rid});
+        if(messageId&&Array.isArray(inputIds)&&inputIds.every(key=>typeof key==='string')&&(inputIds.length||request.lane||payload.autonomyCommit||payload.reminderCommit)){
+          const social=payload.autonomyCommit?.social;
+          const contactOwnerRefs=['chat','care'].includes(social?.kind)&&Array.isArray(social.ownerSourceIds)
+            ?[...new Set([...social.ownerSourceIds,...(social.ownerAnchor&&social.ownerAnchor!=='initial'?[social.ownerAnchor]:[])])]
+            :payload.reminderCommit?.ownerSourceIds;
+          this.put(row.agent,'dialogue-origin:'+messageId,{inputIds,lane:inputIds.length?'foreground':'autonomous',turn:row.turn,attemptId:rid,...(payload.createdWorkSessionId&&inputIds.length?{createdWorkSessionId:payload.createdWorkSessionId}:{}),...(contactOwnerRefs?{contactOwnerRefs}:{})});
+        }
         this.audit(row.agent,'response-published',{taskId:request.taskId,roundId:request.roundId,attemptId:rid,messageId,inputId:localInputs[0],noteId:payload.autonomyCommit?.noteId??null,origin:request.lane==='foreground'||localInputs.length?'owner':'timer'});
         if(payload.learningFollowUpCommit)commitLearningFollowUp(this,row.agent,payload.learningFollowUpCommit);
+        if(inputIds?.length&&this.domain){
+          try{this.domain.commitPreferenceReadings(row.agent,payload.preferenceReadings,inputIds);}
+          catch(error){this.audit(row.agent,'preference-reading-held',{messageId,code:/^[A-Z_]{3,64}$/u.test(error.message)?error.message:'PREFERENCE_COMMIT_FAILED'});}
+        }
       }
       // Relationship evidence is committed only after the native assistant event
       // is durable. A malformed/revoked optional record must not lose the reply.
@@ -292,6 +329,7 @@ export class ControlJournal {
       if(e.type==='user/message')delivered.push({key:'user:'+e.data.id,kind:'user',text:textOf(e.data),time:e.time});
       if(e.type==='assistant/message')delivered.push({key:'assistant:'+e.data.message.id,kind:'assistant',text:textOf(e.data.message),time:e.time});
       if(e.type==='turn/end'&&['error','aborted'].includes(e.data.reason.kind)){
+        if(e.data.reason.kind==='aborted'&&isForegroundPriority(e.data.reason.reason))continue;
         const code=e.data.reason.error?.message??'USER_STOPPED';
         const label=e.data.reason.kind==='aborted'?'本轮已停止，已领取的消息保留在历史中。':e.data.reason.error?.code==='HUMAN_REVIEW_ERROR'?'后台记忆与人格回顾未完成，请在活动日志查看原因。':['OUTPUT_LIMIT','MODEL_FINISH_max-tokens'].includes(code)?'输出达到上限，本轮未投递回复。':'本轮调用失败，未投递回复。';
         delivered.push({key:'status:'+e.seq,kind:'status',text:label,time:e.time});
@@ -358,7 +396,7 @@ export class HumanAgent {
     this.active=undefined;this.cancelController=undefined;this.wake=false;this.timer=undefined;this.reminderTimer=undefined;this.ownerTimer=undefined;
     this.cause=undefined;this.lastError=undefined;this.cycles=0;
     factory.journal.ensure(this.id);
-    if(factory.journal.get(this.id).desired==='running'){factory.journal.set(this.id,'paused');factory.journal.audit(this.id,'restart-paused',{});}
+    prepareRunRecovery(factory.journal,this.id);
     if(factory.config.budgetRound&&factory.journal.value(this.id,'budgetRound',null)!==factory.config.budgetRound){
       factory.journal.transaction(()=>{
         factory.journal.put(this.id,'budgetBase',factory.journal.get(this.id).used);
@@ -371,6 +409,20 @@ export class HumanAgent {
   }
   assertLive(){if(this.closed)throw new Error('Agent is disposed');this.factory.journal.assertAdmitted(this.id);}
   desired(){return this.factory.journal.get(this.id);}
+  resumeAfterRecovery(){
+    this.assertLive();if(!this.ready)throw new Error('RUNTIME_NOT_READY');
+    const resumed=completeRunRecovery(this.factory.journal,this.id);
+    if(resumed){this.wake=true;this.pump();this.arm();this.armReminder();}
+    return resumed;
+  }
+  async suspendForShutdown(){
+    this.assertLive();prepareRunRecovery(this.factory.journal,this.id);
+    // prepareRunRecovery advances the epoch before cancellation; a late
+    // provider result cannot commit into the saved continuous-run intent.
+    this.cancel({kind:'shutdown-recovery'},{keepInbox:true});
+    this.wake=false;clearTimeout(this.timer);this.timer=undefined;clearTimeout(this.reminderTimer);this.reminderTimer=undefined;clearTimeout(this.ownerTimer);this.ownerTimer=undefined;
+    await this.whenIdle();await this.flush();
+  }
   setStatus(s){if(s!==this.status){this.status=s;this.events.emit('agent/status',{status:s});}}
   send(m,target,wakeup){this.assertLive();this.inbox.append(target,m);if(wakeup){this.wake=true;this.pump();}}
   followup(m){this.send(m,'next-turn',true);}
@@ -380,7 +432,8 @@ export class HumanAgent {
     if(this.closed)return;
     if(['user','disposed'].includes(cause.kind)){
       const journal=this.factory.journal;
-      if(this.desired().desired!=='paused'){journal.set(this.id,'paused');journal.audit(this.id,'cancel-paused',{cause:cause.kind,epoch:this.desired().epoch});journal.put(this.id,'stopReason',cause.kind==='user'?'user':'shutdown');}
+      if(cause.kind==='user')journal.put(this.id,'runRecovery',null);
+      if(this.desired().desired!=='paused'||cause.kind==='user'){journal.set(this.id,'paused');journal.audit(this.id,'cancel-paused',{cause:cause.kind,epoch:this.desired().epoch});journal.put(this.id,'stopReason',cause.kind==='user'?'user':'shutdown');}
       this.wake=false;clearTimeout(this.timer);this.timer=undefined;clearTimeout(this.reminderTimer);this.reminderTimer=undefined;clearTimeout(this.ownerTimer);this.ownerTimer=undefined;
     }
     if(!options.keepInbox)this.inbox.clear();
@@ -520,6 +573,7 @@ export class HumanAgent {
       this.session.append('step/start',{turn,step:1});entered=true;
       for(const m of admitted){
         if(!this.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.id===m.id))this.session.append('user/message',m,{surfaceOp:'append'});
+        if(config.domainEnabled)this.factory.domain.observe(this.id,m);
         this.events.emit('agent/inbox/claimed',{message:m,turn});
       }
       await this.flush();signal.throwIfAborted();
@@ -618,6 +672,7 @@ export class HumanFactory extends Service {
     this.learningPack=new LearningPack(()=>registerReportCapability(this.tools,this.actions,this.journal));
     this.domain=new DomainMemory(this.journal,{learningPack:this.learningPack});this.personaDevelopment=new PersonaDevelopment(this.journal,this.domain);this.memoryLifecycle=new MemoryLifecycle(this.journal,this.domain);this.domain.development=this.personaDevelopment;this.domain.lifecycle=this.memoryLifecycle;this.autonomy=new AutonomyStore(this.journal,this.domain);this.goals=new GoalEngine(this.journal,this.domain,this.autonomy);this.actions=new ActionStore(this.journal,this.domain,{root:path.resolve(path.dirname(config.journal),'artifacts'),validNote:(agent,note)=>this.goals.validNote(agent,note),validGoal:(agent,ref,action)=>this.goals.actionAllowed(agent,action)});this.goals.setActions(this.actions);this.tools=new ToolExecutor(this.journal,{onPolicyChanged:id=>this.workObservation.reconcilePolicy(id),cancelDetachedPreview:(row,context)=>{if(row.tool==='write-learning-report'&&row.capabilitySnapshot?.backend==='managed-report')cancelLearningReportPreview(this.actions,this.journal,context);}});this.workObservation=new WorkObservation(this.journal,{bridgeSettings:id=>this.tools.configuration(id).bridge});this.domain.workObservation=this.workObservation;this.reminders=new ReminderStore(this.journal);this.management=new HumanManagement(this);this.cognition=new CognitionStore(this.journal,this.domain,{factory:this});this.tickets=new WeakMap();this.inflight=0;
     this.behaviors=new BehaviorRegistry();this.pluginEvents=new PluginEvents(this.journal,{agentId:()=>this.controllerSessionId,wake:id=>wakeForPluginEvent(this,id)});this.autonomy.pluginEvents=this.pluginEvents;this.publicSources=new PublicSources(this.journal,this.pluginEvents,{agentId:()=>this.controllerSessionId});this.publicSources.start();this.plugins=new HumanPlugins(this);this.plugins.start();this.experience=new ExperienceStore(this.journal,this.domain,{tools:this.tools});this.domain.experience=this.experience;registerExperienceBehavior(this);this.goals.setBehaviors(this.behaviors,id=>{syncCapabilityBehaviors(this,id);return {id,factory:this};});
+    this.journal.domain=this.domain;
     this.relationship=new RelationshipChoice(this.journal,this.domain);this.journal.relationship=this.relationship;
     this.conversationSummary=new RollingDialogueSummary(this.journal,this.domain);
     this.dialogueState=new DialogueState(this.journal,this.domain);this.journal.dialogueState=this.dialogueState;
@@ -625,14 +680,17 @@ export class HumanFactory extends Service {
     this.mcpCapabilities=registerMcpCapabilities(this.tools);
     this.customMcpCapabilities=new CustomMcpCapabilities(this.tools,{configuration:agent=>this.tools.configuration(agent),journal:this.journal});
     this.bridgeCapabilities=registerBridgeCapabilities(this.tools,{request:(operation,input,options)=>parentCapabilityRequest(operation,input,{...options,context:{...options.context,policy:this.tools.configuration(options.context.agent).bridge,policyRevision:this.tools.configuration(options.context.agent).revision}})});
+    registerInitiative(this);
     registerWorkObservationBehaviors(this);
     registerCalculationCapability(this.tools);
+    this.pluginDevelopmentCapability=registerPluginDevelopmentCapability(this.tools,{factory:this,request:(operation,input,options)=>parentCapabilityRequest(operation,input,options)});
+    registerOrganizerCapabilities(this.tools,this);
     registerConversationRecall(this.tools,id=>[...this.handles].map(handle=>handle.agent).find(agent=>agent?.id===id));
     this.capabilities=Object.freeze({contractVersion:1,register:(name,descriptor)=>this.tools.register(name,descriptor),catalog:()=>this.controllerSessionId?this.tools.catalog(this.controllerSessionId):[]});
     if(config.sharedBudgetGuard)ctx.on('llm/stream',(options,next)=>this.guardedStream(options,next));
     ctx.sessionProjections.register(inboxProjection);ctx.sessionProjections.register(boundaryProjection);
     ctx.agents.setFactory(this);
-    ctx.effect(()=>async()=>{this.closing=true;this.plugins.close();await this.publicSources.close();await Promise.all([...this.handles].map(h=>h.dispose()));await this.customMcpCapabilities.close();await this.mcpCapabilities.close();this.bridgeCapabilities();this.management.close();this.journal.close();},'becomeHuman.ownership');
+    ctx.effect(()=>async()=>{this.closing=true;this.plugins.close();await this.publicSources.close();await Promise.all([...this.handles].map(h=>h.dispose()));await this.customMcpCapabilities.close();await this.mcpCapabilities.close();this.bridgeCapabilities();this.pluginDevelopmentCapability?.();this.management.close();this.journal.close();},'becomeHuman.ownership');
   }
   createAgent(owner,options){return this.build(owner,options,false);}
   resume(owner,options){return this.build(owner,options,true);}
@@ -683,7 +741,7 @@ export class HumanFactory extends Service {
       }
       await writer.flush();initAbort.signal.throwIfAborted();owner.fiber.assertActive();
       agent=new HumanAgent(this,session,writer,options.agentOptions??{},options.parentAgent);
-      this.journal.recoverAttempts(id);this.journal.reconcile(session);this.reminders.recover(session);drainActivityFeedback(this,id);
+      this.journal.recoverAttempts(id);this.journal.reconcile(session);this.reminders.recover(session);this.tools.recover(id);drainActivityFeedback(this,id);
       // Nest the exact scope disposer into the owner's ordered lifecycle.
       // Otherwise provider unload can unwind the scope before its driver finishes.
       ownershipMoved=true;unfollow();
@@ -698,7 +756,7 @@ export class HumanFactory extends Service {
       agent.ctx.sessions.announce(session);await factoryCtx.agents.announce(agent,resume?'resume':'startup',initAbort.signal);
       initAbort.signal.throwIfAborted();owner.fiber.assertActive();
       options.signal?.removeEventListener('abort',onAbort);
-      agent.ready=true;initialized.resolve();agent.pump();agent.arm();agent.armReminder();return handle;
+      agent.ready=true;initialized.resolve();if(!agent.options.deferRecovery)agent.resumeAfterRecovery();agent.pump();agent.arm();agent.armReminder();return handle;
     }catch(e){initialized.resolve();await dispose();throw e;}
     finally{options.signal?.removeEventListener('abort',onAbort);}
   }

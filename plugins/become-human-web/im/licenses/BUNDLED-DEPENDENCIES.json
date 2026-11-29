@@ -1,7 +1,12 @@
 {
-  "auditDate": "2026-11-23",
-  "scope": "Actual Apache release IM host/client build inputs; external runtime dependencies are not bundled.",
+  "auditDate": "2026-11-29",
+  "scope": "Actual Apache release IM host/client and standalone plugin verifier build inputs; external runtime dependencies are not bundled.",
   "inputsManifest": "../BUILD-MANIFEST.json",
+  "verifierBuild": {
+    "file": "plugin-development-verifier.bundle.mjs",
+    "sha256": "20931cf8ea00f99d9cb669a2fafec283b12a537c4c5c9befd8df5a6fc842e75c",
+    "bytes": 636645
+  },
   "metafiles": [
     {
       "name": "im-host",
@@ -9,7 +14,11 @@
     },
     {
       "name": "im-client",
-      "sha256": "fea22010729cd7d26f407081bb0c6d98b8c2cb12ced36d162921b7a170c99e91"
+      "sha256": "b4ec4d84edb399b5588bfef6cff13e0a007024c1905c904b2688ea819a3292f1"
+    },
+    {
+      "name": "plugin-verifier",
+      "sha256": "b8cf918dda536f0ab167e8ded464b4e180546544691a6552fb18f7300928cfbf"
     }
   ],
   "packages": [
@@ -636,6 +645,19 @@
           "file": "LICENSE",
           "sha256": "2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef",
           "bytes": 1183
+        }
+      ]
+    },
+    {
+      "name": "yaml",
+      "version": "2.9.1",
+      "license": "ISC",
+      "licenseSource": "installed package license files",
+      "licenseFiles": [
+        {
+          "file": "LICENSE",
+          "sha256": "5bba27375d93e9119f76c1015f7672cf9ad5f70952296e0842fb2243d6376869",
+          "bytes": 738
         }
       ]
     }

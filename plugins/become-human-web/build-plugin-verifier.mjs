@@ -1,0 +1,13 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createRequire,builtinModules} from 'node:module';
+import {createHash} from 'node:crypto';
+const root=import.meta.dirname,require=createRequire(import.meta.url),esbuild=require('esbuild');
+const result=await esbuild.build({absWorkingDir:root,nodePaths:[path.join(root,'node_modules')],entryPoints:['plugin-development-verifier.mjs'],outfile:'plugin-development-verifier.bundle.mjs',bundle:true,format:'esm',platform:'node',target:['node24'],banner:{js:"import{createRequire as __verificationCreateRequire}from'node:module';const require=__verificationCreateRequire(process.argv[1]);"},metafile:true,write:false,logLevel:'warning'});
+for(const output of Object.values(result.metafile.outputs))for(const item of output.imports)if(item.external&&!item.path.startsWith('node:')&&!builtinModules.includes(item.path))throw Error('VERIFIER_EXTERNAL_RUNTIME_DEPENDENCY:'+item.path);
+const bytes=result.outputFiles[0].contents;if(bytes.length>2*1024*1024)throw Error('VERIFIER_BUNDLE_TOO_LARGE');
+await fs.writeFile(path.join(root,'plugin-development-verifier.bundle.mjs'),bytes);
+await fs.mkdir(path.join(root,'build-meta'),{recursive:true});
+await fs.writeFile(path.join(root,'build-meta/plugin-verifier.metafile.json'),JSON.stringify(result.metafile,null,2)+'\n');
+await fs.writeFile(path.join(root,'build-meta/plugin-verifier.manifest.json'),JSON.stringify({file:'plugin-development-verifier.bundle.mjs',sha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length},null,2)+'\n');
+console.log(JSON.stringify({verifierBytes:bytes.length,inputs:Object.keys(result.metafile.inputs).length}));

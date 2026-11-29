@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {fetchResearch,researchUrl} from './learning.mjs';
 import {assertCapabilitySchema,validateCapabilityInput,plain} from './capability-schema.mjs';
 import {capabilityDefaults,validateCapabilitySettings} from './capability-policy.mjs';
+import {assertSessionOwnerApproval} from './owner-session-create.mjs';
 const parse=value=>value?JSON.parse(value):null;
 const hash=value=>createHash('sha256').update(typeof value==='string'?value:JSON.stringify(value)).digest('hex');
 const fail=code=>{throw new Error(code);};
@@ -29,7 +30,7 @@ export class ToolExecutor {
     for(const name of ['read-public-page','compare-public-page'])this.register(name,{description:name==='read-public-page'?'读取公开网页正文与来源，不生成未经核验的知识':'与上次成功读取的公开正文指纹比较',inputSchema:urlSchema,effect:'read',backend:'public-read',scope:'public-web',retrySafe:true,autonomous:true,validate:input=>({url:researchUrl(input.url)}),execute:(input,signal,context)=>this.readPage(context.agent,input,signal,name==='compare-public-page')});
   }
   register(name,adapter){
-    if(!/^[a-zA-Z][a-zA-Z0-9_.-]{2,127}$/.test(name)||this.registry.has(name)||typeof adapter?.execute!=='function'||typeof adapter.description!=='string'||!['read','write'].includes(adapter.effect)||adapter.cancelPrepared!==undefined&&typeof adapter.cancelPrepared!=='function')fail('INVALID_TOOL_ADAPTER');
+    if(!/^[a-zA-Z][a-zA-Z0-9_.:-]{2,127}$/.test(name)||this.registry.has(name)||typeof adapter?.execute!=='function'||typeof adapter.description!=='string'||!['read','write'].includes(adapter.effect)||adapter.cancelPrepared!==undefined&&typeof adapter.cancelPrepared!=='function')fail('INVALID_TOOL_ADAPTER');
     assertCapabilitySchema(adapter.inputSchema);
     if(adapter.outputSchema)assertCapabilitySchema(adapter.outputSchema);
     const definition={id:name,title:adapter.title??name,description:adapter.description,version:adapter.version??1,inputSchema:structuredClone(adapter.inputSchema),effect:adapter.effect,sideEffects:adapter.effect==='write',backend:adapter.backend??'local',scope:typeof adapter.scope==='function'?(adapter.scopeDescription??'specific-target'):adapter.scope??'explicit-input',timeoutMs:adapter.timeoutMs??60000,maxResultBytes:adapter.maxResultBytes??32768,retrySafe:adapter.effect==='read'&&adapter.retrySafe!==false,autonomous:adapter.autonomous===true,enabledWhen:adapter.enabledWhen??[],externalModel:adapter.externalModel===true,independentSession:false};
@@ -96,15 +97,29 @@ export class ToolExecutor {
     const scope=typeof adapter.scope==='function'?adapter.scope(data):adapter.definition.scope,snapshot={...adapter.definition,definitionHash:adapter.definitionHash,scope},digest=hash({tool,input:data,snapshot,prepared,policyRevision:policy.revision});
     this.db.prepare('INSERT INTO human_tool_job VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)').run(id,agent,requestId,requestHash,tool,JSON.stringify(data),adapter.effect==='write'?'awaiting-approval':'queued',1,now,now,now+86400000);this.db.prepare('INSERT INTO human_capability_job VALUES(?,?,?,?,?,?,?,?,NULL,NULL)').run(agent,id,JSON.stringify(snapshot),origin,taskId,policy.revision,prepared?JSON.stringify(prepared):null,digest);this.journal.audit(agent,'tool-job-created',{jobId:id,tool,effect:adapter.effect,scope,digest,origin,taskId,lane:'action'});return this.get(agent,id);});
   }
-  async approve(agent,id,{expectedVersion,digest}){
+  async approve(agent,id,{expectedVersion,digest},ownerAuthorization=null){
     const row=this.get(agent,id),meta=this.metadata(id),adapter=this.registry.get(row.tool),policy=this.configuration(agent);
     if(row.version!==expectedVersion)fail('STALE_TOOL_JOB');if(row.status!=='awaiting-approval'||!meta||!adapter||adapter.effect!=='write')fail('CAPABILITY_NOT_APPROVABLE');this.checkPreview(row);
     if(digest!==meta.digest)fail('CAPABILITY_PREVIEW_MISMATCH');if(meta.policy_revision!==policy.revision||!this.enabled(adapter,agent,policy)||row.capabilitySnapshot.definitionHash!==adapter.definitionHash)fail('CAPABILITY_POLICY_CHANGED');
     adapter.assertTarget?.(agent,row.input);
     if(row.expires<=Date.now())fail('CAPABILITY_APPROVAL_EXPIRED');if(!this.journal.safety)fail('SIGNED_CONTROL_REQUIRED');
+    // The control RPC passes only its three public arguments. A chat approval
+    // comes from the foreground reviewer and signs the same job digest as Web.
+    const checkOwner=()=>{if(ownerAuthorization){ownerAuthorization.valid();assertSessionOwnerApproval(this.journal,row,adapter,this.configuration(agent),ownerAuthorization.proof);}};
+    checkOwner();
     const key='capability-approve:'+randomUUID(),expires=Date.now()+300000;
-    await this.journal.safety.prepare(key,'human-capability-approved',{agent,jobId:id,digest,definitionHash:adapter.definitionHash,policyRevision:policy.revision,expires});
-    this.journal.transaction(()=>{this.db.prepare('UPDATE human_capability_job SET approval_key=?,approval_expires=? WHERE agent=? AND id=?').run(key,expires,agent,id);this.update(row,'queued');});return this.get(agent,id);
+    await this.journal.safety.prepare(key,'human-capability-approved',{agent,jobId:id,digest,definitionHash:adapter.definitionHash,policyRevision:policy.revision,expires,...(ownerAuthorization?{ownerRequest:ownerAuthorization.proof}:{})});
+    this.journal.transaction(()=>{
+      checkOwner();
+      this.db.prepare('UPDATE human_capability_job SET approval_key=?,approval_expires=? WHERE agent=? AND id=?').run(key,expires,agent,id);
+      this.update(row,'queued');
+      if(ownerAuthorization){
+        for(const source of ownerAuthorization.proof.sources)this.journal.put(agent,'owner-session-create:'+source.id,id);
+        const batch=this.journal.value(agent,'ownerBatch',null);
+        if(batch?.inputIds?.some(sourceId=>ownerAuthorization.proof.sources.some(source=>source.id===sourceId)))
+          this.journal.put(agent,'ownerBatch',{...batch,committedSessionJob:id});
+      }
+    });return this.get(agent,id);
   }
   cancel(agent,id,version){
     const row=this.get(agent,id);if(row.version!==version)fail('STALE_TOOL_JOB');if(!['queued','awaiting-approval','suspended','failed'].includes(row.status))fail('TOOL_JOB_NOT_CANCELLABLE');this.checkPreview(row);
@@ -127,6 +142,7 @@ export class ToolExecutor {
     const meta=this.metadata(row.id),policy=this.configuration(row.agent);if(!meta||meta.approval_expires<=Date.now())fail('CAPABILITY_APPROVAL_EXPIRED');
     const approval=this.journal.safety?.rows?.findLast(record=>record.id===meta.approval_key&&record.kind==='human-capability-approved'),data=approval&&parse(approval.data);
     if(!data||data.agent!==row.agent||data.jobId!==row.id||data.digest!==meta.digest||data.definitionHash!==adapter.definitionHash||data.policyRevision!==policy.revision||data.expires!==meta.approval_expires)fail('CAPABILITY_APPROVAL_INVALID');
+    if(data.ownerRequest)assertSessionOwnerApproval(this.journal,row,adapter,policy,data.ownerRequest);
   }
   checkReadPolicy(row,adapter){
     if(adapter.effect!=='read')return;
@@ -144,6 +160,7 @@ export class ToolExecutor {
       if(!this.enabled(adapter,agent,policy))fail('CAPABILITY_DISABLED');
       this.checkReadPolicy(row,adapter);
       adapter.assertTarget?.(agent,row.input);
+      adapter.assertPrepared?.(row.input,{agent,prepared:row.prepared});
       const controller=new AbortController(),requestSignal=AbortSignal.any([signal,controller.signal,AbortSignal.timeout(Math.min(adapter.definition.timeoutMs,policy.limits.timeoutMs))]);
       this.executions.set(id,{tool:row.tool,adapter,agent,policyRevision:policy.revision,controller});
       this.update(row,'running');row=this.get(agent,id);this.inflight.add(id);
@@ -156,9 +173,12 @@ export class ToolExecutor {
       this.journal.transaction(()=>{guarded();if(adapter.backend==='public-read'&&result?.digest)this.db.prepare('INSERT INTO human_page_snapshot VALUES(?,?,?,?,?) ON CONFLICT(agent,url) DO UPDATE SET digest=excluded.digest,fetched=excluded.fetched,job=excluded.job').run(agent,row.input.url,result.digest,result.fetchedAt,row.id);this.update(row,'completed',{result:result??{completed:true}});});
     }catch(error){
       const code=codeOf(error),writing=(adapter?.effect??row.capabilitySnapshot?.effect)==='write';
-      const rejectedBeforeCancel=adapter?.backend==='dsh-session'&&row.tool==='dsh-session-cancel'&&['DSH_SESSION_TASK_CHANGED','DSH_SESSION_CANCEL_UNAVAILABLE'].includes(code);
-      if(rejectedBeforeCancel)this.journal.audit(agent,'tool-execution-not-started',{jobId:row.id,tool:row.tool,code,sideEffectDispatched:false});
-      if(writing&&dispatched&&!rejectedBeforeCancel)this.update(row,'unknown',{error:code==='CAPABILITY_OUTCOME_UNKNOWN'?code:'CAPABILITY_OUTCOME_UNKNOWN:'+code});
+      const rejectedByHost=adapter?.backend==='dsh-session'&&(
+        row.tool==='dsh-session-cancel'&&['DSH_SESSION_TASK_CHANGED','DSH_SESSION_CANCEL_UNAVAILABLE'].includes(code)||
+        row.tool==='dsh-session-create'&&code==='DSH_SESSION_CREATE_UNAVAILABLE'
+      );
+      if(rejectedByHost)this.journal.audit(agent,'tool-execution-not-started',{jobId:row.id,tool:row.tool,code,sideEffectDispatched:false});
+      if(writing&&dispatched&&!rejectedByHost)this.update(row,'unknown',{error:code==='CAPABILITY_OUTCOME_UNKNOWN'?code:'CAPABILITY_OUTCOME_UNKNOWN:'+code});
       else if((signal.aborted||code==='STALE_RESULT'||code==='CAPABILITY_CANCELLED')&&adapter?.definition.retrySafe)this.update(row,'suspended',{error:'OWNER_PREEMPTED'});
       else this.update(row,'failed',{error:code});
     }finally{this.inflight.delete(id);this.executions.delete(id);}return this.get(agent,id);

@@ -18,6 +18,9 @@ const {usageStatistics}=await import('../plugins/become-human/usage-statistics.m
 const {choiceDialogueRequest}=await import('../plugins/become-human/choice-dialogue.mjs');
 const {modelRequest}=await import('../plugins/become-human/model-gateway.mjs');
 const {RemoteGateway}=await import('../plugins/become-human-web/remote.mjs');
+const {SingleImIngress}=await import('../plugins/become-human-web/im-ingress.mjs');
+const {conversationRecords}=await import('../plugins/become-human/conversation-records.mjs');
+const {replyPresentation}=await import('../plugins/become-human/presentation.mjs');
 const root=await fs.mkdtemp(path.join(process.env.BH_TEST_TMP??os.tmpdir(),'bh-attempts-')),tests=[];
 async function test(name,fn){let f;try{f=fixture();await fn(f);tests.push({name,passed:true});}catch(e){tests.push({name,passed:false,error:e.stack});}finally{f?.journal.close();}}
 function fixture(){
@@ -34,6 +37,59 @@ function fixture(){
  return {id,owner,usage,ids,agent,tools,dialogue,generated,reopen,row,get journal(){return journal;},get executions(){return executions;}};
 }
 const call=tool=>JSON.stringify({capability:{tool,input:{}}});
+await test('Created-session receipt survives a restart and its complete text reaches the paired IM adapter once',async f=>{
+ const externalId='session-bh-'+'4'.repeat(64);
+ const body='DSH 工作会话「调研」已创建。首条任务已被 DSH 接收。\n会话 ID：'+externalId;
+ const message={id:randomUUID(),role:'assistant',content:[{type:'text',text:body}]},r=f.generated(body);
+ const events=[{seq:1,type:'turn/start',data:{turn:1}}];
+ const session={id:f.id,snapshotEvents:()=>events,append:(type,data)=>events.push({seq:events.length+1,type,data,time:Date.now()})};
+ f.journal.stageResponse(f.id,r.rid,1,1,'MESSAGE',{data:{turn:1,message},createdWorkSessionId:externalId});
+ f.reopen();
+ for(const rid of f.journal.recoverResponses(session))f.journal.commitResponse(rid);
+ f.journal.reconcile(session);
+ const records=conversationRecords({journal:f.journal},f.id);
+ const published=records.items.find(row=>row.messageId===message.id);
+ assert.equal(published.createdWorkSessionId,externalId);
+ assert.equal(published.text,body);
+ f.journal.publish(f.id,body,'assistant','assistant:'+randomUUID());
+ assert.equal(conversationRecords({journal:f.journal},f.id).items.at(-1).createdWorkSessionId,undefined);
+ const presentation=replyPresentation(f.journal,f.id,{data:{turn:1}},published.text);
+ assert.deepEqual(presentation.parts,[body]);
+ const runtime={state:async()=>({sessionId:f.id,desired:'running',inbox:0}),events:async after=>({sessionId:f.id,events:after<published.seq?[{...published,presentation}]:[]})};
+ const remote=new RemoteGateway(':memory:',runtime,{seal:x=>x,unseal:x=>x}),im=new SingleImIngress(remote,runtime);
+ const sent=[],binding={botId:'test-bot',targetId:'test-target',ownerId:'test-owner',fingerprint:'a'.repeat(64),targetDigest:'test'};
+ im.bindService({describeBot:async()=>({account:{fingerprint:binding.fingerprint}}),sendChecked:async(bot,target,text)=>{sent.push({bot,target,text});return {sent:true};}});
+ try{
+   await remote.save({id:'fixture',kind:'im-unified',config:binding});await remote.enable('fixture',true);
+   await remote.tick();await remote.tick();
+   assert.deepEqual(sent,[{bot:binding.botId,target:binding.targetId,text:'[助手] '+body}]);
+ }finally{await remote.close();}
+});
+await test('Foreground preemption preserves the aborted turn without a spurious chat notice; manual stop remains visible',async f=>{
+ const {foregroundPriorityCause}=await import('../plugins/become-human/owner-turns.mjs');
+ const events=[],session={id:f.id,snapshotEvents:()=>events};
+ const append=(type,data)=>events.push({seq:events.length,time:Date.now(),type,data});
+ const abort=(turn,cause)=>append('turn/end',{turn,reason:{kind:'aborted',reason:cause}});
+ append('user/message',{id:f.owner,content:[{type:'text',text:'请告诉我结果'}]});
+ abort(1,foregroundPriorityCause);f.journal.reconcile(session);
+ const visible=()=>f.journal.db.prepare('SELECT kind,text FROM outbox WHERE agent=? ORDER BY seq').all(f.id);
+ assert.deepEqual(visible().map(r=>r.kind),['user']);
+ assert.equal(events.at(-1).data.reason.kind,'aborted');
+ append('assistant/message',{message:{id:randomUUID(),content:[{type:'text',text:'这是结果'}]}});
+ abort(3,{kind:'user'});f.journal.reconcile(session);f.reopen().reconcile(session);
+ assert.deepEqual(visible().map(r=>r.kind),['user','assistant','status']);
+ assert.match(visible().at(-1).text,/本轮已停止/);
+});
+await test('IM falls back to the durable body when proposed bubbles change spaces inside a command',async f=>{
+ const body='执行。\n  tool -o file';
+ const event={seq:1,kind:'assistant',text:body,presentation:{kind:'chat-bubbles',parts:['执行。','tool -ofile'],gapMs:900,ownerInputRevision:0,pauseRevision:0}};
+ const sent=[],remote=new RemoteGateway(':memory:',{state:async()=>({sessionId:f.id,desired:'running',inbox:0}),events:async after=>({sessionId:f.id,events:after===0?[event]:[]})},{seal:text=>text,unseal:text=>text});
+ try{
+   remote.register('fixture',{validate:async()=>{},verify:async()=>({privateOwner:true}),send:async(_config,text)=>{sent.push(text);return {accepted:true};}});
+   await remote.save({id:'fixture',kind:'fixture',config:{}});await remote.enable('fixture',true);
+   await remote.tick();await remote.tick();assert.deepEqual(sent,['[助手] '+body]);
+ }finally{await remote.close();}
+});
 for(const revokeAt of ['prepare','ticket'])await test('Revoked review material cannot reach a provider after awaiting '+revokeAt,async f=>{
  const {agent,journal}=f;let allowed=true,streams=0;
  const config={provider:'fixture',model:'fixture'};

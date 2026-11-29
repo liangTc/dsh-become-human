@@ -5,6 +5,7 @@ import {recallExperience} from './experience-recall.mjs';
 import {ExperienceStrategies,strategyBasis} from './experience-strategy.mjs';
 import {createExperienceBehavior} from './behavior-packs/experience/behavior.mjs';
 import {experienceService} from './experience-service.mjs';
+import {usesWorkMaterial} from './work-observation.mjs';
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
@@ -19,8 +20,37 @@ export class ExperienceStore {
     this.journal=journal;this.db=journal.db;this.domain=domain;this.clock=clock;this.tools=tools;
     this.db.exec(`CREATE TABLE IF NOT EXISTS human_experience(id TEXT PRIMARY KEY,agent TEXT NOT NULL,task TEXT NOT NULL,basis TEXT NOT NULL,source TEXT,memory TEXT,data TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(agent,task,basis));
       CREATE INDEX IF NOT EXISTS human_experience_agent ON human_experience(agent,created);
+      CREATE INDEX IF NOT EXISTS human_experience_source ON human_experience(agent,source) WHERE source IS NOT NULL;
       CREATE TABLE IF NOT EXISTS human_experience_reflection(id TEXT PRIMARY KEY,agent TEXT NOT NULL,request TEXT NOT NULL,data TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(agent,request));`);
     this.strategies=new ExperienceStrategies(this);
+    this.excludeLegacyWorkReplies();
+  }
+  excludeLegacyWorkReplies(){
+    const marker='workReceiptHistoryScopeV1';
+    if(this.journal.value('__system__',marker,false))return;
+    this.journal.transaction(()=>{
+      const byAgent=new Map();
+      for(const row of this.db.prepare("SELECT agent,id,source,memory,created FROM human_experience WHERE json_extract(data,'$.receipt.behaviorId') IN ('observe-work-sessions','offer-work-assistance','review-work-followup') AND json_extract(data,'$.receipt.workContentExcluded') IS NULL").iterate()){
+        const group=byAgent.get(row.agent)??{ids:new Set(),since:row.created};
+        for(const id of [row.id,row.source,row.memory])if(id)group.ids.add(id);
+        group.since=Math.min(group.since,row.created);byAgent.set(row.agent,group);
+      }
+      // Old replies may quote a derived receipt even when their direct work
+      // references were empty. Keep the transcript, exclude those turns from recall.
+      for(const [agent,{ids,since}] of byAgent){
+        const origins=this.db.prepare("SELECT substr(m.key,17) AS messageId,a.id FROM metadata m JOIN attempt a ON a.id=json_extract(m.value,'$.attemptId') AND a.agent=m.agent WHERE m.agent=? AND m.key GLOB 'dialogue-origin:*' AND a.started>=? ORDER BY a.started,a.rowid").all(agent,since);
+        const requestFor=this.db.prepare('SELECT request FROM attempt WHERE id=?');
+        for(const {messageId,id} of origins){
+          const row=requestFor.get(id);
+          if(!row?.request)continue;
+          for(const [reference] of row.request.matchAll(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/giu)){
+            if(!ids.has(reference))continue;
+            this.journal.put(agent,'unscoped-work-reply:'+messageId,true);ids.add(messageId);break;
+          }
+        }
+      }
+      this.journal.put('__system__',marker,true);
+    });
   }
   table(name){return !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);}
   task(agent,id){const row=this.db.prepare('SELECT * FROM autonomy_task WHERE agent=? AND id=?').get(agent,id);return row?{...row,checkpoint:parse(row.checkpoint)}:null;}
@@ -32,7 +62,16 @@ export class ExperienceStore {
     const rows=[...new Set(ids)].map(id=>get.get(agent,id)),present=rows.filter(Boolean);
     return {complete:present.length===rows.length,development:present.some(row=>developmentInput(JSON.stringify(parse(row.data)?.payload??{}))),refs:present.map(({id,source,fingerprint,digest})=>({id,source,fingerprint,digest}))};
   }
-  receipt(task){const c=task.checkpoint??{};return {taskId:task.id,kind:task.kind,status:task.status,behaviorId:c.behaviorId??null,question:clip(c.plan?.question??c.candidate?.question,240),expected:clip(c.plan?.value,400),reason:c.reason??null,noteId:c.noteId??null,actionId:c.actionId??null,behaviorResult:c.behaviorResult??null};}
+  receipt(task){
+    const c=task.checkpoint??{},identity={taskId:task.id,kind:task.kind,status:task.status,behaviorId:c.behaviorId??null};
+    if(usesWorkMaterial(c))return {...identity,question:'',expected:'',reason:null,noteId:null,actionId:null,behaviorResult:null,workContentExcluded:true};
+    return {...identity,question:clip(c.plan?.question??c.candidate?.question,240),expected:clip(c.plan?.value,400),reason:c.reason??null,noteId:c.noteId??null,actionId:c.actionId??null,behaviorResult:c.behaviorResult??null};
+  }
+  sourceScopeCurrent(agent,taskId,source){
+    const task=this.task(agent,taskId);
+    if(!task||!usesWorkMaterial(task.checkpoint))return !!task;
+    return !!this.db.prepare('SELECT 1 FROM human_experience WHERE agent=? AND task=? AND source=? AND basis=?').get(agent,taskId,source,hash(this.receipt(task)));
+  }
   recordTask(agent,taskId){
     this.journal.assertAdmitted(agent);if(!this.table('autonomy_task'))return null;
     const task=this.task(agent,taskId);if(!task||!terminal.has(task.status)||task.kind==='behavior-choice')return null;
@@ -42,7 +81,7 @@ export class ExperienceStore {
     if(c.noteId&&this.table('learning_note')){const note=this.db.prepare('SELECT source_id FROM learning_note WHERE agent=? AND id=?').get(agent,c.noteId);if(note)refs.push(note.source_id);}
     const root=c.goal?'goal:'+c.goal.id:'task:'+task.id;
     const events=this.eventEvidence(agent,task);
-    const development=events.development||developmentInput([receipt.question,receipt.expected,c.matterContract?.title??''].join(' '))||refs.some(ref=>this.domain.sourceIsDevelopmentTest(agent,ref));
+    const development=events.development||developmentInput([c.plan?.question??c.candidate?.question,c.plan?.value,c.matterContract?.title].join(' '))||refs.some(ref=>this.domain.sourceIsDevelopmentTest(agent,ref));
     const outcome=activityOutcome(task);
     const real=outcome.growthEvidence&&events.complete&&!development&&receipt.behaviorId!=='reflect-experience'&&!secret(JSON.stringify(receipt))&&refs.every(ref=>this.domain.sourceUsable(agent,ref));
     const data={version:1,outcome,receipt:{...receipt,behaviorResult:receipt.behaviorResult?{status:receipt.behaviorResult.status,summary:clip(receipt.behaviorResult.summary,600),jobId:receipt.behaviorResult.jobId??null,resultDigest:receipt.behaviorResult.resultDigest??null,...(receipt.behaviorResult.preview?{preview:{text:clip(receipt.behaviorResult.preview.text,1200),truncated:receipt.behaviorResult.preview.truncated===true,evidenceStatus:'tool-returned-unverified'}}:{})}:null},basis,root,refs:[...new Set(refs)],sourceVersions:[...new Set(refs)].map(id=>({id,hash:this.db.prepare('SELECT hash FROM source_record WHERE agent=? AND id=?').get(agent,id)?.hash})),development,growthEligible:real,ownerSatisfaction:'unknown',meaning:'observed-digital-outcome',interpretationVerified:false};

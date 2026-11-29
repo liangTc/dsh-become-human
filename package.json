@@ -1,9 +1,9 @@
 {
   "name": "become-human-workspace",
-  "version": "0.7.0-beta.45",
+  "version": "0.7.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Experimental single-session autonomous companion for DeepSeek Harness",
+  "description": "A personal agent with persistent personality, memory and approved plugin development for DeepSeek Harness",
   "engines": {
     "node": ">=24"
   },
@@ -15,7 +15,9 @@
     "release:package": "node scripts/package-release.mjs",
     "release:market": "node scripts/generate-market.mjs",
     "release:behaviors": "node scripts/package-behavior-packs.mjs",
-    "verify:release": "node scripts/verify-release.mjs"
+    "verify:release": "node scripts/verify-release.mjs",
+    "verify:stable": "node scripts/verify-release.mjs --stable",
+    "verify:readiness": "node scripts/release-readiness.mjs"
   },
   "repository": {
     "type": "git",

@@ -1,6 +1,6 @@
 import {learningOpportunitySnapshot,learningExecutionContext} from './learning-service.mjs';
 import {routeDisposition,studyDisposition} from './learning-engagement.mjs';
-import {ownerAttributionRisk,assertAgentPerspective,requireOutputText} from './learning.mjs';
+import {requireOutputText} from './learning.mjs';
 import {learningOrigin,validateLearningIntent,learningPolicyVersion} from './learning-policy.mjs';
 import {searchQuery} from './research.mjs';
 import {checkpointForOpportunity} from './behavior-selection.mjs';
@@ -15,7 +15,6 @@ export function learningPlanFields(kind){
   return kind==='learn-ai'?['learningIntent']:[];
 }
 export function validateLearningPlan(task,plan){
-  if(task.kind==='share-insight'){assertAgentPerspective(plan.question);assertAgentPerspective(plan.value);}
   if(!learningKinds.has(task.kind)||plan.decision!=='execute')return;
   if(task.kind==='research'){
     requireOutputText(plan,'searchQuery',160);searchQuery(plan.searchQuery);
@@ -81,8 +80,7 @@ export function learningCheckpointPolicy(agent,task,{settings,now,contactReady})
   const note=cp.noteId?store.offerableNote(id,store.note(id,cp.noteId)):null;
   if(!settings.proactiveEnabled||!note||note.feedback?.value==='not-now'||j.value(id,'learning-shared:'+note.id,false))return {allowed:false};
   const route=(note.data.researchQuestion??'')+' '+note.data.title;
-  const unsupported=cp.plan&&ownerAttributionRisk(cp.plan.question+' '+cp.plan.value);
-  return {allowed:!(routeDisposition(j,domain,id,route,now).cooldownUntil>now),ready:contactReady,replan:unsupported?'unsupported-owner-attribution':null};
+  return {allowed:!(routeDisposition(j,domain,id,route,now).cooldownUntil>now),ready:contactReady};
 }
 
 export function resetLearningPlan(kind,checkpoint){

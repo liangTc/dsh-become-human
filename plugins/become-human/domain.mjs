@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {preferenceKey,preferenceStatements,preferenceSupported} from './preferences.mjs';
+import {preferenceKey,quotedPreferenceSupported} from './preferences.mjs';
 import {retrievalTerms,topicKeys,developmentInput} from './knowledge-signals.mjs';
 import {DEFAULT_PERSONA_CORE} from './persona-profile.mjs';
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -7,6 +7,10 @@ const TYPES=['identity','working','episode','fact','goal','skill'];
 const coreDefault=DEFAULT_PERSONA_CORE;
 
 const secret=text=>/(?:sk-[a-z0-9]{16,}|(?:api.?key|password|密码|令牌|token)\s*[:=]\s*\S{8,})/i.test(text);
+export function admittedOwnerSource(journal,domain,id,sourceId){
+  const source=journal.db.prepare("SELECT root FROM source_record WHERE id=? AND agent=? AND status='active' AND namespace='real' AND kind='user'").get(sourceId,id);
+  return !!source&&source.root===sourceId&&domain.sourceUsable(id,sourceId)&&!domain.sourceIsDevelopmentTest?.(id,sourceId);
+}
 export class DomainMemory {
   constructor(journal,{clock=()=>Date.now(),learningPack}={}){
     this.journal=journal;this.db=journal.db;this.clock=clock;this.learningPack=learningPack;
@@ -35,30 +39,63 @@ export class DomainMemory {
     if(!Array.isArray(refs)||refs.length<1||refs.length>20||new Set(refs).size!==refs.length)throw new Error('INVALID_EVIDENCE');
     const rows=refs.map(id=>this.db.prepare("SELECT * FROM source_record WHERE id=? AND agent=? AND status='active'").get(id,agent));if(rows.some(r=>!r))throw new Error('INVALID_EVIDENCE');return rows;
   }
-  save(agent,{type,payload,refs,truth='factual',namespace='real',validTo=null,confidence=.7}){
+  save(agent,memory){return this.#save(agent,memory);}
+  #save(agent,{type,payload,refs,truth='factual',namespace='real',validTo=null,confidence=.7},ownerCorrection=false){
     this.journal.assertAdmitted(agent);
     if(!TYPES.includes(type)||!['factual','inferred','fictional'].includes(truth)||!['real','fictional'].includes(namespace)||!payload||typeof payload!=='object'||Array.isArray(payload)||JSON.stringify(payload).length>2048||!Number.isFinite(confidence)||confidence<0||confidence>1)throw new Error('INVALID_MEMORY');
     if(secret(JSON.stringify(payload)))throw new Error('SENSITIVE_MEMORY_REFUSED');
     const sources=this.refs(agent,refs);
     if(namespace==='real'&&sources.some(s=>s.namespace!=='real'))throw new Error('FICTIONAL_EVIDENCE');
     if(namespace==='real'&&sources.some(s=>this.sourceIsDevelopmentTest(agent,s.id)))throw new Error('DEVELOPMENT_MEMORY_REFUSED');
+    if(truth==='inferred'&&payload.ownerQuote!==undefined&&payload.predicate==='preference'&&
+       !(type==='fact'&&sources.length===1&&sources[0].kind==='user'&&sources[0].root===sources[0].id&&
+         this.sourceUsable(agent,sources[0].id)&&quotedPreferenceSupported(payload,sources[0].body)))throw new Error('UNSUPPORTED_CLAIM');
     if(truth==='factual'&&sources.some(s=>['derived','imported'].includes(s.kind)))throw new Error('UNCONFIRMED_EVIDENCE');
-    if(truth==='factual'&&!sources.some(s=>s.kind==='configuration'&&s.body===JSON.stringify(payload)||type==='episode'&&payload.userSaid===s.body||type==='fact'&&payload.entity==='user'&&payload.predicate==='preference'&&s.kind==='user'&&s.namespace==='real'&&s.root===s.id&&this.sourceUsable(agent,s.id)&&preferenceSupported(payload,s.body)))throw new Error('UNSUPPORTED_CLAIM');
+    if(truth==='factual'&&!sources.some(s=>s.kind==='configuration'&&s.body===JSON.stringify(payload)||type==='episode'&&payload.userSaid===s.body))throw new Error('UNSUPPORTED_CLAIM');
     const claim=digest(payload);
     if(sources.some(s=>this.db.prepare('SELECT 1 FROM extraction_block WHERE agent=? AND source=? AND claim_hash=?').get(agent,s.root,claim)))throw new Error('EXTRACTION_BLOCKED');
     const duplicate=this.db.prepare("SELECT id FROM memory_record WHERE agent=? AND type=? AND payload=? AND refs=? AND status='active'").get(agent,type,JSON.stringify(payload),JSON.stringify(refs));if(duplicate)return duplicate.id;
+    // Redelivering a previously published owner turn must not revive its superseded preference.
+    if(payload.predicate==='preference'&&sources.length===1&&sources[0].kind==='user'){
+      const prior=this.db.prepare("SELECT id FROM memory_record WHERE agent=? AND type=? AND payload=? AND refs=? AND status='superseded'").get(agent,type,JSON.stringify(payload),JSON.stringify(refs));
+      if(prior)return prior.id;
+    }
     const time=this.now(agent);if(validTo!==null&&(!Number.isSafeInteger(validTo)||validTo<=time))throw new Error('INVALID_EXPIRY');
     const id=crypto.randomUUID(),roots=[...new Set(sources.map(s=>s.root))];
-    this.journal.transaction(()=>{
+    return this.journal.transaction(()=>{
+      let confirmedPreference;
       if(type==='fact'&&payload.entity&&payload.predicate){
+        const superseded=[];
         for(const old of this.db.prepare("SELECT * FROM memory_record WHERE agent=? AND type='fact' AND status='active' AND namespace=?").all(agent,namespace)){
-          const p=JSON.parse(old.payload),sameSlot=payload.predicate!=='preference'||preferenceKey(p.value)===preferenceKey(payload.value);if(p.entity===payload.entity&&p.predicate===payload.predicate&&sameSlot){this.db.prepare("UPDATE memory_record SET valid_to=?,status='superseded',version=version+1 WHERE id=?").run(time,old.id);this.invalidate(old.id);}
+          const p=JSON.parse(old.payload),sameSlot=payload.predicate!=='preference'||preferenceKey(p.value)===preferenceKey(payload.value);
+          if(p.entity!==payload.entity||p.predicate!==payload.predicate||!sameSlot)continue;
+          if(payload.ownerQuote!==undefined&&truth==='inferred'&&old.truth==='inferred'){
+            const oldRef=JSON.parse(old.refs);
+            if(oldRef.length===1&&this.db.prepare("SELECT 1 FROM source_record older JOIN source_record newer ON older.agent=newer.agent WHERE older.id=? AND newer.id=? AND (older.occurred>newer.occurred OR (older.occurred=newer.occurred AND older.rowid>newer.rowid))").get(oldRef[0],sources[0].id))return old.id;
+          }
+          if(payload.ownerQuote!==undefined&&truth==='inferred'&&old.truth==='factual'){
+            if((p.polarity??'like')===(payload.polarity??'like')){
+              if(this.contextEvidenceUsable(agent,old))confirmedPreference=old.id;
+              continue;
+            }
+            if(!ownerCorrection)continue;
+            const oldRefs=JSON.parse(old.refs);
+            const prior=oldRefs.length===1&&this.db.prepare("SELECT occurred FROM source_record WHERE agent=? AND id=? AND kind='user' AND id=root").get(agent,oldRefs[0]);
+            if(!prior)continue;
+            if(prior.occurred>=sources[0].occurred)return old.id;
+          }
+          superseded.push(old.id);
+        }
+        for(const priorId of superseded){
+          this.db.prepare("UPDATE memory_record SET valid_to=?,status='superseded',version=version+1 WHERE id=?").run(time,priorId);this.invalidate(priorId);
         }
       }
+      if(confirmedPreference)return confirmedPreference;
       this.db.prepare("INSERT INTO memory_record VALUES(?,?,?,?,?,?,?,?,?,?,'active',1,?)").run(id,agent,type,JSON.stringify(payload),truth,confidence,JSON.stringify(refs),JSON.stringify(roots),time,validTo,namespace);
       for(const ref of refs)this.db.prepare('INSERT INTO dependency VALUES(?,?,?)').run(ref,id,'memory');
       this.journal.audit(agent,'memory-saved',{memoryId:id,memoryType:type,truth,refs,namespace});
-    });return id;
+      return id;
+    });
   }
   observe(agent,message,time=this.clock()){
     if(this.journal.value(agent,'observed:'+message.id,false))return;
@@ -71,8 +108,23 @@ export class DomainMemory {
       this.journal.put(agent,'observed:'+message.id,true);this.journal.audit(agent,'development-input-excluded',{sourceId:message.id,textChars:body.length,scope:'automatic-long-term-memory'});return;
     }
     this.save(agent,{type:'episode',payload:{userSaid:body},refs:[message.id],confidence:1});
-    for(const preference of preferenceStatements(body))this.save(agent,{type:'fact',payload:{entity:'user',predicate:'preference',...preference},refs:[message.id]});
     this.journal.put(agent,'observed:'+message.id,true);
+  }
+  commitPreferenceReadings(agent,readings,inputIds){
+    if(!Array.isArray(readings)||!readings.length||readings.length>8||!Array.isArray(inputIds)||!inputIds.length||inputIds.some(id=>this.sourceIsDevelopmentTest(agent,id)))return;
+    // Recheck current source validity at publication, including after replay.
+    // The model interprets intent. Even a literal quote is not independent
+    // confirmation that its interpretation (subject and polarity) was right.
+    for(const sourceId of inputIds){
+      const source=this.db.prepare("SELECT body FROM source_record WHERE agent=? AND id=? AND root=id AND kind='user' AND namespace='real' AND status='active'").get(agent,sourceId);
+      if(!source||!this.sourceUsable(agent,sourceId))continue;
+      for(const item of readings){
+        if(item?.sourceId!==sourceId||!['like','dislike'].includes(item.polarity))continue;
+        const payload={entity:'user',predicate:'preference',value:item.value,...(item.polarity==='dislike'?{polarity:'dislike'}:{}),ownerQuote:item.quote};
+        if(!quotedPreferenceSupported(payload,source.body))continue;
+        this.#save(agent,{type:'fact',truth:'inferred',payload,refs:[sourceId]},item.revisesEarlier===true);
+      }
+    }
   }
   repairWorkLabelMemories(agent){
     this.journal.assertAdmitted(agent);
@@ -86,7 +138,6 @@ export class DomainMemory {
           AND s.status='active' AND s.root=s.id AND instr(s.body,'【')>0 AND s.occurred>?
         ORDER BY s.occurred DESC,s.id`).all(agent,this.journal.value(agent,'memoryContextBarrierAt',0));
       let restored=0;
-      const existingSlot=new Set(this.db.prepare("SELECT json_extract(payload,'$.value') AS value FROM memory_record WHERE agent=? AND type='fact' AND json_extract(payload,'$.predicate')='preference'").all(agent).map(row=>preferenceKey(row.value)));
       for(const row of candidates){
         if(!/【[^】]*(?:测试|短测|验收|开发)[^】]*】/u.test(row.body)||this.sourceIsDevelopmentTest(agent,row.id)||!this.sourceUsable(agent,row.id)||secret(row.body))continue;
         if(this.db.prepare("SELECT 1 FROM dependency WHERE source=? AND kind='memory' LIMIT 1").get(row.id))continue;
@@ -97,42 +148,11 @@ export class DomainMemory {
           this.db.prepare('UPDATE memory_record SET valid_from=min(valid_from,?) WHERE id=? AND agent=?').run(row.occurred,memory,agent);
         };
         insert('episode',episode);restored++;
-        for(const item of preferenceStatements(row.body)){
-          const key=preferenceKey(item.value);
-          if(existingSlot.has(key))continue;
-          insert('fact',{entity:'user',predicate:'preference',...item});existingSlot.add(key);
-        }
       }
       this.journal.put(agent,'workLabelsRepairedV1',true);
       this.journal.audit(agent,'work-label-memories-repaired',{restored});
       return restored;
     });
-  }
-  repairPreferenceSlots(agent){
-    if(this.journal.value(agent,'preferenceSlotsV2',false))return {restored:0,alreadyApplied:true};
-    this.journal.assertAdmitted(agent);
-    const rows=this.db.prepare("SELECT * FROM memory_record WHERE agent=? AND type='fact' AND namespace='real' ORDER BY valid_from").all(agent);
-    const sources=this.db.prepare("SELECT * FROM source_record WHERE agent=? AND kind='user' AND namespace='real' AND status='active' AND root=id ORDER BY occurred").all(agent);
-    const sourceMap=new Map(sources.map(s=>[s.id,s]));
-    const revisionTable=!!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='human_memory_revision'").get();
-    const parsed=r=>{try{return JSON.parse(r.payload);}catch{return null;}};
-    const explicit=r=>{const p=parsed(r),refs=JSON.parse(r.refs);return p?.entity==='user'&&p.predicate==='preference'&&r.truth==='factual'&&refs.length===1&&sourceMap.has(refs[0])&&this.sourceUsable(agent,refs[0])&&!this.sourceIsDevelopmentTest(agent,refs[0])&&preferenceSupported(p,sourceMap.get(refs[0]).body);};
-    const restored=[];
-    this.journal.transaction(()=>{
-      for(const row of rows){
-        if(row.status!=='superseded'||row.version!==2||!explicit(row)||revisionTable&&this.db.prepare('SELECT 1 FROM human_memory_revision WHERE agent=? AND memory=?').get(agent,row.id))continue;
-        const p=parsed(row);if(p.polarity==='dislike')continue;
-        // Only repair the known old automatic collision. Manual revisions,
-        // deletion, expiry and an explicit later change are never revived.
-        const collision=rows.some(r=>r.id!==row.id&&r.valid_from===row.valid_to&&explicit(r)&&parsed(r).polarity!=='dislike'&&preferenceKey(parsed(r).value)!==preferenceKey(p.value));
-        const laterChange=sources.some(s=>s.id!==JSON.parse(row.refs)[0]&&s.occurred>=sourceMap.get(JSON.parse(row.refs)[0]).occurred&&preferenceStatements(s.body).some(v=>preferenceKey(v.value)===preferenceKey(p.value)&&v.polarity==='dislike'));
-        const active=rows.some(r=>r.status==='active'&&parsed(r)?.predicate==='preference'&&preferenceKey(parsed(r).value)===preferenceKey(p.value));
-        if(!collision||laterChange||active)continue;
-        this.db.prepare("UPDATE memory_record SET status='active',valid_to=NULL,version=version+1 WHERE agent=? AND id=? AND status='superseded'").run(agent,row.id);row.status='active';restored.push(row.id);
-      }
-      this.journal.put(agent,'preferenceSlotsV2',true);
-      this.journal.audit(agent,'preference-slots-migrated',{version:2,restored:restored.length,memoryIds:restored});
-    });return {restored:restored.length};
   }
   get learningNotesAvailable(){return this.learningPack?.provider!==null;}
   visibleMemoryFilter(){
@@ -178,7 +198,13 @@ export class DomainMemory {
     const s=this.db.prepare('SELECT root,status FROM source_record WHERE agent=? AND id=?').get(agent,id);
     // Session events that have never been extracted are still valid dialogue.
     // A corrected/forgotten source must not re-enter through recent raw chat.
-    return !s||s.status==='active'&&!this.db.prepare('SELECT 1 FROM extraction_block WHERE agent=? AND source=?').get(agent,s.root);
+    if(!s)return true;
+    if(s.status!=='active'||this.db.prepare('SELECT 1 FROM extraction_block WHERE agent=? AND source=?').get(agent,s.root))return false;
+    if(this.experience&&(s.root?.startsWith('task:')||s.root?.startsWith('goal:'))){
+      const receipt=this.db.prepare('SELECT task FROM human_experience WHERE agent=? AND source=?').get(agent,id);
+      if(receipt&&!this.experience.sourceScopeCurrent(agent,receipt.task,id))return false;
+    }
+    return true;
   }
   sourceIsDevelopmentTest(agent,id){
     // Read-only classification: records remain visible in the memory manager.
@@ -208,10 +234,12 @@ export class DomainMemory {
       const experience=this.experience?.get(agent,payload.experienceId);
       if(!experience||!this.experience.valid(agent,experience))return false;
     }
-    // Older extractors treated questions such as "我喜欢怎样的回答？" as
-    // preferences. A factual preference must satisfy today's source contract;
-    // exact explicit configuration is still allowed and is not reinterpreted.
-    if(row.type==='fact'&&row.truth==='factual'&&payload.entity==='user'&&payload.predicate==='preference'&&!sources.some(source=>source.kind==='configuration'&&source.body===JSON.stringify(payload)||source.kind==='user'&&source.root===source.id&&preferenceSupported(payload,source.body)))return false;
+    // Old extractors labeled interpretations of chat as facts. Keep those
+    // records for the owner. Recall the original episode instead; only explicit
+    // configuration can confirm a preference without a model interpretation.
+    if(row.type==='fact'&&row.truth==='factual'&&payload.entity==='user'&&payload.predicate==='preference'&&!sources.some(source=>source.kind==='configuration'&&source.body===JSON.stringify(payload)))return false;
+    if(row.type==='fact'&&row.truth==='inferred'&&payload.predicate==='preference'&&payload.ownerQuote!==undefined&&
+       !(sources.length===1&&sources[0].kind==='user'&&sources[0].root===sources[0].id&&quotedPreferenceSupported(payload,sources[0].body)))return false;
     return true;
   }
   eventOverviews(agent,{query='',limit=3,excludeRefs=[]}={}){

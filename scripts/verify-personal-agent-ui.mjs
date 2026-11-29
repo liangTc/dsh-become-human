@@ -1,0 +1,65 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {createServer} from 'node:http';
+
+const root=path.resolve(import.meta.dirname,'..'),web=path.join(root,'plugins/become-human-web');
+const require=createRequire(path.join(web,'package.json'));
+const uiRequire=createRequire(process.env.BH_UI_DEPENDENCY_ANCHOR??path.join(web,'package.json'));
+const browserRequire=createRequire(process.env.BH_BROWSER_DEPENDENCY_ANCHOR??path.join(web,'package.json'));
+const dir=await fs.mkdtemp(path.join(os.tmpdir(),'human-personal-agent-ui-')),cases=[],errors=[];
+const fixture=`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
+import PluginDevelopment from ${JSON.stringify(path.join(web,'native-plugin-development.tsx'))};
+import {HumanClient} from ${JSON.stringify(path.join(web,'native-client.tsx'))};
+import {ReviewStatus} from ${JSON.stringify(path.join(web,'native-development.tsx'))};
+import {GoalRevision} from ${JSON.stringify(path.join(web,'native-goals.tsx'))};
+import theme from ${JSON.stringify(path.join(web,'native-theme.css'))};
+import styles from ${JSON.stringify(path.join(web,'native-management.css'))};
+const originalRequirement='逐行统计日志。\\n必须返回 {counts:{INFO:1,WARN:0,ERROR:0},ignored:0}，保留大写键名。';
+const proposals=[{id:'proposal-one',revision:1,requirementBasis:{kind:'owner-request',sources:[{id:'owner-message',text:originalRequirement,developmentOnly:true}]},need:'需要解析设备日志',expectedOutcome:'从样例日志提取时间与错误类型',scope:'只读取本任务目录中的合成日志',packageName:'human-log-parser',status:'proposed',sessionId:'human-one',createdAt:Date.now()},{id:'proposal-feedback',revision:1,requirementBasis:{kind:'agent-proposal'},need:'为重复事项补充工具',expectedOutcome:'明确输入和输出',scope:'本测试任务',packageName:'human-feedback-tool',status:'proposed',sessionId:'human-one',createdAt:Date.now()}];
+window.actions=[];
+const backend={read:async input=>input.kind==='behavior-catalog'?[{id:'read-log',title:'读取日志',inputSchema:{type:'object',properties:{},additionalProperties:false}}]:({items:input.sessionId==='human-one'?structuredClone(proposals):[]}),control:async input=>{
+ window.actions.push(input);
+ if(input.op==='goal-revise')return {status:'paused'};
+ const item=proposals.find(p=>p.id===input.id);if(!item||input.sessionId!==item.sessionId)throw Error('STALE_SESSION');
+ if(input.op==='plugin-development-review')return {proposal:structuredClone(item),reviewDigest:'review-one',workspace:'C:/isolated/development',permissions:['创建一个宿主工作会话','仅在指定目录开发和测试'],installIntent:'通过核验后由宿主安装本次插件'};
+ if(input.op==='plugin-development-request-changes'){if(input.expectedRevision!==item.revision||!input.requestId)throw Error('DEVELOPMENT_REVISION_STALE');item.status='changes-requested';item.revision++;item.pendingFeedback={text:input.feedback};return structuredClone(item);}
+ if(input.op==='plugin-development-approve'){if(input.reviewDigest!=='review-one'||!input.approved||!input.installApproved)throw Error('DEVELOPMENT_APPROVAL_REQUIRED');item.status='approved';return structuredClone(item);}
+ if(input.op==='plugin-development-reject'){item.status='rejected';return structuredClone(item);}
+ throw Error('UNKNOWN_OPERATION');
+}};
+const api=new HumanClient({connection:{rpc:{call:async(path,method,{method:operation,payload})=>({ok:true,value:await backend[operation](payload)})}}});
+api.publish({state:{sessionId:'human-one',desired:'paused',management:{profile:{name:'测试人物'}},messages:[]}});window.client=api;
+const Button=({children,primary,danger,...props})=><button type="button" className="hn-button" {...props}>{children}</button>;
+const ui={Button,Check:({label,value,onChange})=><label><input type="checkbox" checked={value} onChange={e=>onChange(e.target.checked)}/>{label}</label>,Band:({children})=><div className="hn-band">{children}</div>,errorText:x=>x};
+Object.assign(ui,{Detail:({title,children})=><section role="dialog" aria-label={title}>{children}</section>,Field:({label,children})=><label><span>{label}</span>{children}</label>,Text:({onChange,...props})=><textarea {...props} onChange={e=>onChange(e.target.value)}/>,Input:({onChange,...props})=><input {...props} onChange={e=>onChange(e.target.value)}/>,Select:({options,onChange,...props})=><select {...props} onChange={e=>onChange(e.target.value)}>{options.map(([id,title])=><option key={id} value={id}>{title}</option>)}</select>});
+const goal={id:'goal-one',version:2,revisionCount:0,revisionLimit:3,priority:3,expectedValue:'找到错误原因',acceptance:{minNotes:0,minIndependentSources:0,requiredTerms:[],requiredQuestions:[],ownerReview:true},steps:[{id:'done',status:'completed',question:'取得样例日志'},{id:'pending',status:'pending',question:'旧方法分析'}]};
+function App(){const [sessionId,setSessionId]=useState('human-one'),[editing,setEditing]=useState(false);return <div className="human-native"><style>{theme+styles}</style><main className="hn-content"><h1>Personal Agent 验证</h1><Button onClick={()=>setSessionId('human-two')}>切换测试人物</Button><PluginDevelopment api={api} s={{sessionId}} ui={ui}/><ReviewStatus api={api} s={{desired:'running',agentBusy:false}} busy={false} ui={ui} runtime={{job:{id:'review',status:'retry-wait',retryAt:Date.now()+60000,updated:Date.now()}}}/><Button onClick={()=>setEditing(true)}>调整测试计划</Button>{editing&&<GoalRevision goal={goal} api={api} run={fn=>fn()} disabled={false} onClose={()=>setEditing(false)} ui={ui} s={{autonomy:{learningPack:{available:false},settings:{sources:[]}}}}/>}</main></div>;}
+createRoot(document.getElementById('root')).render(<App/>);`;
+const entry=path.join(dir,'fixture.tsx');await fs.writeFile(entry,fixture);
+const output=await require('esbuild').build({entryPoints:[entry],bundle:true,format:'iife',platform:'browser',write:false,loader:{'.css':'text','.png':'dataurl'},alias:{react:uiRequire.resolve('react'),'react-dom/client':uiRequire.resolve('react-dom/client'),'react-dom':uiRequire.resolve('react-dom')},logLevel:'silent'});
+const html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Personal Agent UI QA</title></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>';
+const server=createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/fixture.js'?'text/javascript':'text/html; charset=utf-8');res.end(req.url==='/fixture.js'?output.outputFiles[0].text:html);});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url='http://127.0.0.1:'+server.address().port;
+let browser;const check=async(name,fn)=>{await fn();cases.push(name);};
+try{
+ browser=await browserRequire('playwright').chromium.launch({headless:true,executablePath:process.env.BH_CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+ const page=await browser.newPage({viewport:{width:1280,height:850}});page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+ await page.goto(url);
+ await check('correct nonblank page without framework overlay',async()=>{assert.equal(await page.title(),'Personal Agent UI QA');await page.getByRole('heading',{name:'能力开发',exact:true}).waitFor();await page.getByText('需要解析设备日志',{exact:true}).waitFor();assert.equal(await page.locator('vite-error-overlay,nextjs-portal').count(),0);});
+ const primary=page.locator('article').filter({hasText:'human-log-parser'}),feedbackProposal=page.locator('article').filter({hasText:'human-feedback-tool'});
+ await check('reading and opening a review never approves development',async()=>{await primary.getByRole('button',{name:'查看需求与授权'}).click();await page.getByRole('region',{name:'批准能力开发'}).waitFor();assert.equal(await page.getByRole('button',{name:'批准开发并安装'}).isDisabled(),true);assert.deepEqual(await page.evaluate(()=>window.actions.map(a=>a.op)),['plugin-development-review']);});
+ await check('approval shows literal original requirements independently from model interpretation',async()=>{const original=page.getByRole('region',{name:'主人原始需求'});assert.match(await original.innerText(),/逐行统计日志。\n必须返回 \{counts:\{INFO:1,WARN:0,ERROR:0\},ignored:0\}/);assert.equal(await original.locator('blockquote').evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');await page.getByText('Human 的实现理解：需要解析设备日志',{exact:true}).waitFor();});
+ await check('approval scope and automatic recovery are visible',async()=>{await page.getByText('通过核验后由宿主安装本次插件',{exact:true}).waitFor();await page.getByText('等待自动恢复',{exact:true}).waitFor();assert.match(await page.getByRole('region',{name:'经历回顾状态'}).innerText(),/重新核对来源和额度/);});
+ await page.screenshot({path:path.join(dir,'approval-desktop.png'),fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ await check('mobile approval remains readable without horizontal overflow',async()=>{assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.getByRole('button',{name:'批准开发并安装'}).scrollIntoViewIfNeeded();});
+ await page.screenshot({path:path.join(dir,'approval-mobile.png'),fullPage:true});
+ await check('owner feedback binds the current revision and prevents approval until revised',async()=>{await page.getByRole('button',{name:'暂不批准',exact:true}).click();await feedbackProposal.getByRole('button',{name:'查看需求与授权'}).click();await page.getByRole('textbox',{name:'开发需求修改意见'}).fill('请明确上限为 4000 字符，拒绝多余字段。');await page.getByRole('button',{name:'要求修订后再批准'}).click();await feedbackProposal.getByText('等待按反馈修订',{exact:true}).waitFor();const calls=await page.evaluate(()=>window.actions.filter(a=>a.op==='plugin-development-request-changes'));assert.equal(calls.length,1);assert.equal(calls[0].expectedRevision,1);assert.equal(calls[0].feedback,'请明确上限为 4000 字符，拒绝多余字段。');assert.match(calls[0].requestId,/^[a-f0-9-]{36}$/);assert.equal(await page.getByRole('region',{name:'批准能力开发'}).count(),0);await feedbackProposal.getByRole('button',{name:'查看需求与授权'}).click();await page.getByRole('checkbox').check();assert.equal(await page.getByRole('button',{name:'批准开发并安装'}).isDisabled(),true);await page.getByRole('button',{name:'暂不批准',exact:true}).click();await primary.getByRole('button',{name:'查看需求与授权'}).click();});
+ await check('explicit approval binds both development and installation exactly once',async()=>{await page.getByRole('checkbox').check();await page.getByRole('button',{name:'批准开发并安装'}).click();await page.getByText('已批准，等待开发',{exact:true}).waitFor();const calls=await page.evaluate(()=>window.actions.filter(a=>a.op==='plugin-development-approve'));assert.equal(calls.length,1);assert.equal(calls[0].reviewDigest,'review-one');assert.equal(calls[0].sessionId,'human-one');assert.equal(calls[0].approved,true);assert.equal(calls[0].installApproved,true);assert.equal(await page.getByRole('region',{name:'批准能力开发'}).count(),0);});
+ await check('switching identity clears old proposals and approval state',async()=>{await page.getByRole('button',{name:'切换测试人物'}).click();await page.getByText(/还没有能力开发请求/).waitFor();assert.equal(await page.getByText('需要解析设备日志',{exact:true}).count(),0);});
+ await check('goal editor explicitly replaces only never-started steps',async()=>{await page.getByRole('button',{name:'调整测试计划'}).click();await page.getByRole('dialog',{name:'修订目标与后续步骤'}).waitFor();await page.getByLabel(/^调整方式/).selectOption('replace');assert.equal(await page.getByRole('button',{name:'保存本次修订'}).isDisabled(),true);await page.getByLabel('替代步骤要完成什么',{exact:true}).fill('使用新方法分析日志');await page.getByLabel(/^替代步骤行为/).selectOption('read-log');await page.getByRole('button',{name:'保存本次修订'}).click();await page.getByRole('dialog').waitFor({state:'detached'});const calls=await page.evaluate(()=>window.actions.filter(a=>a.op==='goal-revise'));assert.equal(calls.length,1);assert.equal(calls[0].expectedVersion,2);assert.equal(calls[0].replacePendingMilestones.length,1);assert.equal(calls[0].replacePendingMilestones[0].behaviorId,'read-log');assert.equal(calls[0].appendMilestones,undefined);});
+ assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:cases.length,cases,url,viewports:['1280x850','390x844'],browser:'Browser plugin not available; existing Playwright with Chrome',screenshots:dir,pageErrors:errors}));
+}catch(error){console.error(JSON.stringify({passed:cases.length,cases,pageErrors:errors}));throw error;}finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

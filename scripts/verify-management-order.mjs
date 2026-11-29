@@ -76,7 +76,7 @@ await test('Legacy signed session grants expand into independent identical lists
   f.journal.safety={rows:[signed],assert(){}};
   const projected=new ToolExecutor(f.journal).configuration(f.id);
   assert.equal(projected.revision,9);
-  assert.deepEqual(projected.bridge,{sessionReadEnabled:true,sessionReadScope:'selected',sessionWriteEnabled:false,sessionWriteScope:'selected',readSessionIds:['external-test'],writeSessionIds:['external-test']});
+  assert.deepEqual(projected.bridge,{sessionReadEnabled:true,sessionReadScope:'selected',sessionWriteEnabled:false,sessionWriteScope:'selected',sessionCreateEnabled:false,sessionCreateOnOwnerRequest:false,readSessionIds:['external-test'],writeSessionIds:['external-test']});
   assert.equal(projected.mcp.bundledEnabled,true);
   assert.deepEqual(JSON.parse(signed.data).settings,legacy);
   const partial=validateCapabilitySettings({...legacy,bridge:{...legacy.bridge,readSessionIds:['new-read']}});
@@ -157,7 +157,65 @@ await test('Disabling the bundled MCP waits for its process to exit and supports
     await provider.setEnabled(true);await provider.start();assert.equal(provider.status().connected,true);
   }finally{await provider.close();}
 });
-await test('Browser operations are absent from registration and input validation',()=>{const registered=[],registry={register:(id,descriptor)=>{registered.push({id,descriptor});return ()=>{};}};registerBridgeCapabilities(registry,{request:async()=>{}});assert.equal(registered.length,4);assert(registered.every(r=>r.id.startsWith('dsh-session-')));assert.equal(registered.find(r=>r.id==='dsh-session-cancel').descriptor.version,2);assert.throws(()=>validateBridgeInput('browser-tab-list',{}),/CAPABILITY_NOT_FOUND/);});
+await test('Browser operations are absent from registration and input validation',()=>{const registered=[],registry={register:(id,descriptor)=>{registered.push({id,descriptor});return ()=>{};}};registerBridgeCapabilities(registry,{request:async()=>{}});assert.deepEqual(registered.map(r=>r.id).sort(),['dsh-session-cancel','dsh-session-create','dsh-session-list','dsh-session-prompt','dsh-session-read']);assert.equal(registered.find(r=>r.id==='dsh-session-cancel').descriptor.version,2);assert.throws(()=>validateBridgeInput('browser-tab-list',{}),/CAPABILITY_NOT_FOUND/);});
+await test('Create accepts a host-assigned session only, with a single optional title and first task',()=>{
+  assert.deepEqual(validateBridgeInput('dsh-session-create',{}),{});
+  assert.deepEqual(validateBridgeInput('dsh-session-create',{title:' 工作会话 ',text:'第一步\n第二步'}),{title:'工作会话',text:'第一步\n第二步'});
+  for(const input of [{sessionId:'existing'},{agentId:'new-human'},{model:'other'},{cwd:'/'},{title:'   '},{title:'a\nb'},{title:'a'.repeat(121)},{text:' '},{text:'a'.repeat(12001)}])
+    assert.throws(()=>validateBridgeInput('dsh-session-create',input),/INVALID_CAPABILITY_INPUT/);
+});
+await test('Create is a separate opt-in, binds exact input to approval, and never increases read or use scope',()=>withFixture(async f=>{
+  f.journal.safety={rows:[],assert(){},async prepare(id,kind,data){this.rows.push({id,kind,data:JSON.stringify(data)});}};
+  const tools=new ToolExecutor(f.journal),calls=[];
+  registerBridgeCapabilities(tools,{request:async(op,input,{context})=>{
+    calls.push({op,input,job:context.jobId});return {created:true,sessionId:'new-ordinary',taskAccepted:true};
+  }});
+  const settings=structuredClone(capabilityDefaults),tool='dsh-session-create',input={title:'Example',text:'Find three sources'},requestId=randomUUID();
+  const list=()=>tools.contextCatalog(f.id).filter(row=>row.id.startsWith('dsh-session-')).map(row=>row.id);
+  const submit=()=>tools.submit(f.id,{tool,input,requestId});
+  await tools.configure(f.id,{...settings,bridge:{sessionReadEnabled:true,sessionReadScope:'all',sessionWriteEnabled:true,sessionWriteScope:'all'}},0);
+  assert(!list().includes(tool));assert.throws(submit,/CAPABILITY_DISABLED/);
+  assert.throws(()=>validateCapabilitySettings({...settings,bridge:{...settings.bridge,sessionCreateEnabled:1}}),/INVALID_CAPABILITY_SETTINGS/);
+  const ownerCreatePolicy=bridge=>validateCapabilitySettings({...settings,bridge:{...settings.bridge,...bridge}}).bridge;
+  assert.throws(()=>ownerCreatePolicy({sessionCreateOnOwnerRequest:'true'}),/INVALID_CAPABILITY_SETTINGS/);
+  assert.equal(ownerCreatePolicy({sessionCreateEnabled:true}).sessionCreateOnOwnerRequest,false);
+  assert.equal(ownerCreatePolicy({sessionCreateEnabled:false,sessionCreateOnOwnerRequest:true}).sessionCreateOnOwnerRequest,false);
+  assert.equal(ownerCreatePolicy({sessionCreateEnabled:true,sessionCreateOnOwnerRequest:true}).sessionCreateOnOwnerRequest,true);
+  await tools.configure(f.id,{...settings,bridge:{...settings.bridge,sessionCreateEnabled:true}},1);
+  assert.deepEqual(list(),[tool]);
+  assert.throws(()=>tools.submit(f.id,{tool,input,requestId},{origin:'autonomous'}),/CAPABILITY_DISABLED/);
+  const preview=submit(),execute=()=>tools.execute(f.id,preview.id,{signal:new AbortController().signal,valid(){}});
+  assert.equal(preview.status,'awaiting-approval');assert.equal(submit().id,preview.id);
+  assert.deepEqual(preview.input,input);assert.equal(preview.capabilitySnapshot.scope.externalModel,true);
+  await assert.rejects(execute(),/TOOL_JOB_NOT_EXECUTABLE/);
+  await assert.rejects(tools.approve(f.id,preview.id,{expectedVersion:preview.version,digest:'incorrect'}),/CAPABILITY_PREVIEW_MISMATCH/);
+  assert.equal(calls.length,0);
+  await tools.approve(f.id,preview.id,{expectedVersion:preview.version,digest:preview.digest});
+  const done=await execute();assert.equal(done.status,'completed');assert.equal(done.result.sessionId,'new-ordinary');
+  assert.deepEqual(calls,[{op:tool,input,job:preview.id}]);assert.deepEqual(list(),[tool]);
+  assert.equal(submit().status,'completed');await assert.rejects(execute(),/TOOL_JOB_NOT_EXECUTABLE/);
+  const blank=tools.submit(f.id,{tool,input:{},requestId:randomUUID()});
+  assert.equal(blank.capabilitySnapshot.scope.externalModel,false);
+  await tools.configure(f.id,settings,2);
+  await assert.rejects(tools.approve(f.id,blank.id,{expectedVersion:blank.version,digest:blank.digest}),/CAPABILITY_POLICY_CHANGED/);
+  assert.equal(calls.length,1);
+}));
+await test('Unsupported host create fails before effects; an ambiguous create stays unknown without retry',()=>withFixture(async f=>{
+  f.journal.safety={rows:[],assert(){},async prepare(id,kind,data){this.rows.push({id,kind,data:JSON.stringify(data)});}};
+  const tools=new ToolExecutor(f.journal),tool='dsh-session-create',errors=['DSH_SESSION_CREATE_UNAVAILABLE','CAPABILITY_OUTCOME_UNKNOWN'];
+  registerBridgeCapabilities(tools,{request:async()=>{throw new Error(errors.shift());}});
+  const settings=structuredClone(capabilityDefaults);settings.bridge.sessionCreateEnabled=true;
+  await tools.configure(f.id,settings,0);
+  for(const status of ['failed','unknown']){
+    const request={tool,input:{},requestId:randomUUID()},job=tools.submit(f.id,request);
+    await tools.approve(f.id,job.id,{expectedVersion:job.version,digest:job.digest});
+    const done=await tools.execute(f.id,job.id,{signal:new AbortController().signal,valid(){}});
+    assert.equal(done.status,status);
+    assert.equal(tools.submit(f.id,request).status,status);
+    assert.equal(tools.next(f.id),null);
+  }
+  assert.deepEqual(errors,[]);
+}));
 await test('Host rejects removed browser operation even when legacy setting was enabled',async()=>{const h=hostFixture();try{h.host.configure({browser:{enabled:true}});await assert.rejects(h.host.handle({operation:'browser-tab-list',input:{}}),/CAPABILITY_NOT_FOUND/);assert.equal(h.host.status().browser,undefined);}finally{await h.host.close();}});
 await test('Cancellation requires both the turn and start-sequence identity',()=>{for(const input of [{sessionId:'external-test'},{sessionId:'external-test',expectedTurn:1},{sessionId:'external-test',expectedTurn:1,expectedTurnStartSeq:-1}])assert.throws(()=>validateBridgeInput('dsh-session-cancel',input),/INVALID_CAPABILITY_INPUT/);});
 await test('Active turn parsing excludes ended, missing and invalid boundaries',()=>{assert.equal(activeSessionTurn([]),null);assert.equal(activeSessionTurn([{seq:1,type:'turn/start',data:{turn:1}},{seq:2,type:'turn/end',data:{turn:1}}]),null);assert.equal(activeSessionTurn([{type:'turn/start',data:{turn:1}}]),null);assert.deepEqual(activeSessionTurn([{seq:3,type:'turn/start',data:{turn:2}}]),{turn:2,turnStartSeq:3});});

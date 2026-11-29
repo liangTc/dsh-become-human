@@ -1,4 +1,8 @@
+import {developmentPromptBytes} from './plugin-development-limits.mjs';
 import {createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {join} from 'node:path';
+import path from 'node:path';
 import {normalizeSessionGrants,sessionTargetInScope} from './runtime/session-grants.mjs';
 
 const error=code=>Object.assign(new Error(code),{code});
@@ -59,14 +63,45 @@ export function activeSessionTurn(events){
   return {turn:start.data.turn,turnStartSeq:start.seq};
 }
 
+// Keep provider messages, request ids, headers and payloads inside the host log.
+// DSH exposes stable routing codes in turn/end; do not guess by matching model
+// prose or copy a provider's free-form failure into the plugin manager.
+export function developmentTurnFailure(events){
+  if(!Array.isArray(events))return null;
+  const end=events.findLast(event=>event.type==='turn/end'),start=events.findLast(event=>event.type==='turn/start');
+  if(!end||!Number.isSafeInteger(end.seq)||end.seq<0||!Number.isSafeInteger(end.data?.turn)||end.data.turn<1||start&&(start.seq>end.seq||start.data?.turn!==end.data.turn))return null;
+  const reason=end.data.reason,kind=reason?.kind;
+  const detail={endSeq:end.seq,turn:end.data.turn};
+  if(kind==='aborted')return {...detail,kind,code:'DEVELOPMENT_HOST_CANCELLED'};
+  if(kind==='interrupted')return {...detail,kind,code:'DEVELOPMENT_HOST_INTERRUPTED'};
+  if(kind==='blocked')return {...detail,kind,code:'DEVELOPMENT_HOST_BLOCKED'};
+  if(kind==='max-tokens')return {...detail,kind,code:'DEVELOPMENT_MODEL_OUTPUT_LIMIT'};
+  if(kind!=='error')return null;
+  const failure=reason.error,code=typeof failure?.code==='string'?failure.code:'',status=Number.isInteger(failure?.status)?failure.status:null;
+  let classified='DEVELOPMENT_HOST_TURN_FAILED';
+  if(['AUTH','INVALID_CREDENTIAL','MISSING_CREDENTIAL','UNAUTHORIZED','FORBIDDEN','AccessDenied.Unpurchased'].includes(code)||[401,403].includes(status))classified='DEVELOPMENT_MODEL_ACCESS_DENIED';
+  else if(['QUOTA','ACCOUNT_QUOTA','QUOTA_EXCEEDED','ACCOUNT_QUOTA_EXCEEDED'].includes(code)||status===402)classified='DEVELOPMENT_MODEL_QUOTA_EXCEEDED';
+  else if(['RATE_LIMIT','RATE_LIMITED','RATE_LIMIT_EXCEEDED'].includes(code)||status===429)classified='DEVELOPMENT_MODEL_RATE_LIMITED';
+  else if(['TIMEOUT','REQUEST_TIMEOUT'].includes(code)||[408,504].includes(status))classified='DEVELOPMENT_MODEL_TIMEOUT';
+  else if(['NETWORK','NETWORK_ERROR','CONNECTION_ERROR','ECONNRESET','ECONNREFUSED','ENOTFOUND'].includes(code))classified='DEVELOPMENT_MODEL_NETWORK_ERROR';
+  else if(['SERVER_ERROR','SERVICE_UNAVAILABLE','OVERLOADED'].includes(code)||status>=500&&status<=599)classified='DEVELOPMENT_MODEL_UNAVAILABLE';
+  else if(['NO_ADAPTER','MODEL_NOT_FOUND','INVALID_MODEL','MODEL_DISABLED','MODEL_DEPRECATED'].includes(code)||status===404)classified='DEVELOPMENT_MODEL_CONFIGURATION';
+  else if(code==='CONTEXT_WINDOW_EXCEEDED')classified='DEVELOPMENT_MODEL_CONTEXT_LIMIT';
+  else if(code==='EMPTY_RESPONSE')classified='DEVELOPMENT_MODEL_EMPTY_RESPONSE';
+  else if(['ABORTED','CANCELLED'].includes(code))classified='DEVELOPMENT_HOST_CANCELLED';
+  return {...detail,kind:'error',code:classified};
+}
+
 export const normalizeHostCapabilitySettings=normalizeSessionGrants;
 
 // Direct Host APIs only. Reads do not resolve/create an Agent, and no operation
 // addresses the Human's own durable Session. External sessions remain external.
-export function createHostCapabilities(ctx,{getHumanSessionId,home}={}){
+export function createHostCapabilities(ctx,{getHumanSessionId,receiptDirectory}={}){
   if(typeof getHumanSessionId!=='function')fail('INVALID_CAPABILITY_BRIDGE');
   let settings=normalizeHostCapabilitySettings(),fingerprint=JSON.stringify(settings),revision=null,closed=false;
   const active=new Set();
+  const creating=new Map();
+  let createReceipts;
   const controller=()=>{let value;try{value=ctx?.sessionController??ctx?.get?.('sessionController');}catch{}if(!value)fail('DSH_SESSION_CONTROLLER_UNAVAILABLE');return value;};
   const ordinaryHostSession=value=>{
     if(!ordinarySession(value))return false;
@@ -201,6 +236,135 @@ export function createHostCapabilities(ctx,{getHumanSessionId,home}={}){
     }
     return {hasNewMessages:false};
   }
+  // DSH creates ordinary sessions lazily. Flush the exact new session before
+  // acknowledging it, including when neither a title nor a task was requested.
+  async function createOnce(service,sessions,sessionId,bodyHash,input,signal,expected){
+    if(!createReceipts){
+      createReceipts=new DatabaseSync(receiptDirectory?join(receiptDirectory,'session-creation.sqlite'):':memory:');
+      createReceipts.exec('CREATE TABLE IF NOT EXISTS creation(session_id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, receipt TEXT)');
+    }
+    const claimed=createReceipts.prepare('INSERT OR IGNORE INTO creation(session_id,input_hash) VALUES(?,?)').run(sessionId,bodyHash);
+    if(!claimed.changes){
+      const saved=createReceipts.prepare('SELECT input_hash,receipt FROM creation WHERE session_id=?').get(sessionId);
+      if(saved.input_hash!==bodyHash)fail('CAPABILITY_CREATE_CONFLICT');
+      if(!saved.receipt)throw unknown();
+      return JSON.parse(saved.receipt);
+    }
+    const save=value=>{createReceipts.prepare('UPDATE creation SET receipt=? WHERE session_id=?').run(JSON.stringify(value),sessionId);return value;};
+    let receipt={sessionId,created:true,titleStatus:input.title?'unknown':'automatic',taskAccepted:false,taskStatus:input.text?'not-sent':'not-requested',status:'created-partial'};
+    const current=async()=>{assertCurrent(signal,expected);if(input.developmentAgent&&input.developmentAgent!==await humanSession())fail('STALE_SESSION');assertCurrent(signal,expected);};
+    try{
+      await current();
+      const created=await service.create({sessionId,...(input.cwd?{cwd:input.cwd}:{})},signal);
+      if(created?.sessionId!==sessionId)throw unknown();
+      const live=sessions.get(sessionId);
+      if(live?.id!==sessionId||!ordinaryHostSession(live.header)||!await sessions.flush(live))throw unknown();
+    }catch(cause){throw unknown(cause);}
+    // Interrupted later stages can be recovered without creating another
+    // session, overwriting a user's later rename, or sending the task again.
+    save({...receipt,issue:'DSH_SESSION_CREATE_INTERRUPTED'});
+    try{await current();}
+    catch{return save({...receipt,issue:'DSH_SESSION_CREATE_INTERRUPTED'});}
+    if(input.title){
+      try{
+        const renamed=await service.rename({sessionId,title:input.title},signal);
+        const live=sessions.get(sessionId);
+        if(typeof renamed?.title!=='string'||!renamed.title||live?.id!==sessionId||!await sessions.flush(live))throw unknown();
+        receipt={...receipt,title:renamed.title,titleStatus:'applied'};
+      }catch{receipt.issue='DSH_SESSION_TITLE_UNCONFIRMED';}
+    }
+    if(input.text){
+      try{await current();}
+      catch{return save({...receipt,issue:'DSH_SESSION_CREATE_INTERRUPTED'});}
+      const requestId='bh-task-'+sessionId.slice('session-bh-'.length);
+      receipt.taskStatus='unknown';
+      save({...receipt,issue:'DSH_SESSION_TASK_UNCONFIRMED'});
+      try{
+        const result=await service.prompt({sessionId,requestId,mode:'queue',content:[{type:'text',text:input.text}]},signal);
+        if(result?.accepted!==true)throw unknown();
+        receipt.taskStatus='accepted';
+        receipt.taskAccepted=true;
+      }catch{return save({...receipt,issue:'DSH_SESSION_TASK_UNCONFIRMED'});}
+    }
+    if(!receipt.issue)receipt.status=receipt.taskAccepted?'created-task-accepted':'created';
+    return save(receipt);
+  }
+  async function sessionCreate(input,context,signal,expected){
+    only(input,['title','text']);
+    for(const [field,limit] of [['title',120],['text',12000]]){
+      if(field in input&&(typeof input[field]!=='string'||!input[field].trim()||input[field].length>limit))fail('INVALID_CAPABILITY_INPUT');
+    }
+    if(!settings.sessionCreateEnabled)fail('CAPABILITY_DISABLED');
+    if(typeof context?.jobId!=='string'||!context.jobId||context.agent!==await humanSession())fail('INVALID_CAPABILITY_CONTEXT');
+    assertCurrent(signal,expected);
+    const service=controller(),sessions=ctx.sessions??ctx.get?.('sessions');
+    if(typeof service.create!=='function'||typeof sessions?.get!=='function'||typeof sessions.flush!=='function'||(input.title&&typeof service.rename!=='function')||(input.text&&typeof service.prompt!=='function'))fail('DSH_SESSION_CREATE_UNAVAILABLE');
+    const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const sessionId='session-bh-'+digest([context.agent,context.jobId]),bodyHash=digest([input.title??null,input.text??null]);
+    if(sessionId===context.agent)fail('HUMAN_SESSION_TARGET_FORBIDDEN');
+    const ongoing=creating.get(sessionId);
+    if(ongoing){
+      if(ongoing.bodyHash!==bodyHash)fail('CAPABILITY_CREATE_CONFLICT');
+      return ongoing.promise;
+    }
+    const promise=createOnce(service,sessions,sessionId,bodyHash,input,signal,expected);
+    creating.set(sessionId,{bodyHash,promise});
+    try{return await promise;}finally{creating.delete(sessionId);}
+  }
+  // Internal manager seam only: never dispatched by handle(). Its caller owns
+  // the durable, exact-spec owner approval. This grants access to one newly
+  // created development session, not the normal bridge or any existing session.
+  function developmentStore(){
+    if(!createReceipts){createReceipts=new DatabaseSync(receiptDirectory?join(receiptDirectory,'session-creation.sqlite'):':memory:');createReceipts.exec('CREATE TABLE IF NOT EXISTS creation(session_id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, receipt TEXT)');}
+    createReceipts.exec('CREATE TABLE IF NOT EXISTS development(task_id TEXT PRIMARY KEY, agent TEXT NOT NULL, session_id TEXT NOT NULL, workspace TEXT NOT NULL, approval TEXT NOT NULL, input_hash TEXT NOT NULL, verification_command TEXT NOT NULL)');
+    return createReceipts;
+  }
+  async function openDevelopment(input,signal=new AbortController().signal){
+    const {taskId,agent,workspace,title,text,approvalDigest,verificationCommand}=input;
+    if(!/^[a-f0-9-]{36}$/.test(taskId??'')||agent!==await humanSession()||!path.isAbsolute(workspace??'')||!/^\w[\w\W]{0,119}$/.test(title??'')||typeof text!=='string'||!text||Buffer.byteLength(text)>developmentPromptBytes||!/^[a-f0-9]{64}$/.test(approvalDigest??'')||typeof verificationCommand!=='string'||verificationCommand.length>2048)fail('INVALID_DEVELOPMENT_GRANT');
+    const expected=fingerprint,scoped=scopeSignal(signal);
+    try{
+      assertCurrent(scoped.signal,expected);
+      const db=developmentStore(),sessionId='session-bh-'+createHash('sha256').update(JSON.stringify([agent,'plugin-development',taskId])).digest('hex'),bodyHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      db.prepare('INSERT OR IGNORE INTO development VALUES(?,?,?,?,?,?,?)').run(taskId,agent,sessionId,path.resolve(workspace),approvalDigest,bodyHash,verificationCommand);
+      const saved=db.prepare('SELECT * FROM development WHERE task_id=?').get(taskId);if(saved.input_hash!==bodyHash)fail('DEVELOPMENT_GRANT_CHANGED');
+      const ongoing=creating.get(sessionId);if(ongoing){if(ongoing.bodyHash!==bodyHash)fail('CAPABILITY_CREATE_CONFLICT');return await ongoing.promise;}
+      const service=controller(),sessions=ctx.sessions??ctx.get?.('sessions');
+      if(typeof service.create!=='function'||typeof service.prompt!=='function'||typeof sessions?.get!=='function'||typeof sessions.flush!=='function')fail('DSH_SESSION_CREATE_UNAVAILABLE');
+      const promise=createOnce(service,sessions,sessionId,bodyHash,{title,text,cwd:workspace,developmentAgent:agent},scoped.signal,expected);creating.set(sessionId,{bodyHash,promise});
+      try{return await promise;}finally{creating.delete(sessionId);}
+    }finally{scoped.release();}
+  }
+  async function inspectDevelopment({taskId,agent,approvalDigest},signal=new AbortController().signal){
+    if(agent!==await humanSession())fail('INVALID_DEVELOPMENT_GRANT');
+    const saved=developmentStore().prepare('SELECT * FROM development WHERE task_id=?').get(taskId);
+    if(!saved||saved.agent!==agent||saved.approval!==approvalDigest)fail('INVALID_DEVELOPMENT_GRANT');
+    const expected=fingerprint,scoped=scopeSignal(signal);
+    try{
+      assertCurrent(scoped.signal,expected);
+      if(!(await visibleSessions(scoped.signal,expected)).some(row=>row.sessionId===saved.session_id))fail('DSH_SESSION_NOT_VISIBLE');
+      const view=await hostRead(()=>inspectSession(saved.session_id,scoped.signal));assertCurrent(scoped.signal,expected);
+      if(!ordinaryHostSession(view?.meta)||view.meta.id!==saved.session_id||typeof view.meta.cwd!=='string'||path.resolve(view.meta.cwd)!==saved.workspace)fail('DEVELOPMENT_WORKSPACE_UNVERIFIED');
+      if(!Array.isArray(view.events))fail('DSH_SESSION_READ_UNAVAILABLE');
+      const calls=new Map(),receipts=[];
+      for(const event of view.events){
+        if(event.type==='tool/call'&&['pwsh','bash'].includes(event.data?.name)){
+          let args;try{args=JSON.parse(event.data.arguments);}catch{continue;}
+          if(args.command!==saved.verification_command||args.run_in_background===true||args.sandbox_permissions!==undefined||args.workdir!==undefined&&path.resolve(args.workdir)!==saved.workspace)continue;
+          calls.set(event.data.callId,event);
+        }
+        if(event.type!=='tool/result')continue;
+        const message=event.data?.message,call=calls.get(message?.toolCallId);
+        if(!call||message.role!=='tool'||message.source?.kind!=='tool'||message.source.callId!==message.toolCallId||message.isError||event.data.error||event.seq<=call.seq)continue;
+        const content=message.content,output=typeof content==='string'?content:Array.isArray(content)?content.filter(p=>p.type==='text').map(p=>p.text).join('\n'):'';
+        if(output.length>128000||/\[exit code:|\[still running|\[signal:|\[timed out|\[sandbox:|output truncated/i.test(output))continue;
+        const lines=output.split(/\r?\n/).filter(line=>line.startsWith('HUMAN_PLUGIN_VERIFIED '));
+        if(lines.length!==1)continue;
+        try{receipts.push({callSeq:call.seq,resultSeq:event.seq,tool:call.data.name,receipt:JSON.parse(lines[0].slice(22))});}catch{}
+      }
+      return {sessionId:saved.session_id,activeTurn:activeSessionTurn(view.events),ended:view.events.some(e=>e.type==='turn/end'),terminalFailure:developmentTurnFailure(view.events),verificationReceipts:receipts.slice(-8)};
+    }finally{scoped.release();}
+  }
   async function sessionWrite(operation,input,context,signal,expected){
     only(input,operation==='dsh-session-prompt'?['sessionId','text']:['sessionId','expectedTurn','expectedTurnStartSeq']);const sessionId=identifier(input.sessionId);
     if(operation==='dsh-session-prompt'&&(typeof input.text!=='string'||!input.text.trim()||input.text.length>12000))fail('INVALID_CAPABILITY_INPUT');
@@ -240,12 +404,13 @@ export function createHostCapabilities(ctx,{getHumanSessionId,home}={}){
     }catch(cause){if(dispatched&&cause?.code!=='CAPABILITY_OUTCOME_UNKNOWN')throw unknown(cause,receipt);throw cause;}
   }
   return {
+    openDevelopment,inspectDevelopment,
     configure(input,{revision:nextRevision}={}){
       if(closed)fail('CAPABILITY_BRIDGE_CLOSED');const next=normalizeHostCapabilitySettings(input),nextFingerprint=JSON.stringify(next);
       if(nextFingerprint!==fingerprint||(nextRevision!==undefined&&nextRevision!==revision)){for(const aborter of active)aborter.abort(error('CAPABILITY_POLICY_CHANGED'));settings=next;fingerprint=nextFingerprint;revision=nextRevision??revision;}
       return this.status();
     },
-    status(){let available=false;try{available=!!controller();}catch{}return {backend:'host-bridge',closed,session:{available,readEnabled:settings.sessionReadEnabled,readScope:settings.sessionReadScope,writeEnabled:settings.sessionWriteEnabled,writeScope:settings.sessionWriteScope,readSessionIds:[...settings.readSessionIds],writeSessionIds:[...settings.writeSessionIds],coldReads:true,externalModelOnPrompt:true,dynamicHostVisibility:true,excludesHumanSession:true,excludesSubagents:true,cancelIdentity:'turn-and-start-seq'}};},
+    status(){let available=false;try{available=!!controller();}catch{}return {backend:'host-bridge',closed,session:{available,readEnabled:settings.sessionReadEnabled,readScope:settings.sessionReadScope,writeEnabled:settings.sessionWriteEnabled,writeScope:settings.sessionWriteScope,createEnabled:settings.sessionCreateEnabled,readSessionIds:[...settings.readSessionIds],writeSessionIds:[...settings.writeSessionIds],coldReads:true,externalModelOnPrompt:true,dynamicHostVisibility:true,excludesHumanSession:true,excludesSubagents:true,cancelIdentity:'turn-and-start-seq'}};},
     async handle({operation,input,context}={},signal=new AbortController().signal){
       if(closed)fail('CAPABILITY_BRIDGE_CLOSED');const scoped=scopeSignal(signal),expected=fingerprint;
       try{assertCurrent(scoped.signal,expected);
@@ -253,10 +418,11 @@ export function createHostCapabilities(ctx,{getHumanSessionId,home}={}){
         if(operation==='dsh-work-update-hint')return await hasWorkUpdates(input,scoped.signal,expected);
         if(operation==='dsh-session-read')return await sessionRead(input,scoped.signal,expected);
         if(operation==='dsh-session-observe')return await sessionObserve(input,scoped.signal,expected);
+        if(operation==='dsh-session-create')return await sessionCreate(input,context,scoped.signal,expected);
         if(['dsh-session-prompt','dsh-session-cancel'].includes(operation))return await sessionWrite(operation,input,context,scoped.signal,expected);
         fail('CAPABILITY_NOT_FOUND');
       }finally{scoped.release();}
     },
-    async close(){if(closed)return;closed=true;for(const aborter of active)aborter.abort(error('CAPABILITY_BRIDGE_CLOSED'));active.clear();},
+    async close(){if(closed)return;closed=true;for(const aborter of active)aborter.abort(error('CAPABILITY_BRIDGE_CLOSED'));active.clear();await Promise.allSettled(Array.from(creating.values(),entry=>entry.promise));createReceipts?.close();},
   };
 }

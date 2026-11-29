@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {syncCapabilityBehaviors,behaviorTaskReady} from './capability-behaviors.mjs';
 import {choiceOpportunity,checkpointForOpportunity} from './behavior-selection.mjs';
-import {boardCandidate,matterAllowed} from './cognition-runtime.mjs';
+import {boardOptions,matterAllowed} from './cognition-runtime.mjs';
 import {isLearningActivity,learningCheckpointPolicy,resetLearningPlan,selectionSchemaVersion,LearningPack} from './learning-pack.mjs';
 import {collectContactOpportunities,careQuestion} from './contact-opportunities.mjs';
 import {socialStatus,socialCandidate} from './social.mjs';
@@ -70,7 +70,8 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   agent.factory.plugins?.selection({id:'selection:'+now,phase:'selection',now});
   const opportunities=[];
   const offer=next=>{if(next&&(next.kind!=='write-report'||pack.provider)&&(!isLearningActivity(next.kind)||pack.available(settings))&&!store.deferred(id,checkpointForOpportunity(next),now))opportunities.push(next);};
-  offer(chat);offer(agent.factory.goals?.candidate(id,settings,now));offer(boardCandidate(agent,settings,{chat,now}));
+  const board=boardOptions(agent,settings,{chat,now});
+  offer(chat);offer(agent.factory.goals?.candidate(id,settings,now));board.candidates.forEach(offer);
   // Build opportunities without network access. Only the chosen source is
   // fetched, after a model decision and current budget/permission checks.
   pack.collect(agent,{settings,now,offer,contactReady});
@@ -79,5 +80,5 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   // useful action. Read-only status queries never change this cursor.
   for(const next of agent.factory.behaviors?.opportunities(agent,{now,settings,events:store.events(id,{advance:true})})??[])offer(next);
   const profile=store.persona(id,'selection').profile;
-  return choiceOpportunity(opportunities,{journal:j,agentId:id,toolFocus:[profile?.goals,profile?.interests].flat().filter(Boolean).join('\n')});
+  return choiceOpportunity(opportunities,{journal:j,agentId:id,toolIntents:board.toolIntents,toolIntent:board.toolIntent,toolFocus:[profile?.goals,profile?.interests,...board.toolIntents.map(row=>row.question)].flat().filter(Boolean).join('\n')});
 }

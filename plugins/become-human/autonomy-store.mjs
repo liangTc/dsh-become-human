@@ -3,9 +3,11 @@ import {currentPersonaProfile,PERSONA_CONTEXT_VERSION} from './persona-profile.m
 import {researchUrl,learningCoverage,claimTextProjection} from './learning.mjs';
 import {quotaView,quotaWindow,signedBudgetTime} from './quota.mjs';
 import {socialDefaults,socialStatus} from './social.mjs';
+import {defaultInitiativeIntervalMs} from './initiative.mjs';
 import {defaultQuietHours,quietUntil,zoneOffsetMinutes} from './quiet-hours.mjs';
 import {developmentInput} from './knowledge-signals.mjs';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const hasObservationSchedule=(checkpoint,reason)=>checkpoint.behaviorId==='observe-work-sessions'&&reason==='behavior-completed';
 function budgetShortfall(budget,tokens,requests,roundId){
   const availableTokens=budget.tokenLimit===null?null:Math.max(0,budget.tokenLimit-budget.reservedTokens);
   const availableRequests=budget.requestLimit===null?null:Math.max(0,budget.requestLimit-budget.requests);
@@ -31,10 +33,10 @@ export function learningMemoryPayload(result,source){
   if(Buffer.byteLength(JSON.stringify(payload),'utf8')>2048)throw new Error('LEARNING_MEMORY_OVERVIEW_TOO_LARGE');
   return payload;
 }
-const defaults={...socialDefaults,enabled:false,presetId:'custom',learningEnabled:false,proactiveEnabled:false,quotaEnabled:true,tokenQuotaEnabled:true,requestQuotaEnabled:true,roundQuotaEnabled:false,roundLimit:24,roundTimeoutMs:300000,budgetWindow:'utc-day',wakeIntervalMs:600000,quotaTransitionStart:0,quotaTransitionUntil:0,goalProposalsEnabled:false,goalAutoActivateEnabled:false,searchEnabled:false,searchProvider:'bing',searchEndpoint:'',sources:[],tokenLimit:40000,requestLimit:24,sourceIntervalMs:3600000,contactCooldownMs:3600000,...defaultQuietHours,quietTimeZone:null,timeZoneOffsetMinutes:480};
+const defaults={...socialDefaults,initiativeIntervalMs:defaultInitiativeIntervalMs,enabled:false,presetId:'custom',learningEnabled:false,proactiveEnabled:false,quotaEnabled:true,tokenQuotaEnabled:true,requestQuotaEnabled:true,roundQuotaEnabled:false,roundLimit:24,roundTimeoutMs:300000,budgetWindow:'utc-day',wakeIntervalMs:600000,quotaTransitionStart:0,quotaTransitionUntil:0,goalProposalsEnabled:false,goalAutoActivateEnabled:false,searchEnabled:false,searchProvider:'bing',searchEndpoint:'',sources:[],tokenLimit:40000,requestLimit:24,sourceIntervalMs:3600000,contactCooldownMs:3600000,...defaultQuietHours,quietTimeZone:null,timeZoneOffsetMinutes:480};
 export class AutonomyStore {
   constructor(journal,domain){
-    this.journal=journal;this.domain=domain;this.db=journal.db;
+    this.journal=journal;this.domain=domain;this.db=journal.db;journal.autonomy=this;
     this.db.exec(`CREATE TABLE IF NOT EXISTS human_note_revision(agent TEXT,note TEXT,version INTEGER,data TEXT,changed INTEGER,PRIMARY KEY(agent,note,version));
       CREATE TABLE IF NOT EXISTS autonomy_event(id TEXT PRIMARY KEY,agent TEXT,key TEXT,kind TEXT,data TEXT,status TEXT,created INTEGER,UNIQUE(agent,key));
       CREATE TABLE IF NOT EXISTS autonomy_task(id TEXT PRIMARY KEY,agent TEXT,kind TEXT,status TEXT,checkpoint TEXT,persona_version INTEGER,created INTEGER,updated INTEGER);
@@ -42,6 +44,7 @@ export class AutonomyStore {
       CREATE INDEX IF NOT EXISTS learning_note_memory ON learning_note(agent,memory_id);
       CREATE TABLE IF NOT EXISTS human_activity_feedback(task TEXT PRIMARY KEY,agent TEXT NOT NULL,created INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,code TEXT,next_at INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS autonomy_task_agent ON autonomy_task(agent,status);
+      CREATE INDEX IF NOT EXISTS autonomy_completed_matter_receipt ON autonomy_task(agent,json_extract(checkpoint,'$.matterId'),updated DESC,id DESC) WHERE status='completed' AND json_extract(checkpoint,'$.behaviorResult.status')='completed';
       CREATE INDEX IF NOT EXISTS autonomy_task_pending_order ON autonomy_task(agent,created,id) WHERE status IN ('ready','suspended','waiting-budget');`);
     this.db.prepare("UPDATE autonomy_task SET status='suspended' WHERE status='executing'").run();
   }
@@ -58,6 +61,8 @@ export class AutonomyStore {
     const previous=this.settings(id),s={...previous,...input};
     if(!Object.hasOwn(input,'quietTimeZone')&&Object.hasOwn(input,'timeZoneOffsetMinutes')&&input.timeZoneOffsetMinutes!==previous.timeZoneOffsetMinutes)s.quietTimeZone=null;
     if(s.quietTimeZone!==null)zoneOffsetMinutes(s.quietTimeZone,Date.now());
+    const initiativeHours=s.initiativeIntervalMs/3600000;
+    if(!Number.isSafeInteger(s.initiativeIntervalMs)||!Number.isInteger(initiativeHours)||initiativeHours<0||initiativeHours>168)throw new Error('INVALID_AUTONOMY_SETTINGS');
     for(const k of ['enabled','learningEnabled','proactiveEnabled','socialEnabled','quotaEnabled','searchEnabled','tokenQuotaEnabled','requestQuotaEnabled','roundQuotaEnabled','goalProposalsEnabled','goalAutoActivateEnabled'])if(typeof s[k]!=='boolean')throw new Error('INVALID_AUTONOMY_SETTINGS');
     for(const [k,min,max] of [['socialIntervalMs',600000,86400000],['socialMinGapMs',600000,86400000],['socialMaxUnanswered',1,8],['socialTopicCooldownMs',600000,604800000]])if(!Number.isSafeInteger(s[k])||s[k]<min||s[k]>max)throw new Error('INVALID_AUTONOMY_SETTINGS');
     if(!['utc-day','local-day','rolling-day'].includes(s.budgetWindow))throw new Error('INVALID_BUDGET_WINDOW');
@@ -137,9 +142,13 @@ export class AutonomyStore {
     }
     return hash({kind:checkpoint.candidate?.kind,question:checkpoint.candidate?.question,source:checkpoint.source?{url:checkpoint.source.requestedUrl??checkpoint.source.url,digest:checkpoint.source.digest}:checkpoint.sourceSpec?{url:checkpoint.sourceSpec.url}:null,noteId:checkpoint.noteId??null,anchor:checkpoint.anchor??null,correction:checkpoint.correction?.revision??null,...(checkpoint.behaviorId?{behaviorId:checkpoint.behaviorId,behaviorFingerprint:checkpoint.behaviorFingerprint,behaviorInput:checkpoint.behaviorInput??null}: {})});
   }
-  deferred(id,checkpoint,now=Date.now()){return this.journal.value(id,'autonomyDeferrals',[]).find(d=>d.key===this.candidateKey(checkpoint)&&d.until>now)??null;}
+  deferred(id,checkpoint,now=Date.now()){
+    const key=this.candidateKey(checkpoint);
+    return this.journal.value(id,'autonomyDeferrals',[]).find(d=>d.key===key&&d.until>now&&!hasObservationSchedule(checkpoint,d.reason))??null;
+  }
   clearDeferral(id,checkpoint){const key=this.candidateKey(checkpoint);this.journal.put(id,'autonomyDeferrals',this.journal.value(id,'autonomyDeferrals',[]).filter(d=>d.key!==key));}
   defer(id,task,reason,delayMs,now=Date.now()){
+    if(hasObservationSchedule(task.checkpoint,reason))return;
     const key=this.candidateKey(task.checkpoint),rows=this.journal.value(id,'autonomyDeferrals',[]).filter(d=>d.until>now&&d.key!==key);
     rows.push({key,reason,until:now+delayMs});this.journal.put(id,'autonomyDeferrals',rows.slice(-64));
     if(task.kind==='chat')this.journal.put(id,'socialDeferral',{anchor:task.checkpoint.anchor,reason,until:now+delayMs});

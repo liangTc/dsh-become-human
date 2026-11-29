@@ -33,7 +33,7 @@ export function conversationRecords(factory,id,input={}){
     const request=row.kind==='user'&&messageId?db.prepare('SELECT request_id FROM user_request WHERE agent=? AND message_id=?').get(id,messageId):null;
     const origin=request?factory.journal.value(id,'origin:'+request.request_id,'web'):row.kind==='assistant'?'agent':'system';
     const association=row.kind==='assistant'&&messageId?factory.journal.value(id,'dialogue-origin:'+messageId,null):null;
-    return {...row,origin,messageId,replyTo:Array.isArray(association?.inputIds)?association.inputIds:[],attachments:row.kind==='user'&&messageId?factory.media?.messageDescriptors(id,messageId)??[]:[]};
+    return {...row,origin,messageId,...(association?.createdWorkSessionId?{createdWorkSessionId:association.createdWorkSessionId}:{}),replyTo:Array.isArray(association?.inputIds)?association.inputIds:[],attachments:row.kind==='user'&&messageId?factory.media?.messageDescriptors(id,messageId)??[]:[]};
   });
   return {sessionId:id,items,hasMore,nextBefore:hasMore?items[0].seq:null,ceiling,scope:'durable-published-messages',linkedOnly:input.taskId!==undefined};
 }

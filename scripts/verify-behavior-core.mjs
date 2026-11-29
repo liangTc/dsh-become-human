@@ -17,6 +17,203 @@ async function test(name,body){let f;try{f=await fixture();await body(f);cases.p
 function taskFor(f,next,plan){const task=f.f.autonomy.task(f.id,next.kind,{...checkpointForOpportunity(next),plan},f.f.domain.persona(f.id).version);return task;}
 const context={signal:new AbortController().signal,valid(){}};
 
+await test('A scheduled draft uses its actual semantic verdict, available budget, and current occurrence before publishing',async f=>{
+  const {SafetyLedger}=await import('../plugins/become-human/safety.mjs');
+  const {ReminderStore,runReminderTurn}=await import('../plugins/become-human/reminders.mjs');
+  f.j.safety=await SafetyLedger.open(path.join(f.dir,'safety'));
+  try{
+    const reminderStore=f.f.reminders=new ReminderStore(f.j);
+    f.j.set(f.id,'running');f.j.put(f.id,'remaining',null);
+    f.f.config={provider:'fixture',model:'fixture',domainEnabled:true};
+    f.f.management={options:()=>f.f.config};f.f.tickets=new WeakMap();f.f.allowCall=async()=>{};
+    f.agent.desired=()=>f.j.get(f.id);f.agent.inbox={nextTurn:[],nextStep:[]};f.agent.flush=async()=>{};
+    const events=[];let calls=0,current,verdict,interrupt=false;
+    f.agent.session={id:f.id,snapshotEvents:()=>events,append(type,data){events.push({type,data,time:Date.now()});}};
+    const draft='故事里的客人轻轻推开门，说：“我刚从花店回来。”';
+    f.agent.ctx={sessionProjections:{stateOf:()=>({lastTurn:events.filter(e=>e.type==='turn/end').length})},llm:{prepareCall:async()=>({
+      config:f.f.config,context:{maxTokens:65536},stream:async function*(input){
+        calls++;
+        const packet=JSON.parse(input.messages[1].content[0].text);
+        if(packet.draft){
+          assert.equal(packet.draft,draft);assert.equal(packet.receipts[0].id,current.id);
+          if(interrupt)reminderStore.cancel(f.id,current.id);
+        }
+        yield {type:'text-delta',text:packet.draft?JSON.stringify(verdict):draft};
+        yield {type:'usage',usage:{inputTokens:12,outputTokens:10}};yield {type:'finish',reason:{kind:'stop'}};
+      },
+    })}};
+    const run=async(decision,ids=[])=>{
+      current=reminderStore.save(f.id,{requestId:randomUUID(),mode:'prompt',title:'故事',prompt:'创作一句明显来自小说的台词。',rule:{kind:'after',seconds:65},latePolicy:'skip'});
+      verdict={decision,receiptIds:ids};
+      // Deliver a due occurrence without advancing host time.
+      const row=f.j.db.prepare('SELECT * FROM reminder WHERE id=?').get(current.id);
+      await runReminderTurn(f.agent,new AbortController().signal,{...row,occurrenceAt:row.due_at});
+      return reminderStore.list(f.id).find(r=>r.id===current.id);
+    };
+    await f.f.autonomy.configure(f.id,{enabled:true,quotaEnabled:true,tokenQuotaEnabled:false,requestLimit:1});
+    assert.equal((await run('free')).error,'AUTONOMOUS_BUDGET_EXHAUSTED');assert.equal(calls,0);
+    await f.f.autonomy.configure(f.id,{quotaEnabled:false});
+    assert.equal((await run('free')).deliveryCount,1);assert.equal(calls,2);
+    assert.equal((await run('wait')).error,'SCHEDULE_OUTPUT_UNGROUNDED');
+    assert.equal((await run('grounded',['another-schedule'])).error,'SCHEDULE_REVIEW_INVALID');
+    interrupt=true;assert.equal((await run('free')).status,'cancelled');
+    assert.equal(calls,8);assert.equal(events.filter(e=>e.type==='assistant/message').length,1);
+    assert.equal(f.agent.desired().desired,'running');
+  }finally{f.j.safety.close();}
+});
+
+await test('An idle Human can wait, propose one intention, and later advance it through an available behavior',async f=>{
+  const {registerInitiative,initiativeId}=await import('../plugins/become-human/initiative.mjs');
+  const {CognitionStore}=await import('../plugins/become-human/cognition.mjs');
+  const {SafetyLedger}=await import('../plugins/become-human/safety.mjs');
+  const {runAutonomyTurn}=await import('../plugins/become-human/autonomy.mjs');
+  const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
+  f.f.cognition=new CognitionStore(f.j,f.f.domain,{factory:f.f});
+  f.f.reminders=new ReminderStore(f.j);
+  f.f.tools={catalog:()=>[]}; // Deliberately exercise a host with no autonomous tools.
+  registerInitiative(f.f);
+  f.j.safety=await SafetyLedger.open(path.join(f.dir,'safety'));
+  try{
+    await f.f.autonomy.configure(f.id,{enabled:true,learningEnabled:false,searchEnabled:false,socialEnabled:false,proactiveEnabled:false,quietStart:0,quietEnd:0,quotaEnabled:false});
+    f.j.set(f.id,'running');f.j.put(f.id,'remaining',null);
+    const events=[],requests=[];
+    f.agent.session={id:f.id,snapshotEvents:()=>events,append(type,data){events.push({type,data,time:Date.now()});}};
+    f.agent.inbox={nextStep:[],nextTurn:[]};f.agent.flush=async()=>{};f.agent.desired=()=>f.j.get(f.id);
+    f.f.config={provider:'fixture',model:'fixture',domainEnabled:true};f.f.tickets=new WeakMap();f.f.allowCall=async()=>{};
+    const intent={title:'整理我好奇的方向',why:'下次便于回看',kind:'question',nextAction:'做一个索引',expectedOutcome:'一个可查看的索引',stopCondition:'得到索引就停'};
+    let decide=()=>({decision:'wait',reason:'今天没有特别想做的事'});
+    f.agent.ctx={sessionProjections:{stateOf:()=>({lastTurn:requests.length})},llm:{prepareCall:async()=>({
+      config:f.f.config,context:{maxTokens:65536},stream:async function*(input){
+        const packet=JSON.parse(input.messages[1].content[0].text);
+        requests.push(packet);yield {type:'text-delta',text:JSON.stringify(decide(packet))};
+        yield {type:'usage',usage:{inputTokens:50,outputTokens:20}};yield {type:'finish',reason:{kind:'stop'}};
+      },
+    })}};
+    const tick=()=>runAutonomyTurn(f.agent,new AbortController().signal);
+    assert.equal(f.f.autonomy.settings(f.id).initiativeIntervalMs,6*3600000);
+    await f.f.autonomy.configure(f.id,{initiativeIntervalMs:0});
+    assert.equal(f.f.behaviors.available(f.agent,initiativeId),false);
+    await tick();assert.equal(requests.length,0);
+    for(const invalid of [-1,1800000,169*3600000,'3600000']){
+      await assert.rejects(f.f.autonomy.configure(f.id,{initiativeIntervalMs:invalid}),/INVALID_AUTONOMY_SETTINGS/);
+    }
+    await f.f.autonomy.configure(f.id,{initiativeIntervalMs:2*3600000});
+    await tick();await tick();
+    assert.equal(requests.length,1,'WAIT must throttle later empty wakes');
+    assert.deepEqual(requests[0].opportunities.map(op=>op.behavior.id),[initiativeId]);
+    assert.equal(f.f.cognition.listMatters(f.id).total,0);
+    f.j.put(f.id,'initiativeConsideredAt',Date.now()-3600000);
+    await tick();assert.equal(requests.length,1);
+    f.j.put(f.id,'initiativeConsideredAt',Date.now()-2*3600000);
+    decide=packet=>({opportunityId:packet.opportunities[0].opportunityId,plan:{decision:'execute',question:intent.title,value:intent.why,input:intent}});
+    await tick();
+    const board=f.f.cognition.listMatters(f.id);
+    assert.equal(board.total,1,'drafting creates a single card');
+    const card=board.items[0];assert.equal(card.origin,'agent');assert.equal(card.status,'watching');assert.equal(card.nextAction,intent.nextAction);
+    decide=()=>({decision:'wait',reason:'尚无可执行工具，可以先等待或登记恢复条件'});
+    await tick();assert.equal(requests.length,3,'the model may defer an intention without executing a missing capability');
+    assert.equal(f.f.cognition.listMatters(f.id).total,1);
+    await f.f.autonomy.configure(f.id,{initiativeIntervalMs:0}); // Existing intentions remain actionable.
+    const removeIndex=f.register();
+    decide=packet=>({opportunityId:packet.opportunities.find(op=>op.behavior.id==='make-index').opportunityId,plan:{decision:'execute',advanceIntentId:packet.toolIntent.matterId,value:'现在有工具可以推进',input:{value:'本地索引'}}});
+    await tick();
+    assert.equal(requests.length,4);
+    const job=f.j.db.prepare("SELECT id,status,checkpoint FROM autonomy_task WHERE agent=? AND json_extract(checkpoint,'$.behaviorId')='make-index'").get(f.id);
+    assert.equal(job?.status,'completed');assert.equal(JSON.parse(job.checkpoint).matterId,card.id);
+    assert.equal(f.f.cognition.getMatter(f.id,card.id).status,'watching','one successful step alone must not end a personal intention');
+    const {initiativeReceipt}=await import('../plugins/become-human/initiative.mjs');
+    const input={taskId:job.id,matterId:card.id,matterVersion:f.f.cognition.getMatter(f.id,card.id).version};
+    assert.equal(initiativeReceipt(f.agent,{...input,matterVersion:input.matterVersion-1}),null);
+    const def=f.f.behaviors.definition(f.agent,'make-index'),next={kind:'behavior',behaviorId:def.id,behaviorDefinition:def,behaviorFingerprint:def.fingerprint,question:'整理当前索引'};
+    const choice=choiceOpportunity([next],{toolIntent:{matterId:card.id,matterVersion:input.matterVersion,question:intent.nextAction}}),op=choice.opportunities[0];
+    const repeated=resolveBehaviorChoice(f.agent,{checkpoint:choice},{opportunityId:op.opportunityId,advanceIntentId:card.id,plan:{decision:'execute',input:{value:'本地索引'},value:'再检查一次'}});
+    assert.equal(repeated.plan.decision,'wait','same operation cannot repeat within this intention');
+    removeIndex();assert.equal(initiativeReceipt(f.agent,input),null);f.register();
+    decide=packet=>{
+      const review=packet.opportunities.find(op=>op.behavior.id==='complete-personal-intent');
+      assert.match(review.receipt.execution,/索引已整理/);assert.equal(review.receipt.stopCondition,intent.stopCondition);
+      return {opportunityId:review.opportunityId,plan:{decision:'execute',value:'索引已经整理完成'}};
+    };
+    await tick();
+    assert.equal(f.f.cognition.getMatter(f.id,card.id).status,'completed');
+    assert.equal(f.j.db.prepare('SELECT count(*) n FROM outbox WHERE agent=?').get(f.id).n,0);
+    assert.equal(f.j.db.prepare("SELECT count(*) n FROM attempt WHERE agent=? AND state='selected'").get(f.id).n,5);
+  }finally{f.j.safety.close();}
+});
+
+await test('An intention respects quiet hours and revocable material never becomes ordinary board text',async f=>{
+  const {registerInitiative,initiativeId}=await import('../plugins/become-human/initiative.mjs');
+  const {CognitionStore}=await import('../plugins/become-human/cognition.mjs');
+  const sourceId=randomUUID();let allowed=true;
+  f.f.workObservation={get:(id,ref)=>({exists:id===f.id&&ref===sourceId,valid:allowed,version:1})};
+  f.f.cognition=new CognitionStore(f.j,f.f.domain,{factory:f.f});registerInitiative(f.f);
+  const now=Date.UTC(2026,10,25,0,0);
+  const offers=settings=>f.f.behaviors.opportunities(f.agent,{now,settings,events:[]});
+  const settings={enabled:true,quietStart:22,quietEnd:8,timeZoneOffsetMinutes:0};
+  assert.equal(offers(settings).length,0);assert.equal(offers({...settings,enabled:false,quietEnd:22}).length,0);
+  const [op]=offers({...settings,quietEnd:22});assert.equal(op.behaviorId,initiativeId);
+  const input={kind:'question',title:'private marker',why:'private marker',nextAction:'private marker',expectedOutcome:'private marker',stopCondition:'private marker'};
+  const task=taskFor(f,op,{decision:'execute',question:'private marker',value:'private marker',input});
+  f.f.autonomy.update(task.id,'ready',{...task.checkpoint,workMemoryRefs:[{id:sourceId,version:1}]});
+  const current=f.f.autonomy.getTask(task.id);
+  const run=()=>f.f.behaviors.execute(f.agent,current,context);
+  const first=await run(),second=await run();assert.equal(first.matterId,second.matterId);
+  const card=f.f.cognition.getMatter(f.id,first.matterId);assert.equal(card.status,'inbox');assert.equal(card.kind,'other');
+  assert(!JSON.stringify(card).includes('private marker'));assert.equal(card.refs.some(r=>r.id===sourceId),true);
+  allowed=false;assert(!f.f.cognition.contextMatters(f.id).length);
+});
+
+await test('Only a complete unambiguous personal proposal can be restored from flat plan fields',async f=>{
+  const {registerInitiative,initiativeId}=await import('../plugins/become-human/initiative.mjs');
+  const {CognitionStore}=await import('../plugins/become-human/cognition.mjs');
+  f.f.cognition=new CognitionStore(f.j,f.f.domain,{factory:f.f});registerInitiative(f.f);
+  const settings={enabled:true,quietStart:0,quietEnd:0};
+  const task=taskFor(f,choiceOpportunity(f.f.behaviors.opportunities(f.agent,{now:Date.now(),settings})));
+  const op=task.checkpoint.opportunities.find(row=>row.behaviorId===initiativeId);
+  const input={title:'一个本地选题',why:'保留近期想法',kind:'question',nextAction:'先画图',expectedOutcome:'清楚的轮廓',stopCondition:'有了合适的草图即止'};
+  const common={decision:'execute',question:'什么轮廓适合刻版？',value:'给下次创作留个思路'};
+  const choose=plan=>resolveBehaviorChoice(f.agent,task,{opportunityId:op.opportunityId,plan});
+  const recovered=choose({...common,...input});
+  assert.deepEqual(recovered.normalizedFields,['input']);assert.deepEqual(recovered.plan,choose({...common,input}).plan);
+  for(const plan of [{...common,...input,input},{...common,...input,toolId:'other'},{...common,title:'只有标题'}]){
+    assert.throws(()=>choose(plan),e=>e.validationDiagnostic?.reason==='ambiguous-initiative-input');
+  }
+  assert.throws(()=>choose({...common,...input,kind:'send'}),/INVALID_TOOL_INPUT/);
+  assert.throws(()=>resolveBehaviorChoice(f.agent,task,{opportunityId:'missing',plan:{...common,...input}}),e=>e.validationDiagnostic?.reason==='unknown-opportunity');
+  f.register();
+  const other=f.f.behaviors.opportunities(f.agent,{now:Date.now(),settings}).find(row=>row.behaviorId==='make-index');
+  const otherTask=taskFor(f,choiceOpportunity([other]));
+  assert.throws(()=>resolveBehaviorChoice(f.agent,otherTask,{opportunityId:otherTask.checkpoint.opportunities[0].opportunityId,plan:{...common,...input}}),/INVALID_TOOL_INPUT/);
+});
+
+await test('Only a closed zero-argument schema can recover an omitted input',f=>{
+  const check=inputSchema=>{
+    const dispose=f.f.behaviors.register('read-index',{version:1,title:'索引',description:'读索引',inputSchema,execute:()=>({status:'completed',summary:'已读取'})});
+    try{
+      const def=f.f.behaviors.definition(f.agent,'read-index'),next={kind:'behavior',behaviorId:def.id,behaviorFingerprint:def.fingerprint,behaviorDefinition:def,question:'读取索引'};
+      const task=taskFor(f,choiceOpportunity([next])),op=task.checkpoint.opportunities[0];
+      return resolveBehaviorChoice(f.agent,task,{opportunityId:op.opportunityId,plan:{decision:'execute',question:'查看索引',value:'当前需要'}}).plan;
+    }finally{dispose();}
+  };
+  assert.deepEqual(check({type:'object',properties:{},additionalProperties:false}).input,{});
+  assert.throws(()=>check({type:'object',properties:{query:{type:'string'}},additionalProperties:false}),/INVALID_TOOL_INPUT/);
+});
+
+await test('An intent cannot select an unoffered action or change a pre-bound plugin input',f=>{
+  f.register();const definition=f.f.behaviors.definition(f.agent,'make-index');
+  const next={kind:'behavior',behaviorId:'make-index',behaviorDefinition:definition,behaviorFingerprint:definition.fingerprint,question:'原始方向'};
+  const intent={matterId:randomUUID(),matterVersion:1,question:'关联一个方向',matterContract:{}};
+  const options=choiceOpportunity([next,{...next,behaviorInput:{value:'预设值'}}],{toolIntent:intent});
+  const task={checkpoint:checkpointForOpportunity(options)};
+  const base={advanceIntentId:intent.matterId,plan:{decision:'execute',value:'整理',input:{value:'变更'}}};
+  assert.throws(()=>resolveBehaviorChoice(f.agent,task,{...base,opportunityId:'unavailable'}),/INVALID_BEHAVIOR_SELECTION/);
+  assert.throws(()=>resolveBehaviorChoice(f.agent,task,{...base,plan:{...base.plan,advanceIntentId:randomUUID()},opportunityId:options.opportunities[0].opportunityId}),error=>error.validationDiagnostic?.reason==='conflicting-plan-field');
+  const fixed=options.opportunities.find(o=>o.behaviorInput);
+  assert.throws(()=>resolveBehaviorChoice(f.agent,task,{...base,opportunityId:fixed.opportunityId}),/INVALID_BEHAVIOR_SELECTION/);
+  f.f.cognition={getMatter:()=>({attentionReady:false,version:2})};
+  assert.throws(()=>resolveBehaviorChoice(f.agent,task,{...base,opportunityId:options.opportunities.find(o=>!o.behaviorInput).opportunityId}),/INVALID_BEHAVIOR_SELECTION/);
+});
+
 await test('Generic tool opportunities rotate within three slots while a bound task stays eligible',f=>{
   const tools=Array.from({length:9},(_,n)=>({kind:'behavior',behaviorId:'tool.sample-'+n,question:'有合适机会时使用',
     behaviorDefinition:{id:'tool.sample-'+n,title:n===8?'观测潮汐':'项目'+n,description:'测试能力',inputSchema:schema}}));
@@ -204,6 +401,7 @@ await test('Rejected proposals cool down only the affected work and a new valid 
       const choice=['absent','research','share-insight','behavior'][offered.length-1];
       const row=opportunities.find(x=>x.kind===choice),plan={decision:'execute',value:'检查此项'};
       if(choice==='research')plan.searchQuery='password=synthetic';
+      if(choice==='share-insight')plan.sourceUrl='https://example.org/unrequested';
       if(choice==='behavior')plan.input={value:'目录'};
       const question=choice==='share-insight'?'你之前说过这件事':row?.direction??'检查机会';
       yield {type:'text-delta',text:JSON.stringify({opportunityId:row?.opportunityId??'unknown',plan,question})};
@@ -217,7 +415,7 @@ await test('Rejected proposals cool down only the affected work and a new valid 
     await run();assert.equal(offered.length,1,'unchanged invalid batch consumes no second model call');
     f.f.autonomy.event(f.id,'new-event','configuration',{});
     await run();assert.equal(reason(),'INVALID_PUBLIC_SEARCH_QUERY');
-    await run();assert.equal(reason(),'UNSUPPORTED_OWNER_ATTRIBUTION');
+    await run();assert.equal(reason(),'INVALID_TASK_OUTPUT');
     assert(!offered[2].includes('research'));
     await run();assert(!offered[3].includes('share-insight'));assert.equal(offered.length,4);
     const tasks=f.j.db.prepare('SELECT kind,status FROM autonomy_task ORDER BY rowid').all();
@@ -393,12 +591,58 @@ await test('Current commitment frame preserves approval preparation and still pe
 const {selectedTaskWorkflow}=await import('../plugins/become-human/autonomy-workflows.mjs');
 const workflowContext=(f,task,extra={})=>({agent:f.agent,task,response:null,signal:new AbortController().signal,epoch:1,turn:1,valid(){},phase(value){f.j.put(f.id,'autonomyPhase',value)},...extra});
 await test('Unknown persisted task kind cannot fall through to a contact model call',()=>{assert.throws(()=>selectedTaskWorkflow('unknown-task'),/AUTONOMY_WORKFLOW_UNAVAILABLE/);});
+await test('Natural concern, interest and callbacks can publish while external claims wait for evidence',async f=>{
+  const {careResult,chatResult}=await import('../plugins/become-human/learning.mjs');
+  const {dialogueAssistantAllowed}=await import('../plugins/become-human/dialogue-history.mjs');
+  const output=(text,extra={})=>JSON.stringify({text,perspective:'agent-to-owner',ownerSourceIds:[],sourceUse:'conversation',...extra});
+  assert.equal(careResult(output('歇会儿吧。')),'歇会儿吧。');
+  for(const text of ['你不用赶紧回我，忙完再说。','忽然想起你问的那个问题。','我挺好奇那篇文章提到的例子。']){
+    assert.equal(chatResult(output(text)),text);
+    assert.equal(dialogueAssistantAllowed(f.agent,{data:{message:{id:'assistant-test',content:[{type:'text',text}]}}}),true);
+  }
+  assert.equal(chatResult(output('一项研究表明某种方法总会有效。',{sourceUse:'external-claim'})),'[WAIT]');
+  // Parsing preserves the draft. The publishing review determines whether a
+  // sentence describes a real action, a quotation, a hypothetical or fiction.
+  assert.equal(chatResult(output('我昨天去了公园。')),'我昨天去了公园。');
+  assert.throws(()=>careResult(output('你说过这件事。',{ownerSourceIds:['unknown']})),/UNSUPPORTED_OWNER_SOURCE/);
+});
+
+await test('Topic chronology reads old contacts, exact repeats stay blocked and replies reset the social cap',async f=>{
+  const {assertSocialNovelty,commitSocialContact,socialStatus,topicMemorySnapshot}=await import('../plugins/become-human/social.mjs');
+  const now=Date.now(),base=now-86400000;
+  const earlier={kind:'chat',messageId:'m1',topicKey:'interests',question:'咖啡豆的风味和烘焙程度有什么关系？',ownerAnchor:'initial',at:base+1000};
+  const later={...earlier,messageId:'m2',at:base+2000,question:'礼盒包装可以怎么设计？'};
+  const journal=f.j,id=f.id,domain=f.f.domain;
+  journal.put(id,'autonomyActivatedAt',base);
+  journal.put(id,'socialTopicMemory',{version:1,records:[{...earlier,signature:{domains:['coffee'],facets:['beans']}}]});
+  journal.put(id,'socialContacts',[earlier]);
+  commitSocialContact(journal,id,later);
+  commitSocialContact(journal,id,earlier);
+  assert.deepEqual(topicMemorySnapshot(journal,domain,id,now).topics.map(t=>t.messageId),['m2','m1']);
+  const settings={enabled:true,proactiveEnabled:true,socialEnabled:true,quietStart:0,quietEnd:0};
+  assert.equal(socialStatus(journal,domain,id,settings,now).reason,'awaiting-owner-reply');
+  const insert=journal.db.prepare('INSERT INTO outbox(agent,kind,text,created,event_key) VALUES(?,?,?,?,?)');
+  insert.run(id,'assistant','这袋豆子的香气挺有意思。',earlier.at,'assistant:m1');
+  const verify=(question,text)=>assertSocialNovelty(journal,id,question,text,base+3000,10000,{domain});
+  assert.throws(()=>verify(earlier.question,''),/REPEATED_SOCIAL_TOPIC/);
+  assert.throws(()=>verify('','这袋豆子的香气挺有意思。'),/REPEATED_SOCIAL_TOPIC/);
+  verify('咖啡豆礼盒的包装如何表现烘焙风味？','你不用赶紧回我。');
+  const owner=f.f.domain.source(id,{id:randomUUID(),body:'聊个别的。'});
+  insert.run(id,'user','聊个别的。',base+4000,'user:'+owner);
+  const status=socialStatus(journal,domain,id,settings,now);
+  assert.equal(status.unanswered,0);
+  assert.equal(status.ready,true);
+  assert.ok(status.topicMemory.topics.every(row=>row.status==='later-owner-message'));
+  journal.put(id,'memoryContextBarrierAt',base+5000);
+  assert.deepEqual(topicMemorySnapshot(journal,domain,id,now).topics,[]);
+});
+
 await test('Migrated contact WAIT completes its old task without publishing',async f=>{
  const task=taskFor(f,{kind:'care',question:'问候近况'},{question:'问候近况'}),ctx=workflowContext(f,task,{executeModel:async()=>({text:'[WAIT]',rid:randomUUID()})});
  await selectedTaskWorkflow('care').execute(ctx);assert.equal(ctx.response,null);assert.equal(f.f.autonomy.getTask(task.id).status,'completed');assert.equal(f.j.db.prepare('SELECT count(*) n FROM outbox WHERE agent=?').get(f.id).n,0);
 });
 await test('Migrated invalid contact output is quarantined and not returned for publication',async f=>{
- const task=taskFor(f,{kind:'care',question:'问候近况'},{question:'问候近况'}),ctx=workflowContext(f,task,{executeModel:async()=>({text:'not structured JSON',rid:randomUUID(),usage:{inputTokens:10,outputTokens:4}})});
+ const task=taskFor(f,{kind:'care',question:'问候近况'},{question:'问候近况'}),ctx=workflowContext(f,task,{executeModel:async()=>({text:'{"text":"unfinished"',rid:randomUUID(),usage:{inputTokens:10,outputTokens:4}})});
  await selectedTaskWorkflow('care').execute(ctx);assert.equal(ctx.response,null);assert.equal(f.f.autonomy.getTask(task.id).status,'failed');assert.equal(f.j.value(f.id,'autonomyPaused',false),false);
 });
 await test('Preempted contact response remains available to shared accounting without publication',async f=>{

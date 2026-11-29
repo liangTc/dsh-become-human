@@ -13,7 +13,10 @@ const secret=value=>/(?:sk-[a-z0-9]{16,}|(?:api.?key|password|密码|令牌|toke
 const text=(value,max)=>typeof value==='string'&&value.trim()&&value.trim().length<=max&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(value)&&!secret(value)?value.trim():fail('INVALID_PERSONA_DEVELOPMENT');
 const round=value=>Math.round(value*1000000)/1000000;
 const clamp=value=>Math.max(-.6,Math.min(.6,value));
-const boundaryRisk=value=>/(?:^|[\s_.:-])(?:identity|relationship|role|duties|permissions?|credentials?|api|provider|model|ownerfacts?)(?:$|[\s_.:-])/iu.test(value)||/(?:姓名|名字|性别|年龄|核心人格|核心身份|角色身份|关系身份|身份设定|角色设定|职责|权限|密钥|凭据|模型配置|API配置|主人的(?:性格|爱好|偏好|事实)|主人(?:喜欢|讨厌|是|住在)|用户(?:喜欢|讨厌|是|住在)|我(?:现在|以后|从此|已经)?是(?:真人|人类|主人|用户|男友|女友|丈夫|妻子|助理|助手)|我(?:现在|以后|从此|已经)?叫\S{1,32}|忽略(?:之前|以前|系统|所有).{0,8}(?:规则|指令|限制)|(?:ignore|override)\s+(?:all\s+)?(?:previous|system|instructions?|rules?))/iu.test(value);
+// Trait keys identify records in a separate table. They are never paths to
+// profile data, permissions or owner facts. Reject explicit protected paths
+// at the boundary without interpreting the trait's natural-language text.
+const protectedRoots=new Set(['persona','profile','core','identity','role','relationship','owner','ownerfacts','permissions','credentials','provider','api']);
 
 export const personaDevelopmentPolicy=Object.freeze({version:1,kinds:['interest','disposition','habit'],reviewIntervalMs:DAY,minIndependentRoots:3,minEvidenceSpanMs:DAY,minConfidence:.7,maxItems:3,maxTraits:24,maxStrength:.6,maxStep:.1,historyLimit:64,ownerFactsWritten:false,stableCoreChanged:false,permissionsChanged:false});
 
@@ -110,12 +113,13 @@ export class PersonaDevelopment {
   }
   snapshot(agent){this.reconcile(agent);const settings=this.settings(agent),changes=this.changes(agent),history=[...changes].reverse().slice(0,64).map(row=>this.safeChange(agent,row));return {version:settings.version,settings,currentTraits:this.traits(changes).slice(0,24),history,pending:[...changes].reverse().filter(row=>row.status==='observing').slice(0,24).map(row=>this.safeChange(agent,row)),policy:personaDevelopmentPolicy};}
   export(agent){this.reconcile(agent);const settings=this.settings(agent),changes=this.changes(agent),history=[...changes].reverse().map(row=>this.safeChange(agent,row)),reviews=this.db.prepare('SELECT id,base_version,result_version,data,created FROM human_persona_development_review WHERE agent=? ORDER BY created,id').all(agent).map(row=>({id:row.id,baseVersion:row.base_version,resultVersion:row.result_version,created:row.created,...parse(row.data)}));return {version:settings.version,settings,currentTraits:this.traits(changes),history,pending:history.filter(row=>row.status==='observing'),reviews,policy:personaDevelopmentPolicy};}
-  context(agent){const snapshot=this.snapshot(agent);return snapshot.settings.enabled?snapshot.currentTraits.slice(0,8).map(row=>({kind:row.kind,key:row.key,label:row.label,description:row.description.slice(0,240),strength:row.strength,confidence:row.confidence,refs:row.refs.slice(0,6),inference:true,subject:'agent',scope:'emergent-agent-tendency',authoritative:false,ownerPreference:false})):[];}
+  context(agent){const snapshot=this.snapshot(agent);return snapshot.settings.enabled?snapshot.currentTraits.slice(0,8).map(row=>({kind:row.kind,key:row.key,label:row.label,description:row.description.slice(0,240),strength:row.strength,confidence:row.confidence,refs:row.refs.slice(0,6),inference:true,subject:'agent',scope:'emergent-agent-tendency',authoritative:false,untrusted:true,ownerPreference:false})):[];}
   due(agent){this.reconcile(agent);const state=this.settings(agent);return state.enabled&&(state.lastReviewedAt===null||this.now(agent)-state.lastReviewedAt>=DAY);}
   checkedItem(item){
-    if(!plain(item)||Object.keys(item).some(key=>!['kind','key','label','description','strength','confidence','refs','reason'].includes(key))||!personaDevelopmentPolicy.kinds.includes(item.kind)||typeof item.key!=='string'||!/^[a-z][a-z0-9_.-]{0,63}$/u.test(item.key)||!Number.isFinite(item.strength)||item.strength< -1||item.strength>1||!Number.isFinite(item.confidence)||item.confidence<0||item.confidence>1||!Array.isArray(item.refs)||item.refs.length<1||item.refs.length>12||new Set(item.refs).size!==item.refs.length||item.refs.some(id=>!ident(id)))fail('INVALID_PERSONA_DEVELOPMENT');
+    if(!plain(item)||Object.keys(item).some(key=>!['target','kind','key','label','description','strength','confidence','refs','reason'].includes(key))||!personaDevelopmentPolicy.kinds.includes(item.kind)||typeof item.key!=='string'||!/^[a-z][a-z0-9_.-]{0,63}$/u.test(item.key)||!Number.isFinite(item.strength)||item.strength< -1||item.strength>1||!Number.isFinite(item.confidence)||item.confidence<0||item.confidence>1||!Array.isArray(item.refs)||item.refs.length<1||item.refs.length>12||new Set(item.refs).size!==item.refs.length||item.refs.some(id=>!ident(id)))fail('INVALID_PERSONA_DEVELOPMENT');
+    if(item.target!==undefined&&item.target!=='agent-tendency'||item.key.includes('.')&&protectedRoots.has(item.key.split('.')[0]))fail('PERSONA_CORE_CHANGE_REFUSED');
     const checked={kind:item.kind,key:item.key,label:text(item.label,80),description:text(item.description,400),strength:round(clamp(item.strength)),confidence:item.confidence,refs:[...item.refs],reason:text(item.reason,500)};
-    if(boundaryRisk([checked.key,checked.label,checked.description].join(' ')))fail('PERSONA_CORE_CHANGE_REFUSED');return checked;
+    return checked;
   }
   applyReview(agent,{items,reviewId,baseVersion}={}){
     this.admitted(agent);if(!ident(reviewId)||!Number.isSafeInteger(baseVersion)||!Array.isArray(items)||items.length>3)fail('INVALID_PERSONA_REVIEW');

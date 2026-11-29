@@ -10,5 +10,5 @@ const publicBytes=(file,bytes)=>/\.(?:md|mjs|js|tsx|json|ya?ml|txt|svg|css|html|
 for(const file of files){const bytes=publicBytes(file,await fs.readFile(path.join(root,file)));checkPublicText(file,bytes);manifest.push({path:file,bytes:bytes.length,sha256:digest(bytes)});}
 await fs.mkdir(destination,{recursive:true});
 for(const file of files){const target=path.join(destination,file);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,publicBytes(file,await fs.readFile(path.join(root,file))));}
-await fs.writeFile(path.join(destination,'SOURCE-MANIFEST.json'),JSON.stringify({format:1,version:releaseVersion,status:'beta-work-in-progress',files:manifest},null,2)+'\n');
+await fs.writeFile(path.join(destination,'SOURCE-MANIFEST.json'),JSON.stringify({format:1,version:releaseVersion,status:'candidate',targetChannel:releaseVersion.includes('-')?'prerelease':'stable',published:false,files:manifest},null,2)+'\n');
 console.log(JSON.stringify({destination,version:releaseVersion,files:files.length,privateRuntimeIncluded:false,symlinksIncluded:false}));

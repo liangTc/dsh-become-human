@@ -33,7 +33,12 @@ await test('HTTP status identities retain the exact requested code',()=>{assert.
 await test('Chinese keyword recall does not treat generated bigrams as independent Latin words',()=>{assert(relevantSearchResults('月相变化',[{url:'https://example.org/moon',title:'月相变化的基本过程',snippet:'月相随相对位置变化。'}]).length);});
 await test('model alternate query is preserved exactly and remains bounded to two attempts',()=>{const plan=researchQueryPlan('publisher broad overview',{alternateQuery:'"alphaWidget" open boolean'});assert.equal(plan.length,2);assert.equal(plan[1].query,'"alphaWidget" open boolean');assert.equal(plan[1].reason,'model-alternate-query');});
 await test('alternate search uses the same private-data rejection as the original query',()=>{assert.throws(()=>researchQueryPlan('alpha widget',{alternateQuery:'password=abcdefghijklmnop'}),/INVALID_PUBLIC_SEARCH_QUERY/);});
-await test('the advertised dialogue version follows the actual bundled resource',()=>{assert.equal(expressionSkills().find(skill=>skill.name==='human-dialogue').metadata.version,'1.0.5');});
+await test('the advertised dialogue version follows the actual bundled resource',async()=>{
+ const resource=await fs.readFile(new URL('../plugins/become-human/skills/human-dialogue/SKILL.md',import.meta.url),'utf8');
+ const version=/^  version: "([^"]+)"\r?$/mu.exec(resource)?.[1];
+ assert(version);
+ assert.equal(expressionSkills().find(skill=>skill.name==='human-dialogue').metadata.version,version);
+});
 await test('a public chapter URL keeps its local element ID but not key-shaped fragments',()=>{assert.equal(new URL(researchUrl('https://example.org/chapter#an-element:property')).hash,'#an-element:property');assert.equal(new URL(researchUrl('https://example.org/chapter#sk-'+('a'.repeat(28)))).hash,'');assert.equal(new URL(researchUrl('https://example.org/chapter#:~:text=some-text')).hash,'');});
 await test('markup inside a quoted attribute is not treated as visible text or a real anchor',()=>{const text=sourceText('<main><p title="fake > <h2 id=not-real>Hidden attribute</h2>">'+body.repeat(2)+'</p><h2 id="real">Real section</h2>'+body.repeat(2)+'</main>','text/html',{fragment:'#real'});assert(!text.includes('Hidden attribute'));assert(text.includes('Real section'));assert(!text.includes('title='));});
 await test('mathematical comparisons in visible text survive tag removal',()=>{assert(sourceText('<p>If x < 5 and y > 2, keep both conditions.</p>','text/html').includes('x < 5 and y > 2'));});

@@ -25,6 +25,22 @@ check('only whole no-body adapter diagnostics supply a missing HTTP status',()=>
  assert.equal(denied.httpStatus,403);assert.equal(transientModelFailure(denied),false);
  assert.equal(modelFailureDiagnostic({message:'A conversation mentioned 502 status code (no body)'}).httpStatus,undefined);
 });
+check('adapter HTTP envelope preserves model access denial without echoing request metadata',()=>{
+ const body={message:'Access to model denied.',type:'AccessDenied.Unpurchased',code:'AccessDenied.Unpurchased',id:'private-request-id',request:{messages:['private text']}};
+ for(const payload of [body,{error:body}]){
+  const message='403: '+JSON.stringify(payload),d=modelFailureDiagnostic({message,code:'UNKNOWN'});
+  assert.equal(d.category,'permission');assert.equal(d.httpStatus,403);assert.equal(d.upstreamCode,body.code);
+  assert.match(d.summary,/未开通/);assert.equal(d.upstreamMessage,body.message);assert.equal(transientModelFailure(d),false);
+  const state={lastError:'MODEL_EXECUTION_FAILED',modelFailures:{foreground:{lane:'foreground',category:'unknown',code:'MODEL_EXECUTION_FAILED',upstreamMessage:message}}};
+  const [historical]=activeModelAlerts(state);assert.equal(historical.httpStatus,403);assert.match(historical.summary,/未开通/);
+  const denied=modelFailureDiagnostic({message,status:401});assert.equal(denied.httpStatus,401);assert.equal(denied.category,'authentication');
+ }
+});
+check('unrelated or malformed text never supplies an HTTP status',()=>{
+ for(const message of ['讨论 403: {"message":"forbidden"}','403: {"message":','403: {"request":{"messages":["private"]}}','200: {"message":"ok"}']){
+  assert.equal(modelFailureDiagnostic({message}).httpStatus,undefined);
+ }
+});
 check('empty and validation are distinct',()=>{assert.equal(modelFailureDiagnostic({},'EMPTY_MODEL_OUTPUT').category,'empty');assert.equal(modelFailureDiagnostic({},'INVALID_TASK_OUTPUT').category,'validation');});
 check('secrets paths and URLs removed',()=>{const text=safeProviderMessage('Model unavailable sk-abcdefghijklmnop authorization: Bearer-secret api_key="credential123" https://host.test/?token=abc C:\\Users\\private\\config');for(const value of ['abcdefghijklmnop','Bearer-secret','credential123','host.test','private'])assert(!text.includes(value));});
 check('request dumps hidden',()=>assert(!safeProviderMessage('HTTP error messages: [{secret conversation}]').includes('conversation')));

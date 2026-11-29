@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {conversationRecords} from '../plugins/become-human/conversation-records.mjs';
+import {publishedMessageParts} from '../plugins/become-human/reply-parts.mjs';
 import {readableRecord,recordValue} from '../plugins/become-human-web/record-presentation.mjs';
 import {taskBoard} from '../plugins/become-human/task-board.mjs';
 
@@ -18,6 +19,14 @@ insert.run(122,'other','user','private-other',1700000001000,'user:other');
 const read=input=>conversationRecords(factory,'human',input);
 function test(name,body){body();cases.push(name);}
 try{
+ test('Web uses the durable body when an older worker supplies a shortened display copy',()=>{
+   const text='原文：打开 https://example.org/doc?a=1&b=2#part。\n任务编号：BH-204\n  run()\n';
+   assert.deepEqual(publishedMessageParts({kind:'assistant',text,displayText:'原文：打开',bubbleParts:['原文：打开']}),[text]);
+   assert.deepEqual(publishedMessageParts({kind:'assistant',text,displayText:'',bubbleParts:[]}),[text]);
+   assert.deepEqual(publishedMessageParts({kind:'assistant',text:'执行。\n  tool -o file',bubbleParts:['执行。','tool -ofile']}),['执行。\n  tool -o file']);
+   assert.deepEqual(publishedMessageParts({kind:'assistant',displayText:'兼容旧记录'}),['兼容旧记录']);
+   assert.deepEqual(publishedMessageParts({kind:'assistant',text:'第一句。\n\n第二句。',bubbleParts:['第一句。','第二句。']}),['第一句。','第二句。']);
+ });
  test('all durable messages can be paged beyond the previous 30-message window',()=>{let page=read({limit:17}),all=[...page.items];while(page.hasMore){page=read({limit:17,before:page.nextBefore,ceiling:page.ceiling});all.push(...page.items);}assert.equal(all.length,121);assert.equal(new Set(all.map(m=>m.seq)).size,121);assert.equal(Math.min(...all.map(m=>m.seq)),1);assert.ok(all.every(m=>m.text!=='private-other'));});
  test('each page is chronological, cursor stable while new messages arrive',()=>{const first=read({limit:40});insert.run(123,'human','assistant','new arrival',1700000002000,'assistant:new');const next=read({limit:40,before:first.nextBefore,ceiling:first.ceiling});assert.deepEqual(first.items.map(m=>m.seq),Array.from({length:40},(_,i)=>82+i));assert.deepEqual(next.items.map(m=>m.seq),Array.from({length:40},(_,i)=>42+i));assert.equal(read({ceiling:first.ceiling,limit:1}).items[0].seq,121);});
  test('literal search and speaker filtering never interpret SQL or wildcard characters',()=>{assert.equal(read({query:"' OR 1=1--"}).items.length,0);assert.equal(read({query:'%'}).items.length,0);assert.ok(read({role:'user',query:'message 1'}).items.every(m=>m.kind==='user'&&m.text.includes('message 1')));assert.ok(read({role:'system'}).items.every(m=>!['user','assistant'].includes(m.kind)));});

@@ -1,6 +1,17 @@
-const knownCodes=new Set(['UNKNOWN','MODEL_NOT_FOUND','INVALID_MODEL','MODEL_DEPRECATED','MODEL_DISABLED','INVALID_CREDENTIAL','MISSING_CREDENTIAL','UNAUTHORIZED','FORBIDDEN','QUOTA_EXCEEDED','ACCOUNT_QUOTA_EXCEEDED','RATE_LIMITED','RATE_LIMIT_EXCEEDED','CONTEXT_WINDOW_EXCEEDED','EMPTY_RESPONSE','TIMEOUT','NETWORK_ERROR','ABORTED']);
+const knownCodes=new Set(['UNKNOWN','MODEL_NOT_FOUND','INVALID_MODEL','MODEL_DEPRECATED','MODEL_DISABLED','INVALID_CREDENTIAL','MISSING_CREDENTIAL','UNAUTHORIZED','FORBIDDEN','QUOTA_EXCEEDED','ACCOUNT_QUOTA_EXCEEDED','RATE_LIMITED','RATE_LIMIT_EXCEEDED','CONTEXT_WINDOW_EXCEEDED','EMPTY_RESPONSE','TIMEOUT','NETWORK_ERROR','ABORTED','AccessDenied.Unpurchased']);
 const plain=value=>typeof value==='string'?value:'';
 const cleanCode=value=>knownCodes.has(value)?value:undefined;
+// Some adapters expose the HTTP status and error object as a single string.
+function adapterHttpError(raw){
+  if(raw.length>65536)return;
+  const match=/^([45]\d{2}):\s*(\{[\s\S]*\})$/u.exec(raw.trim());
+  if(!match)return;
+  try{
+    const body=JSON.parse(match[2]),error=body.error??body;
+    const message=plain(error.message),code=cleanCode(error.code)??cleanCode(error.type);
+    if(message||code)return {status:Number(match[1]),message,code};
+  }catch{}
+}
 export function safeProviderMessage(value){
   let text=plain(value).slice(0,4096);
   // Some SDKs wrap a provider error in JSON. Never retain echoed requests.
@@ -26,12 +37,15 @@ export function transientModelFailure(entry){
   return ['EMPTY_MODEL_OUTPUT','REQUEST_TIMEOUT','NETWORK_ERROR'].includes(entry.code);
 }
 export function modelFailureDiagnostic(failure,localCode='MODEL_EXECUTION_FAILED',streamFacts={}){
-  const raw=plain(failure?.message),code=cleanCode(failure?.code);
+  const raw=plain(failure?.message),wrapped=adapterHttpError(raw);
+  const message=wrapped?.message??raw;
+  const outerCode=cleanCode(failure?.code);
+  const code=outerCode&&outerCode!=='UNKNOWN'?outerCode:wrapped?.code??outerCode;
   // Some adapters drop the status field when the upstream response has no body.
   const emptyBodyStatus=/^([45]\d{2}) status code \(no body\)$/iu.exec(raw.trim());
-  const reportedStatus=failure?.status??(emptyBodyStatus?Number(emptyBodyStatus[1]):undefined);
+  const reportedStatus=failure?.status??wrapped?.status??(emptyBodyStatus?Number(emptyBodyStatus[1]):undefined);
   const status=Number.isInteger(reportedStatus)&&reportedStatus>=400&&reportedStatus<=599?reportedStatus:undefined;
-  const text=(raw+' '+(code??'')).toLowerCase();let category='unknown',summary='模型调用未完成，现有证据不足以确认原因。',suggestion='先核对模型配置和服务商状态；需要时明确进行一次连接测试。';
+  const text=(message+' '+(code??'')).toLowerCase();let category='unknown',summary='模型调用未完成，现有证据不足以确认原因。',suggestion='先核对模型配置和服务商状态；需要时明确进行一次连接测试。';
   if(localCode==='EMPTY_MODEL_OUTPUT'||code==='EMPTY_RESPONSE'){
     category='empty';
     if(streamFacts.textChars>0)summary='Human 收到的模型正文只含空白字符。';
@@ -43,6 +57,7 @@ export function modelFailureDiagnostic(failure,localCode='MODEL_EXECUTION_FAILED
   else if(localCode==='INVALID_TASK_OUTPUT'){category='validation';summary='模型已返回内容，但结果未通过任务格式或证据校验。';suggestion='在任务日志查看具体校验原因；这与模型下线、余额不足或空正文是不同的问题。';}
   else if(localCode==='INVALID_CONVERSATION_REVIEW'){category='review-protocol';summary='回复检查返回了无法解析的检查结果，没有取得有效结论。';suggestion='检查调用的原始返回与接口兼容性；无法解析不等于回复内容不合格。';}
   else if(/stream ended without finish_reason|stream.{0,40}(?:premature|incomplete)|unexpected end of (?:stream|sse)/.test(text)){category='incomplete-stream';summary='模型响应流未完整结束，未收到有效的完成标记。';suggestion='供应商有生成记录不代表客户端已收到完整结果。请核对代理或兼容接口是否完整转发流式正文和 finish_reason；本地无法据此确认是供应商、代理还是传输中断。';}
+  else if(status===403&&code==='AccessDenied.Unpurchased'){category='permission';summary='服务商返回 403，当前账户尚未开通这个模型。';suggestion='在服务商控制台开通该模型，或在 Human 的模型设置中选择已开通的型号。';}
   else if(/(?:model.{0,80}(?:retired|deprecated|decommissioned|discontinued|no longer available)|模型.{0,30}(?:下线|停用|废弃))/.test(text)){category='model-retired';summary='上游报告模型已停用或下线。';suggestion='在模型设置重新读取可用模型，并选择仍受支持的型号。';}
   else if(/model_not_found|invalid_model|model_disabled|(?:model.{0,80}(?:not found|does not exist|not exist|unavailable|not available|not supported|disabled))|模型.{0,30}(?:不存在|不可用|不支持)/.test(text)){category='model-unavailable';summary='上游报告模型不存在、不可用或当前账户无权访问。';suggestion='核对模型名称、可用模型列表及账户权限；不能仅据此认定模型过期。';}
   else if(status===401||/invalid_credential|missing_credential|unauthorized|invalid api.?key|(?:token|credential).{0,20}expired/.test(text)){category='authentication';summary='模型凭据无效、缺失或已过期。';suggestion='在 DSH 中更新该服务商的凭据，再核对 Human 的模型选择。';}
@@ -54,7 +69,7 @@ export function modelFailureDiagnostic(failure,localCode='MODEL_EXECUTION_FAILED
   else if(status>=500){category='provider-unavailable';summary='上游服务暂时无法完成请求。';suggestion='检查服务商状态，恢复后再明确重试。';}
   else if(localCode==='REQUEST_TIMEOUT'||/timeout|timed out|超时/.test(text)){category='timeout';summary='等待模型响应超时。';suggestion='检查网络、代理和服务商状态。';}
   else if(/fetch failed|network|econn|enotfound|socket|certificate/.test(text)){category='network';summary='连接模型服务时发生网络错误。';suggestion='检查网络、DNS、代理和证书配置。';}
-  return {category,summary,suggestion,...status?{httpStatus:status}:{},...code?{upstreamCode:code}:{},upstreamMessage:raw.trim()===localCode?'':safeProviderMessage(raw)};
+  return {category,summary,suggestion,...status?{httpStatus:status}:{},...code?{upstreamCode:code}:{},upstreamMessage:message.trim()===localCode?'':safeProviderMessage(message)};
 }
 export function modelFailureStage(entry){
   return ({'conversation-review':'回复检查','conversation-summary':'对话摘要','conversation-style-repair':'回复调整','learning-selection-review':'学习选题检查'})[entry.purpose]

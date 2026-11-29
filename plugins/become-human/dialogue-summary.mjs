@@ -3,6 +3,7 @@ import {recentDialogue} from './dialogue-history.mjs';
 import {developmentInput,retrievalTerms} from './knowledge-signals.mjs';
 
 const categories=['topics','decisions','openQuestions','corrections'];
+const minimumSourceExcerpt=75;
 const policy=Object.freeze({version:1,maxChunks:12,maxTurnsPerJob:24,maxInputBytes:24000,maxItemsPerSection:3,maxItemChars:240,maxSourceIdsPerItem:8,maxSerializedOutputBytes:8192,maxTextChars:700,preferredTextChars:350,firstThreshold:2,nextThreshold:4,maxRawTurns:256});
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
@@ -28,6 +29,31 @@ function availableAfterFailure(turns,held,scope){
 const interruptKey=scope=>'rolling-dialogue-summary-interrupted:'+slot(scope);
 const scopeIsDev=scope=>scope.startsWith('development:');
 const distinct=values=>Array.isArray(values)&&values.length===new Set(values).size;
+
+// Select a contiguous piece of the original message near wording shared with
+// the selected summary item. This locates a quote; it does not verify a claim.
+function sourceQuote(text,item,limit){
+  const original=Array.from(text);
+  if(original.length<=limit)return text;
+  const hint=Array.from(item),prefix=original.slice(0,limit).join('');
+  let low=2,high=Math.min(hint.length,limit),anchor=null;
+  while(low<=high){
+    const size=Math.floor((low+high)/2);
+    let hit=null;
+    for(let i=0;i+size<=hint.length;i++){
+      const candidate=hint.slice(i,i+size).join('');
+      if(!/[\p{L}\p{N}]/u.test(candidate))continue;
+      const index=text.indexOf(candidate);
+      if(index>=0){hit={index,chars:size};break;}
+    }
+    if(hit){anchor=hit;low=size+1;}else high=size-1;
+  }
+  if(!anchor||anchor.index===0)return prefix;
+  const offset=Array.from(text.slice(0,anchor.index)).length;
+  if(offset+anchor.chars<=limit)return prefix;
+  const start=Math.min(original.length-limit,Math.max(0,offset-Math.floor((limit-anchor.chars)/2)));
+  return original.slice(start,start+limit).join('');
+}
 
 /** Derived conversation checkpoints, separate from owner facts and persona. */
 export class RollingDialogueSummary {
@@ -55,6 +81,7 @@ export class RollingDialogueSummary {
       if(!published||published.text!==source.body||!Number.isFinite(published.created))return null;
       return {id:row.id,role:'user',time:published.created,order:published.seq,hash:source.hash,text:source.body,developmentOnly:this.domain.sourceIsDevelopmentTest?.(agent.id,row.id)===true||developmentInput(source.body)};
     }
+    if(this.journal.value(agent.id,'unscoped-work-reply:'+row.id,false)||this.journal.value(agent.id,'work-observation-message:'+row.id,[])?.length)return null;
     const source=this.db.prepare("SELECT seq,text,created FROM outbox WHERE agent=? AND kind='assistant' AND event_key=?").get(agent.id,'assistant:'+row.id);
     if(!source||typeof source.text!=='string'||!Number.isFinite(source.created)||secret(source.text))return null;
     return {id:row.id,role:'assistant',time:source.created,order:source.seq,hash:hash(source.text),text:source.text};
@@ -107,7 +134,7 @@ export class RollingDialogueSummary {
     const turns=[],sources=[];
     for(const turn of available.slice(0,policy.maxTurnsPerJob)){
       let count=1200,rows;
-      do{rows=turn.rows.map(row=>({id:row.id,role:row.role,time:row.time,text:clip(row.text,count),excerpted:Array.from(row.text).length>count}));count=Math.floor(count/2);}while(byteLength({id:turn.id,rows})>policy.maxInputBytes-1000&&count>=75);
+      do{rows=turn.rows.map(row=>({id:row.id,role:row.role,time:row.time,text:clip(row.text,count),excerpted:Array.from(row.text).length>count}));count=Math.floor(count/2);}while(byteLength({id:turn.id,rows})>policy.maxInputBytes-1000&&count>=minimumSourceExcerpt);
       const candidate=[...turns,{id:turn.id,rows}];if(byteLength({turns:candidate})>policy.maxInputBytes)break;
       turns.push({id:turn.id,rows});for(const row of turn.rows)sources.push({id:row.id,role:row.role,time:row.time,order:row.order,hash:row.hash,turnId:turn.id,developmentOnly:scopeIsDev(state.scope)});
     }
@@ -150,7 +177,8 @@ export class RollingDialogueSummary {
       }
       const fresh=this.prepare(agent,{admittedIds:job.admittedIds,recentTurnLimit:job.recentTurnLimit});
       if(!fresh||fresh.scope!==job.scope||fresh.fingerprint!==job.fingerprint||fresh.expectedVersion!==job.expectedVersion)fail('STALE_DIALOGUE_SUMMARY');
-      const sections=this.validateOutput(fresh,output),state=this.archive(agent,{admittedIds:fresh.admittedIds,recentTurnLimit:fresh.recentTurnLimit}),now=this.clock(),chunk={id:randomUUID(),scope:fresh.scope,fingerprint:fresh.fingerprint,created:now,sections,sources:fresh.sources,turns:fresh.input.turns.map(turn=>({id:turn.id,sourceIds:turn.rows.map(row=>row.id)})),excerptedMessages:fresh.input.turns.flatMap(turn=>turn.rows).filter(row=>row.excerpted).length};
+      const seen=new Map(fresh.input.turns.flatMap(turn=>turn.rows.map(row=>[row.id,row.text.length])));
+      const sections=this.validateOutput(fresh,output),state=this.archive(agent,{admittedIds:fresh.admittedIds,recentTurnLimit:fresh.recentTurnLimit}),now=this.clock(),chunk={id:randomUUID(),scope:fresh.scope,fingerprint:fresh.fingerprint,created:now,sections,sources:fresh.sources.map(source=>({...source,seenEnd:seen.get(source.id)})),turns:fresh.input.turns.map(turn=>({id:turn.id,sourceIds:turn.rows.map(row=>row.id)})),excerptedMessages:fresh.input.turns.flatMap(turn=>turn.rows).filter(row=>row.excerpted).length};
       const all=[...state.chunks,chunk],evicted=Math.max(0,all.length-policy.maxChunks),discarded=all.slice(0,evicted),value={version:1,revision:job.expectedVersion+1,scope:job.scope,updated:now,chunks:all.slice(-policy.maxChunks),evictedChunks:(current?.scope===job.scope?current.evictedChunks??0:0)+evicted,evictedTurns:(current?.scope===job.scope?current.evictedTurns??0:0)+discarded.reduce((n,chunk)=>n+chunk.turns.length,0),retiredThroughSeq:Math.max(current?.scope===job.scope?current.retiredThroughSeq??0:0,...discarded.flatMap(chunk=>chunk.sources.map(row=>row.order)))};
       this.journal.put(agent.id,key(job.scope),value);this.journal.put(agent.id,'rolling-dialogue-summary:lastScope',job.scope);this.journal.put(agent.id,interruptKey(job.scope),null);
       this.journal.audit(agent.id,'dialogue-summary-committed',{revision:value.revision,scope:scopeIsDev(job.scope)?'development':'normal',chunkId:chunk.id,sourceTurns:chunk.turns.length,sourceMessages:chunk.sources.length,backlogTurns:job.backlogTurns,evictedChunks:evicted,semanticVerified:false,ownerFactsWritten:false,permissionsChanged:false});return this.snapshot(agent,{admittedIds:job.admittedIds,recentTurnLimit:job.recentTurnLimit});
@@ -201,8 +229,27 @@ export class RollingDialogueSummary {
     const priority={corrections:3,decisions:2,openQuestions:1,topics:0};items.sort((a,b)=>Number(latestCorrections.has(b))-Number(latestCorrections.has(a))||(latestCorrections.has(a)&&latestCorrections.has(b)?b.order-a.order:0)||(terms.length?b.score-a.score:0)||priority[b.category]-priority[a.category]||b.order-a.order);
     const allTurns=new Set(chunks.flatMap(chunk=>chunk.turns.map(turn=>turn.id))),sourceMap=new Map(chunks.flatMap(chunk=>chunk.sources).map(source=>[source.id,source])),sections=Object.fromEntries(categories.map(k=>[k,[]])),selected=new Set(),chunkIds=new Set();
     const base={version:state.record.revision,scope:state.scope,developmentOnly:scopeIsDev(state.scope),kind:'rolling-dialogue-summary',semanticValidation:'unverified-model-summary',truth:'inferred',status:'active',sourceTurnCount:allTurns.size,sourceMessageCount:sourceMap.size,coveredThrough:Math.max(...chunks.flatMap(chunk=>chunk.sources.map(row=>row.time))),updated:state.record.updated,originalsRetained:true,ownerFactsWritten:false,permissionsChanged:false,backlogTurns:state.uncovered.length,evictedChunks:state.record.evictedChunks??0,omittedOlderTurns:state.record.evictedTurns??0,olderNativeRepliesOutsideScan:state.olderNativeRepliesOutsideScan};
-    const view=()=>({...base,sections,chunkIds:[...chunkIds],sources:[...selected].map(id=>{const ref=sourceMap.get(id),source=this.canonical(agent,ref);return {id:ref.id,role:ref.role,time:ref.time,hash:ref.hash,turnId:ref.turnId,quote:clip(source.text,maxBytes<=2048?40:120)};}),projection:{includedItems:Object.values(sections).reduce((n,rows)=>n+rows.length,0),omittedItems:items.length-Object.values(sections).reduce((n,rows)=>n+rows.length,0),includedSourceTurnCount:new Set([...selected].map(id=>sourceMap.get(id).turnId)).size,omittedSourceTurnCount:allTurns.size-new Set([...selected].map(id=>sourceMap.get(id).turnId)).size,maxBytes}});
-    for(const entry of items){const oldIds=new Set(selected),oldChunks=new Set(chunkIds);sections[entry.category].push(entry.item);for(const id of entry.item.sourceIds)selected.add(id);chunkIds.add(entry.chunk.id);if(byteLength(view())>maxBytes){sections[entry.category].pop();selected.clear();for(const id of oldIds)selected.add(id);chunkIds.clear();for(const id of oldChunks)chunkIds.add(id);}}
+    const quotes=new Map(),limit=maxBytes<=2048?40:120;
+    const view=()=>({...base,sections,chunkIds:[...chunkIds],sources:[...selected].map(id=>quotes.get(id)),projection:{includedItems:Object.values(sections).reduce((n,rows)=>n+rows.length,0),omittedItems:items.length-Object.values(sections).reduce((n,rows)=>n+rows.length,0),includedSourceTurnCount:new Set([...selected].map(id=>sourceMap.get(id).turnId)).size,omittedSourceTurnCount:allTurns.size-new Set([...selected].map(id=>sourceMap.get(id).turnId)).size,maxBytes}});
+    for(const entry of items){
+      const added=entry.item.sourceIds.filter(id=>!selected.has(id)),wasIncluded=chunkIds.has(entry.chunk.id);
+      for(const id of added){
+        const ref=sourceMap.get(id),source=this.canonical(agent,ref);
+        // Older clipped batches stored no per-message boundaries. Only the
+        // shortest possible excerpt is known to have reached the summarizer.
+        let visible=source.text;
+        if(Number.isSafeInteger(ref.seenEnd))visible=visible.slice(0,ref.seenEnd);
+        else if(entry.chunk.excerptedMessages)visible=clip(visible,minimumSourceExcerpt);
+        const quote=sourceQuote(visible,entry.item.text,limit);
+        quotes.set(id,{id,role:ref.role,time:ref.time,hash:ref.hash,turnId:ref.turnId,quote});
+        selected.add(id);
+      }
+      sections[entry.category].push(entry.item);chunkIds.add(entry.chunk.id);
+      if(byteLength(view())>maxBytes){
+        sections[entry.category].pop();for(const id of added){selected.delete(id);quotes.delete(id);}
+        if(!wasIncluded)chunkIds.delete(entry.chunk.id);
+      }
+    }
     const result=view();return result.projection.includedItems&&byteLength(result)<=maxBytes?result:null;
   }
   snapshot(agent,options={}){

@@ -1,4 +1,13 @@
 import React,{useEffect,useState} from 'react';
+import {useDraftNavigation} from './native-shell';
+
+// The target comes from the committed Host receipt. Chat text and IDs typed by a user are never interpreted as links.
+export function CreatedWorkSessionButton({api,ui,message}:any){
+ const id=message.createdWorkSessionId,guard=useDraftNavigation();
+ if(message.kind!=='assistant'||typeof id!=='string'||!id||!api.openWorkSession)return null;
+ const open=()=>api.run(()=>api.openWorkSession(id));
+ return <ui.Button onClick={()=>guard?guard.navigate(open):open()}>在 DSH 中打开会话</ui.Button>;
+}
 
 export function ConversationRecords({api,ui,taskId}:any){
  const sessionId=api.snapshot.state?.sessionId,name=api.snapshot.state?.management?.profile?.name??'Human';
@@ -12,7 +21,7 @@ export function ConversationRecords({api,ui,taskId}:any){
   <div className="hn-row hn-between hn-history-pager"><span className="hn-note">第 {pages.length} 页 · 每页最多 40 条 · 页内按时间正序</span><div className="hn-row"><Button disabled={result.loading||!result.data?.hasMore} onClick={()=>setPages(old=>[...old.map(cursor=>({...cursor,ceiling:result.data.ceiling})),{before:result.data.nextBefore,ceiling:result.data.ceiling}])}>更早一页</Button><Button disabled={result.loading||pages.length===1} onClick={()=>setPages(old=>old.slice(0,-1))}>较新一页</Button><Button disabled={result.loading} onClick={reset}>回到最新</Button></div></div>
   {result.loading?<p role="status">正在读取会话记录…</p>:result.error?<div role="alert"><p>{result.error}</p><Button onClick={()=>setNonce(n=>n+1)}>重新读取</Button></div>:!items.length?<p className="hn-record-empty">{taskId?'没有匹配的已发布消息。任务可能选择等待、只产生内部结果，或旧记录未保留关联。':'没有符合筛选条件的消息。'}</p>:<ol className="hn-transcript">{items.map((message:any)=>{
    const role=message.kind==='user'?'user':message.kind==='assistant'?'assistant':'system',origin=message.origin==='web'?'网页':message.origin==='agent'?'Human':message.origin==='system'?'系统':/weixin|wechat/i.test(message.origin??'')?'微信':'手机 / 其他入口';
-   return <li key={message.seq} className={'hn-transcript-message hn-transcript-'+role}><header><strong>{role==='user'?'我':role==='assistant'?name:'系统记录'}</strong><span>{origin}</span><time dateTime={new Date(message.created).toISOString()}>{new Date(message.created).toLocaleString('zh-CN',{hour12:false})}</time></header><p className="hn-record-text">{message.text}</p>{message.attachments?.length>0&&<div className="hn-message-images">{message.attachments.map((attachment:any)=>SavedImage?<SavedImage key={attachment.id} {...{api,ui,attachment,sessionId}}/>:<span key={attachment.id}>{attachment.name??'图片附件'}</span>)}</div>}{message.replyTo?.length>0&&<p className="hn-note">回复 {message.replyTo.length} 条输入{message.replyTo.length>1?'（连续输入合并处理）':''}</p>}</li>;
+   return <li key={message.seq} className={'hn-transcript-message hn-transcript-'+role}><header><strong>{role==='user'?'我':role==='assistant'?name:'系统记录'}</strong><span>{origin}</span><time dateTime={new Date(message.created).toISOString()}>{new Date(message.created).toLocaleString('zh-CN',{hour12:false})}</time></header><p className="hn-record-text">{message.text}</p><CreatedWorkSessionButton {...{message,api,ui}}/>{message.attachments?.length>0&&<div className="hn-message-images">{message.attachments.map((attachment:any)=>SavedImage?<SavedImage key={attachment.id} {...{api,ui,attachment,sessionId}}/>:<span key={attachment.id}>{attachment.name??'图片附件'}</span>)}</div>}{message.replyTo?.length>0&&<p className="hn-note">回复 {message.replyTo.length} 条输入{message.replyTo.length>1?'（连续输入合并处理）':''}</p>}</li>;
   })}</ol>}
  </section>;
 }

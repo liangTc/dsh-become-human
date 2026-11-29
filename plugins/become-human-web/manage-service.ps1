@@ -20,7 +20,7 @@ if($Action -eq 'Install'){
   $taskPrincipal=New-ScheduledTaskPrincipal -UserId $currentIdentity -LogonType Interactive -RunLevel Limited
   $taskSettings=New-ScheduledTaskSettingsSet -Hidden -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Principal $taskPrincipal -Settings $taskSettings -Description ('DSH Human managed home: '+$resolvedData) | Select-Object TaskName,State
-  Write-Output 'Installed for the current logged-in Windows user. Worker cold starts remain paused. No model drive is resumed automatically.'
+  Write-Output 'Installed for the current logged-in Windows user. A prior continuous run can resume after recovery; user, maintenance and protective pauses remain paused.'
 }elseif($Action -eq 'Start'){if(-not $existingTask){throw 'SERVICE_NOT_INSTALLED'};Start-ScheduledTask -TaskName $taskName}
 elseif($Action -eq 'Stop'){
   if(-not $existingTask){throw 'SERVICE_NOT_INSTALLED'}

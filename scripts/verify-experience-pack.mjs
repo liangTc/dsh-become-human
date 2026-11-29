@@ -11,6 +11,32 @@ const {ControlJournal}=await import('../plugins/become-human/driver.mjs'),{Domai
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'human-experience-pack-')),cases=[],beta23Fingerprint='84e5400b0ca69dbee0527c546a053dc97a3cb0d0925ddcdfba715ea29c4766bf';
 async function test(name,body){const dir=path.join(root,randomUUID());await fs.mkdir(dir);const id=randomUUID(),j=new ControlJournal(path.join(dir,'state.sqlite'));j.ensure(id);const domain=new DomainMemory(j),autonomy=new AutonomyStore(j,domain),behaviors=new BehaviorRegistry(),experience=new ExperienceStore(j,domain),f={journal:j,domain,autonomy,behaviors,experience,tools:{catalog:()=>[]},config:{}};domain.experience=experience;const agent={id,factory:f,session:{snapshotEvents:()=>[]}};j.put(id,'autonomySettings',{enabled:true,learningEnabled:false,searchEnabled:false,proactiveEnabled:false,socialEnabled:false});try{await body({dir,id,j,f,agent});cases.push({name,passed:true});}catch(e){cases.push({name,passed:false,error:e.stack});}finally{j.close();}console.log(JSON.stringify(cases.at(-1)));}
 function install(f,id){let dispose;apply({humanBehaviors:{contractVersion:1,register:(...args)=>f.behaviors.register(...args)},humanExperience:experienceService(f,id),effect:fn=>{dispose=fn();}});return dispose;}
+await test('Legacy work receipts, dependent reflections and already-published answers stay out of general recall after upgrade',async({id,j,f})=>{
+  const code='synthetic-private-card-'+randomUUID(),store=f.experience;
+  const task=f.autonomy.task(id,'behavior',{behaviorId:'offer-work-assistance',plan:{question:'查一条阻塞',value:code},behaviorResult:{status:'completed',summary:code}},f.autonomy.persona(id,'selection').version);
+  f.autonomy.update(task.id,'completed');
+  // Reproduce the pre-upgrade format, including its signed basis and derived memory.
+  store.receipt=t=>({taskId:t.id,kind:t.kind,status:t.status,behaviorId:t.checkpoint.behaviorId,question:t.checkpoint.plan.question,expected:t.checkpoint.plan.value,reason:null,noteId:null,actionId:null,behaviorResult:t.checkpoint.behaviorResult});
+  const legacy=store.recordTask(id,task.id);
+  assert.ok(legacy.source);
+  const reflection=store.reflect(id,{requestId:randomUUID(),experienceIds:[legacy.id],lesson:code,nextApproach:'查看工作记录'});
+  const messageId=randomUUID(),rid=randomUUID(),derivativeId=randomUUID(),second=randomUUID();
+  j.put(id,'dialogue-origin:'+messageId,{attemptId:rid});
+  j.put(id,'dialogue-origin:'+derivativeId,{attemptId:second});
+  const attempt=j.db.prepare('INSERT INTO attempt(id,agent,started,request) VALUES(?,?,?,?)');
+  attempt.run(rid,id,legacy.created+1,JSON.stringify({experienceId:legacy.id}));
+  attempt.run(second,id,legacy.created+2,JSON.stringify({history:[{id:messageId}]}));
+  j.put('__system__','workReceiptHistoryScopeV1',false);
+  const upgraded=new ExperienceStore(j,f.domain);f.domain.experience=upgraded;
+  assert.equal(upgraded.valid(id,legacy,{includeDevelopment:true}),false);
+  assert.equal(f.domain.sourceUsable(id,legacy.source),false);
+  assert.equal(upgraded.reflection(id,reflection.id),null);
+  assert.equal(j.value(id,'unscoped-work-reply:'+messageId,false),true);
+  assert.equal(j.value(id,'unscoped-work-reply:'+derivativeId,false),true);
+  const safe=upgraded.recordTask(id,task.id);
+  assert.equal(safe.data.receipt.workContentExcluded,true);
+  assert.equal(JSON.stringify(upgraded.context(id)).includes(code),false);
+});
 function receipt(x){const task=x.f.autonomy.task(x.id,'behavior',{behaviorId:'index-test',plan:{question:'整理目录',value:'减少定位时间'},behaviorResult:{status:'completed',summary:'目录已建立'}},x.f.autonomy.persona(x.id,'selection').version);x.f.autonomy.update(task.id,'completed');return x.f.experience.recordTask(x.id,task.id);}
 function pending(x,definition,input){return x.f.autonomy.task(x.id,'behavior',{behaviorId:definition.id,behaviorFingerprint:definition.fingerprint,plan:{decision:'execute',question:'回顾经历',value:'改进下次方法',input}},x.f.autonomy.persona(x.id,'selection').version);}
 const signal=new AbortController().signal;

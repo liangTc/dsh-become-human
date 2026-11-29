@@ -1,4 +1,4 @@
-name: Build beta bundle
+name: Build release candidate
 
 on:
   workflow_dispatch:
@@ -18,19 +18,19 @@ jobs:
         with:
           node-version: '24'
       - name: Install package manager for real DSH registry tests
-        run: npm install --global pnpm@11.23.0
+        run: npm install --global pnpm@11.28.5
       - name: Install declared dependencies
         run: npm ci --prefix plugins/become-human-web
       - name: Build IM and Human bundle
         run: npm run build
       - name: Run isolated release regression
-        run: npm run verify:release
+        run: npm run verify:stable
       - name: Prepare installable package
         run: npm run release:package
       - name: Export public source only
         run: npm run release:source
       - uses: actions/upload-artifact@v4
         with:
-          name: become-human-beta
+          name: become-human-candidate
           path: dist/packages/*
           if-no-files-found: error

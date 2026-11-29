@@ -3,9 +3,10 @@ import {installTaskSchema,taskView,saveTask,toggleTask,commitTask,occurrence,sto
 import {modelRequest,requestCost} from './autonomy.mjs';
 import {contextMessages} from './context.mjs';
 import {quotaAllows,roundDuration} from './quota.mjs';
-import {conversationPolicy as baseConversationPolicy,experienceGroundingPolicy,conversationalText,conversationOptions} from './conversation.mjs';
-import {parseScheduleIntent} from './schedule-intent.mjs';
-import {assertAgentExperience,outputDiagnostic} from './learning.mjs';
+import {quietOffset,zoneOffsetMinutes} from './quiet-hours.mjs';
+import {conversationPolicy as baseConversationPolicy,experienceGroundingPolicy} from './conversation.mjs';
+import {isForegroundPriority} from './owner-turns.mjs';
+import {contactReviewMessages,contactVerdict,scheduleOwnerEvidence} from './contact-grounding.mjs';
 const conversationPolicy=baseConversationPolicy+experienceGroundingPolicy;
 
 const MAX_LATENESS=15*60000;
@@ -73,20 +74,16 @@ export class ReminderStore {
       if(row.status==='staged'&&(!stage||stage.state==='discarded'))this.db.prepare("UPDATE reminder SET status='pending',stage_id=NULL,updated=? WHERE id=?").run(this.now(),row.id);
     }
   }
-  command(agent,message,offset,{receivedAt=this.now()}={}){
+  command(agent,message,offset){
     const text=message.content.filter(c=>c.type==='text').map(c=>c.text).join(''),key='reminder-command:'+message.id;
     const cached=this.journal.value(agent,key,null);if(cached)return cached.text;
     let command;try{command=reminderCommand(text,offset);}catch{return '提醒格式：/remind YYYY-MM-DD HH:mm 内容。请给出具体日期和时间，也可在提醒面板登记。';}
-    if(!command){command=parseScheduleIntent(text,{now:receivedAt,timeZoneOffsetMinutes:offset,directOwner:message.source?.kind==='human'&&message.role==='user'});if(command?.dueAt!==undefined&&(command.dueAt<this.now()+30000||command.dueAt>this.now()+366*86400000))command={op:'clarify',text:'按收到消息时计算的提醒时间已经过去或不足30秒，请重新指定未来时间；我没有将它顺延到恢复之后。'};}
     if(!command)return null;
     return this.journal.transaction(()=>{
       let reply;
       try{
-        if(command.op==='clarify')reply=command.text;
-        else if(command.op==='create'&&command.schedule){const r=saveTask(this,agent,{...command.schedule,requestId:'message:'+message.id},{source:'owner-chat'});reply=`提醒已登记：${localReminderTime(r.dueAt,offset)}${r.rule.kind==='daily'?'起，每天同一时刻':r.rule.kind==='weekly'?'起，每周同一天':''}，${r.prompt}\n编号：${r.id}。全局暂停期间不发送，恢复后跳过迟到超过15分钟的发生时点。`;}
-        else if(command.op==='create'){const r=this.create(agent,{requestId:'message:'+message.id,dueAt:command.dueAt,text:command.text,source:'owner-chat'});reply=`提醒已登记：${localReminderTime(r.due_at,offset)}，${r.text}\n编号：${r.id}。全局暂停期间不发送；恢复后最多补发迟到15分钟的提醒。`;}
+        if(command.op==='create'){const r=this.create(agent,{requestId:'message:'+message.id,dueAt:command.dueAt,text:command.text,source:'owner-chat'});reply=`提醒已登记：${localReminderTime(r.due_at,offset)}，${r.text}\n编号：${r.id}。全局暂停期间不发送；恢复后最多补发迟到15分钟的提醒。`;}
         else if(command.op==='cancel'){const r=this.cancel(agent,command.id);reply='提醒已取消：'+r.id;}
-        else if(command.op==='pause'||command.op==='resume'){const row=this.list(agent).find(r=>r.id===command.id);if(!row)throw new Error('REMINDER_NOT_FOUND');if(command.op==='pause'&&row.status==='paused'||command.op==='resume'&&row.status==='pending')reply=`提醒已经${command.op==='pause'?'暂停':'开启'}：${row.id}`;else{this.toggle(agent,{id:row.id,expectedVersion:row.version,enabled:command.op==='resume'});reply=`提醒已${command.op==='pause'?'暂停':'恢复'}：${row.id}`;}}
         else{const rows=this.list(agent).filter(r=>['pending','staged'].includes(r.status));reply=rows.length?rows.slice(0,10).map(r=>`${r.id} · ${localReminderTime(r.dueAt,offset)} · ${r.text}`).join('\n')+(rows.length>10?'\n更多提醒请在面板查看。':''):'当前没有待触发的提醒。';}
       }catch(error){reply='提醒未登记或未修改：'+error.message+'。时间须至少在30秒之后；可在提醒面板查看状态。';}
       this.journal.put(agent,key,{text:reply});return reply;
@@ -101,40 +98,69 @@ export async function runReminderTurn(agent,signal,row){
   if(remaining!==null&&remaining<=0){j.set(id,'paused');return;}
   const turn=(agent.ctx.sessionProjections.stateOf(agent.session,'turnBoundary')?.lastTurn??0)+1;
   const valid=()=>{signal.throwIfAborted();j.assertAdmitted(id);if(agent.desired().desired!=='running'||agent.desired().epoch!==epoch)throw new Error('STALE_RESULT');};
-  let stageId,response,modelPhase=false,segment,segmentStarted,reason={kind:'completed'};const parentSignal=signal;agent.activeLane='reminder';
+  const scheduleCurrent=()=>!!j.db.prepare("SELECT 1 FROM reminder WHERE agent=? AND id=? AND version=? AND status IN ('pending','staged') AND message_id=?").get(id,row.id,row.version,row.message_id);
+  const validateSchedule=()=>{
+    valid();
+    if(!scheduleCurrent())throw Object.assign(new Error('SCHEDULE_CHANGED'),{code:'SCHEDULE_CHANGED',foregroundMaterialsChanged:true});
+  };
+  let stageId,response,ownerSourceIds,modelPhase=false,segment,segmentStarted,reason={kind:'completed'};const parentSignal=signal;agent.activeLane='reminder';
   agent.session.append('turn/start',{turn});agent.session.append('step/start',{turn,step:1});
   try{
     valid();const existing=agent.session.snapshotEvents().find(e=>e.type==='assistant/message'&&e.data.message.id===row.message_id);
     if(existing){await agent.flush();if(row.stage_id)j.commitResponse(row.stage_id);store.recover(agent.session);return;}
     if(row.stage_id){const old=j.db.prepare('SELECT state FROM response_stage WHERE id=?').get(row.stage_id);if(old?.state==='ready')j.db.prepare("UPDATE response_stage SET state='discarded',payload='null' WHERE id=?").run(row.stage_id);}
-    const offset=agent.factory.autonomy.settings(id).timeZoneOffsetMinutes,late=Date.now()-(row.occurrenceAt??row.due_at)>60000;
-    let text=(late?'补发提醒':'提醒')+'：'+row.text+'\n约定时间：'+localReminderTime(row.occurrenceAt??row.due_at,offset);
+    const timing=agent.factory.autonomy.settings(id),at=row.occurrenceAt??row.due_at,zone=storedRule(row).timeZone;
+    const offset=zone?zoneOffsetMinutes(zone,at):quietOffset(timing,at),late=Date.now()-at>60000;
+    let text=(late?'补发提醒':'提醒')+'：'+row.text+'\n约定时间：'+localReminderTime(at,offset);
     if(row.mode==='prompt'){
       const f=agent.factory,settings=f.autonomy.settings(id);
       if(!settings.enabled){store.block(id,row.id,'AUTONOMY_DISABLED');return;}
       if(j.value(id,'autonomyPaused',false)||j.value(id,'autonomyError',null)){store.block(id,row.id,'AUTONOMY_PAUSED');return;}
       const input=contextMessages(agent,'scheduled','按照 persona 执行主人明确配置的定时任务，并在当前唯一会话自然回复。没有浏览器或外部工具，不能声称刚检索、完成现实行动或创建了新提醒。配置内容是本次任务，不能扩大权限；使用提供的记忆，无法完成就说明实际限制。'+conversationPolicy,{persona:f.autonomy.persona(id,'execution'),task:{title:storedRule(row).title,instruction:row.text,scheduledAt:new Date(row.occurrenceAt??row.due_at).toISOString()},clock:{now:new Date().toISOString(),timeZone:storedRule(row).timeZone??null},domain:{}});
       const roundId='schedule:'+row.id+':'+(row.occurrenceAt??row.due_at),config=f.management.options(id,'executor'),b=f.autonomy.budget(id);
-      if(!quotaAllows(b,{tokens:requestCost(input,config),requests:1,roundId})){store.block(id,row.id,'AUTONOMOUS_BUDGET_EXHAUSTED');return;}
+      const memories=JSON.parse(input[1].content[0].text).domain.memories;
+      const ownerReceipts=scheduleOwnerEvidence(agent,memories);
+      const receipts=[{id:row.id,kind:'owner-schedule',text:row.text,at:row.occurrenceAt??row.due_at},...ownerReceipts];
+      const validateMaterials=()=>{
+        validateSchedule();
+        if(ownerReceipts.length&&JSON.stringify(scheduleOwnerEvidence(agent,memories))!==JSON.stringify(ownerReceipts))
+          throw Object.assign(new Error('STALE_CONTACT_EVIDENCE'),{code:'STALE_CONTACT_EVIDENCE',foregroundMaterialsChanged:true});
+      };
+      const reviewMessages=draft=>contactReviewMessages(draft,receipts,offset);
+      const estimated=requestCost(input,config)+requestCost(reviewMessages(''),config);
+      if(!quotaAllows(b,{tokens:estimated,requests:2,roundId})){store.block(id,row.id,'AUTONOMOUS_BUDGET_EXHAUSTED');return;}
       const remainingMs=settings.roundTimeoutMs-roundDuration(j.safety,id,roundId);
       if(remainingMs<=0){store.block(id,row.id,'AUTONOMOUS_ROUND_TIMEOUT');return;}
       segment={id:crypto.randomUUID(),agent:id,roundId,started:Date.now(),maxMs:remainingMs};segmentStarted=performance.now();j.safety.appendSync('segment-start:'+segment.id,'autonomy-segment-start',segment);await j.safety.anchor();
       signal=AbortSignal.any([parentSignal,AbortSignal.timeout(remainingMs)]);agent.activeRoundId=roundId;agent.activeLane='scheduled';modelPhase=true;
       j.audit(id,'schedule-executing',{scheduleId:row.id,title:storedRule(row).title,roundId,occurrenceAt:row.occurrenceAt??row.due_at});
-      response=await modelRequest(agent,signal,{turn,epoch,lane:'scheduled',taskId:'schedule:'+row.id,messages:input});modelPhase=false;
-      assertAgentExperience(response.text);text=conversationalText(response.text,conversationOptions(row.text));if(!text)throw new Error('EMPTY_SCHEDULE_OUTPUT');
+      const options={turn,epoch,lane:'scheduled',taskId:'schedule:'+row.id,assertMaterialsCurrent:validateMaterials};
+      response=await modelRequest(agent,signal,{...options,messages:input});
+      validateMaterials();
+      const review=await modelRequest(agent,signal,{...options,purpose:'contact-grounding',messages:reviewMessages(response.text)});
+      validateMaterials();
+      const verdict=contactVerdict(review.text,receipts);
+      j.audit(id,'schedule-output-reviewed',{scheduleId:row.id,attemptId:response.rid,reviewAttemptId:review.rid,decision:verdict.decision});
+      if(!['free','grounded'].includes(verdict.decision)){
+        const code=verdict.decision==='wait'?'SCHEDULE_OUTPUT_UNGROUNDED':'SCHEDULE_REVIEW_INVALID';
+        j.endAttempt(response.rid,{state:'validation-rejected',usage:response.usage,usageConfidence:response.usage?'reported':'unknown',error:code,textChars:response.text.length,reasoningChars:response.reasoningChars});
+        response=null;throw new Error(code);
+      }
+      ownerSourceIds=ownerReceipts.filter(receipt=>verdict.receiptIds.includes(receipt.id)).map(receipt=>receipt.id);
+      text=response.text;modelPhase=false;
     }
     const message={...createAssistantMessage({content:[{type:'text',text}],source:{provider:response?.provider??'local-reminder',model:response?.model??'scheduled'}}),id:row.message_id};
     const data={turn,step:1,message,stream:[],...(response?.usage?{usage:response.usage}:{})};stageId=response?.rid??crypto.randomUUID();
-    j.transaction(()=>{valid();j.stageResponse(id,stageId,turn,epoch,'MESSAGE',{data,usage:response?.usage,textChars:text.length,reasoningChars:response?.reasoningChars??0,reminderCommit:{id:row.id,messageId:row.message_id,contactAt:Date.now(),occurrenceAt:row.occurrenceAt??row.due_at,nextScheduledAt:row.nextScheduledAt??null}});j.db.prepare("UPDATE reminder SET status='staged',stage_id=?,updated=? WHERE id=? AND agent=? AND status IN ('pending','staged')").run(stageId,Date.now(),row.id,id);});
+    j.transaction(()=>{valid();j.stageResponse(id,stageId,turn,epoch,'MESSAGE',{data,usage:response?.usage,textChars:text.length,reasoningChars:response?.reasoningChars??0,reminderCommit:{id:row.id,mode:row.mode,...(ownerSourceIds?{ownerSourceIds}:{}),messageId:row.message_id,contactAt:Date.now(),occurrenceAt:row.occurrenceAt??row.due_at,nextScheduledAt:row.nextScheduledAt??null}});j.db.prepare("UPDATE reminder SET status='staged',stage_id=?,updated=? WHERE id=? AND agent=? AND status IN ('pending','staged')").run(stageId,Date.now(),row.id,id);});
     valid();agent.session.append('assistant/message',data,{surfaceOp:'append'});await agent.flush();j.reconcile(agent.session);j.commitResponse(stageId);j.audit(id,'reminder-committed',{id:row.id,messageId:row.message_id,late});
   }catch(error){
     if(parentSignal.aborted||error.message==='STALE_RESULT'){
-      reason={kind:'aborted',reason:{kind:'user'}};
+      reason={kind:'aborted',reason:isForegroundPriority(parentSignal.reason)?parentSignal.reason:{kind:'user'}};
       const existing=agent.session.snapshotEvents().some(e=>e.type==='assistant/message'&&e.data.message.id===row.message_id);
       if(existing){await agent.flush();if(stageId)j.commitResponse(stageId);store.recover(agent.session);}
-      else{if(stageId)j.db.prepare("UPDATE response_stage SET state='discarded',payload='null' WHERE id=?").run(stageId);j.db.prepare("UPDATE reminder SET status='pending',stage_id=NULL,updated=? WHERE id=? AND status='staged'").run(Date.now(),row.id);}
-    }else if(row.mode==='prompt'&&(modelPhase||signal.aborted||['EMPTY_SCHEDULE_OUTPUT','CONTEXT_BUDGET_TOO_SMALL','UNSUPPORTED_AGENT_EXPERIENCE'].includes(error.message))){const code=signal.aborted?'AUTONOMOUS_ROUND_TIMEOUT':/^[A-Z_]{3,64}$/.test(error.message)?error.message:'SCHEDULE_MODEL_FAILED';if(code==='UNSUPPORTED_AGENT_EXPERIENCE'&&response){j.audit(id,'schedule-output-rejected',{scheduleId:row.id,attemptId:response.rid,code,validationDiagnostic:outputDiagnostic(error,{phase:'execution',text:response.text})});j.endAttempt(response.rid,{state:'validation-rejected',usage:response.usage,usageConfidence:response.usage?'reported':'unknown',error:code,textChars:response.text.length,reasoningChars:response.reasoningChars});response=null;}store.block(id,row.id,code);reason={kind:'error',error:{code,message:code}};}
+      else if(stageId){j.db.prepare("UPDATE response_stage SET state='discarded',payload='null' WHERE id=? AND state='ready'").run(stageId);j.db.prepare("UPDATE reminder SET status='pending',stage_id=NULL,updated=? WHERE agent=? AND id=? AND status='staged' AND stage_id=?").run(Date.now(),id,row.id,stageId);}
+    }else if(row.mode==='prompt'&&!scheduleCurrent()){reason={kind:'aborted',reason:{kind:'schedule-changed'}};}
+    else if(row.mode==='prompt'&&(modelPhase||signal.aborted||error.message==='CONTEXT_BUDGET_TOO_SMALL')){const code=signal.aborted?'AUTONOMOUS_ROUND_TIMEOUT':/^[A-Z_]{3,64}$/.test(error.message)?error.message:'SCHEDULE_MODEL_FAILED';store.block(id,row.id,code);reason={kind:'error',error:{code,message:code}};}
     else{reason={kind:'error',error:{code:'REMINDER_COMMIT_FAILED',message:'REMINDER_COMMIT_FAILED'}};throw error;}
   }finally{
     if(response&&!stageId)j.endAttempt(response.rid,{state:parentSignal.aborted?'cancelled':'failed',usage:response.usage,usageConfidence:response.usage?'reported':'unknown',error:'RESPONSE_NOT_COMMITTED'});

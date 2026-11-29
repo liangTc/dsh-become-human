@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import {saveConfiguration} from '../plugins/become-human-web/configuration-save.mjs';
+import {readFile} from 'node:fs/promises';
+import {stripTypeScriptTypes} from 'node:module';
+import {saveConfiguration,configurationOperations} from '../plugins/become-human-web/configuration-save.mjs';
 import {extensionPages,activeExtensionPages} from '../plugins/become-human-web/extension-pages.mjs';
+import {UnreadMessages} from '../plugins/become-human-web/unread-messages.mjs';
 const cases=[];
 async function check(name,fn){await fn();cases.push(name);}
 function fixture(patch={}){
@@ -23,4 +26,46 @@ const nodes=[{id:'human-extension.example',disabled:false}],page={id:'overview',
 await check('Page declarations are validated and namespaced',()=>{const pages=extensionPages(manifest,nodes);const result=activeExtensionPages([{name:'example',version:'1',manageable:true,registered:true,nodes,pages}]);assert.equal(result[0].key,'example:overview');});
 await check('Disabled and removed extensions expose no pages',()=>{const pages=extensionPages(manifest,nodes);assert.deepEqual(activeExtensionPages([{name:'example',manageable:true,registered:true,nodes:[{...nodes[0],disabled:true}],pages}]),[]);assert.deepEqual(activeExtensionPages([]),[]);assert.deepEqual(activeExtensionPages([{name:'example',manageable:false,registered:false,nodes,pages}]),[]);});
 await check('Scripts, foreign nodes, duplicates and oversized declarations reject',()=>{for(const pages of [[{...page,blocks:[{type:'html',text:'<script/>'}]}],[{...page,nodeId:'host.core'}],[page,page],[{...page,title:'x'.repeat(65)}]])assert.throws(()=>extensionPages({dsh:{human:{pages}}},nodes),/EXTENSION_PAGE_INVALID/);});
+// Execute the actual client class without loading unrelated JSX or requiring a
+// browser. The UI suite separately imports this same class into the renderer.
+const clientSource=await readFile(new URL('../plugins/become-human-web/native-client.tsx',import.meta.url),'utf8');
+const classSource=clientSource.slice(clientSource.indexOf('export class HumanClient {'),clientSource.indexOf('export function HumanSidebar'));
+assert(classSource.startsWith('export class HumanClient {'));
+const HumanClient=new Function('UnreadMessages','configurationOperations','messages',stripTypeScriptTypes(classSource.replace('export class','class'))+'\nreturn HumanClient;')(UnreadMessages,configurationOperations,{});
+function clientFixture(response){
+ const calls=[],client=new HumanClient({connection:{rpc:{call:async(route,method,{method:operation,payload})=>{calls.push({operation,payload});return {ok:true,value:await response(payload,operation)};}}}});
+ const state={sessionId:'same-session',desired:'paused',cancelEpoch:7,management:{revision:3,profile:{name:'QA'}},messages:[]};client.publish({state});
+ return {client,state,calls};
+}
+await check('Actual HumanClient can review immediately after feedback without a state poll',async()=>{
+ const proposal={id:'proposal',sessionId:'same-session',status:'changes-requested',revision:2},review={proposal,reviewDigest:'bound-revision-two'};
+ const f=clientFixture(input=>input.op==='plugin-development-request-changes'?proposal:review);
+ assert.equal(await f.client.control({op:'plugin-development-request-changes',id:proposal.id,expectedRevision:1,feedback:'Keep exact contract'}),proposal);
+ assert.equal(f.client.snapshot.state,f.state);assert.equal(await f.client.control({op:'plugin-development-review',id:proposal.id}),review);
+ assert.deepEqual(f.calls.map(row=>row.payload.op),['plugin-development-request-changes','plugin-development-review']);assert(f.calls.every(row=>row.operation==='control'));f.client.dispose();
+});
+await check('Operation records carrying sessionId never replace actual Human state',async()=>{
+ for(const op of ['plugin-development-propose','plugin-development-approve','plugin-development-reject','plugin-development-refresh','media-upload']){
+  const result={id:'record',sessionId:'same-session',status:'completed'},f=clientFixture(()=>result);
+  assert.equal(await f.client.control({op}),result);assert.equal(f.client.snapshot.state,f.state);assert.equal(f.client.snapshot.formVersion,0);f.client.dispose();
+ }
+});
+await check('Full and wrapped runtime responses still publish and preserve action results',async()=>{
+ const next={sessionId:'same-session',desired:'running',management:{revision:4},messages:[]};
+ for(const result of [next,{state:next,action:{id:'action'}}]){const f=clientFixture(()=>result);assert.equal(await f.client.control({op:'profile-rollback'}),result);assert.equal(f.client.snapshot.state,next);assert.equal(f.client.snapshot.formVersion,1);f.client.dispose();}
+});
+await check('Unavailable and setup snapshots remain visible and block ordinary operations',async()=>{
+ for(const state of [{sessionId:null,status:'unavailable'},{sessionId:null,setup:{required:true,phase:'welcome'}}]){
+  const f=clientFixture(()=>state);await f.client.control({op:'runtime-stop'});assert.equal(f.client.snapshot.state,state);
+  await assert.rejects(()=>f.client.control({op:'plugin-development-review'}),/WORKER_UNAVAILABLE/);assert.equal(f.calls.length,1);f.client.dispose();
+ }
+});
+await check('Retirement snapshots still clear authority despite null management',async()=>{
+ const state={sessionId:'same-session',retiring:true,management:null,status:'maintenance',desired:'paused'},f=clientFixture(()=>state);
+ await f.client.control({op:'session-delete-confirm'});assert.equal(f.client.snapshot.state,state);await assert.rejects(()=>f.client.control({op:'message'}),/WORKER_UNAVAILABLE/);f.client.dispose();
+});
+await check('A stale poll cannot replace the runtime after a control response',async()=>{
+ let release;const stale=new Promise(resolve=>{release=resolve;});const next={sessionId:'same-session',desired:'running',management:{revision:4},messages:[]};
+ const f=clientFixture((input,operation)=>operation==='read'?stale:next);const pending=f.client.refresh();await f.client.control({op:'start'});release({...f.state,desired:'paused'});await pending;assert.equal(f.client.snapshot.state,next);f.client.dispose();
+});
 console.log(JSON.stringify({passed:cases.length,cases},null,2));

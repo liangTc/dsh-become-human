@@ -1,6 +1,6 @@
 // Learning intent is an accountable plan, not proof of consciousness or value.
 // Publication is a separate, opt-in conversation decision.
-import {insightResult,agentExperienceRisk} from './learning.mjs';
+import {insightResult} from './learning.mjs';
 
 export const learningPolicyVersion=3;
 export const learningIntentExample=Object.freeze({motive:'curiosity',gap:'目前缺少什么具体认识',selfBenefit:'对当前人物能力或兴趣有什么具体帮助',userBenefit:'对主人可能有什么用；无直接用途也可如实说明',expectedUse:'准备如何使用，而不是必定发给主人',stopWhen:'得到什么就停止，或何种情况不再投入'});
@@ -10,21 +10,6 @@ export const learningInvitationPolicy='这是一次轻轻带起话题的引子�
 export function learningOrigin(task){
   return task.checkpoint.learningOrigin??(task.checkpoint.goal?'owner-goal':task.checkpoint.matterId?'active-matter':task.checkpoint.source&&!task.checkpoint.source.discovery?'configured-source':'persona-curiosity');
 }
-function ownerPreferenceAsPurpose(text){
-  // This bounded lexical check catches direct owner-attribution phrases only.
-  // It does not prove semantic entailment or validate an owner's preferences.
-  for(const clause of text.split(/[。！？!?；;\n]/u)){
-    const claims=/(主人|用户|你|您|对方)((?:(?:目前|现在|之前|以前|曾经|说过|表示|明确表示|已经确认|确认|明确|已|本来|本就|一直|向来|平时|通常|总是|其实|真的|显然|似乎|可能|一定|确实|比较|特别|非常|已经|很|更|最|还|也|都|就|会|并不|并未|没有|不|没|未|是否|若|如果|假如)\s*)*)(喜欢|讨厌|偏爱|爱喝|爱吃|需要|想要|感兴趣)/gu;
-    for(const match of clause.matchAll(claims)){
-      const boundary=Math.max(clause.lastIndexOf('，',match.index),clause.lastIndexOf(',',match.index))+1;
-      const prefix=clause.slice(boundary,match.index)+match[1]+match[2];
-      if(/若|如果|假如/u.test(prefix)||match[2].includes('是否'))continue;
-      if(/不(?:应|会|能|要|可)?(?:假定|假设|推断|推定|认为|预设|认定|断言|要求|强求)|不代表|不意味着|不能说明|未知是否|不(?:清楚|知道|确定)|尚未确认|未确认/u.test(prefix))continue;
-      return true;
-    }
-  }
-  return false;
-}
 export function validateLearningIntent(plan,task){
   const value=plan.learningIntent;
   const invalid=(field,reason,details={})=>{throw Object.assign(new Error('INVALID_TASK_OUTPUT'),{validationDiagnostic:{field:'learningIntent'+(field?'.'+field:''),reason,...details}});};
@@ -32,13 +17,11 @@ export function validateLearningIntent(plan,task){
   if(Object.keys(value).some(k=>!['motive','gap','selfBenefit','userBenefit','expectedUse','stopWhen'].includes(k)))invalid('','unexpected-fields');
   if(!['goal','question','curiosity','capability'].includes(value.motive))invalid('motive','invalid-enum-value');
   for(const field of ['gap','selfBenefit','userBenefit','expectedUse','stopWhen'])if(typeof value[field]!=='string'||!value[field].trim()||value[field].length>240)invalid(field,'bounded-purpose-required');
-  if(ownerPreferenceAsPurpose(value.userBenefit))invalid('userBenefit','owner-preference-as-purpose');
   return {version:1,origin:learningOrigin(task),...Object.fromEntries(Object.entries(value).map(([k,v])=>[k,v.trim()])),validation:'declared-purpose-not-outcome-proof'};
 }
 
 export function learningInvitationResult(text,options){
   const value=insightResult(text,options);if(value==='[WAIT]')return value;
-  if(agentExperienceRisk(value))throw Object.assign(new Error('INVALID_PROACTIVE_OUTPUT'),{validationDiagnostic:{field:'text',reason:'unsupported-agent-experience'}});
   // Reject long outreach rather than mechanically truncating a knowledge
   // claim or splitting an unwanted report into many messages.
   if(value.length>120||/https?:\/\/|(?:[A-Z]:[\\/]|\\\\)[^\s]+|(?:^|[\s（(])\/[\w.-]+\/[\w./-]+|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|(?:笔记|证据|行动|任务)(?:编号|ID)\s*[:：\s]|^\s*(?:#{1,6}\s|[-*]\s|\d+[.)、])/imu.test(value))throw Object.assign(new Error('INVALID_PROACTIVE_OUTPUT'),{validationDiagnostic:{field:'text',reason:'learning-invitation-required'}});

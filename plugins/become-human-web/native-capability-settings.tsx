@@ -18,7 +18,7 @@ function CapabilityForm({api,s,busy,ui,server,onRefresh,readError}:any){
   useDraftGuard(dirty);
   useEffect(()=>{if(!dirty){const next=draftOf(server);setBase({revision:server.revision??0,draft:next});setDraft(next);}},[server]);
   const settings=draft.settings,bridge=settings.bridge??{},mcp=settings.mcp??{};
-  const patchBridge=(key:string,value:any)=>setDraft(previous=>({...previous,settings:{...previous.settings,bridge:{...previous.settings.bridge,[key]:value}}}));
+  const patchBridge=(key:string,value:any)=>setDraft(previous=>({...previous,settings:{...previous.settings,bridge:normalizeSessionGrants({...previous.settings.bridge,[key]:value})}}));
   const acceptFresh=async()=>{
     const fresh=await api.read({kind:'capability-settings'}),value=draftOf(fresh);setBase({revision:fresh.revision??0,draft:value});setDraft(value);onRefresh();
   };
@@ -34,13 +34,18 @@ function CapabilityForm({api,s,busy,ui,server,onRefresh,readError}:any){
     await pauseForConfiguration(api);await api.control({op:'capability-configure',sessionId:s.sessionId,expectedRevision:base.revision,settings:next});
     await acceptFresh();
   },'工具与连接设置已保存，Human 仍保持暂停');
-  return <><h3>连接与授权范围</h3><Band>连接范围仅作用于当前 Human。读取和写入分别开启；写操作仍需逐笔批准。其他 DSH 会话作为外部资料或执行目标，不改变 Human 的唯一主会话。</Band>
+  return <><h3>连接与授权范围</h3><Band>这里设置当前 Human 可以连接的工具和工作会话。你与 Human 的聊天始终保存在同一个主会话。</Band>
     <section className="hn-form-section"><h4 className="hn-section-heading">MCP 服务</h4><Check label="启用内置只读 MCP 服务" disabled={busy} value={mcp.bundledEnabled!==false} onChange={(enabled:boolean)=>setDraft(previous=>({...previous,settings:{...previous.settings,mcp:{...previous.settings.mcp,bundledEnabled:enabled}}}))}/><p className="hn-help">内置服务提供公开网页读取。自定义服务可连接你已准备好的本地程序或远程 MCP 端点；可用工具统一出现在“任务 → 工具与能力”。</p><McpConnections api={api} s={s} ui={ui} busy={busy||stale||!!readError} rows={draft.mcpRows} onChange={(mcpRows:any[])=>setDraft(previous=>({...previous,mcpRows}))} expectedRevision={base.revision}/></section>
     <section className="hn-form-section"><h4 className="hn-section-heading">DSH 会话</h4>
       <div className="hn-setting-summary"><span>读取：{!bridge.sessionReadEnabled?'未开启':bridge.sessionReadScope==='all'?'全部普通会话':'指定会话'}</span><span>使用：{!bridge.sessionWriteEnabled?'未开启':bridge.sessionWriteScope==='all'?'全部普通会话 · 逐笔批准':'指定会话 · 逐笔批准'}</span></div>
       <p className="hn-help">“全部”涵盖当前 DSH 宿主可见的普通会话，以及后续新增的普通会话；不包含 Human 主会话、子 Agent 或其他宿主的数据。</p>
-      <div className="hn-row"><Button disabled={busy||readError||dirty||stale} onClick={()=>grantSessions('read')}>一键授权读取全部会话</Button><Button disabled={busy||readError||dirty||stale} onClick={()=>grantSessions('use')}>一键授权使用全部会话</Button>{(bridge.sessionReadScope==='all'||bridge.sessionWriteScope==='all')&&<Button disabled={busy||readError||dirty||stale} onClick={()=>grantSessions('selected')}>收回全部会话授权</Button>}</div>
+      <div className="hn-row"><Button disabled={busy||readError||dirty||stale} onClick={()=>grantSessions('read')}>一键授权读取全部会话</Button><Button disabled={busy||readError||dirty||stale} onClick={()=>grantSessions('use')}>一键授权使用全部会话</Button>{(bridge.sessionReadScope==='all'||bridge.sessionWriteScope==='all')&&<Button disabled={busy||readError||dirty||stale} onClick={()=>grantSessions('selected')}>改回指定会话范围</Button>}</div>
       <p className="hn-help">一键操作会先暂停 Human 并立即保存这一项授权，完成后保持暂停。读取授权不增加写入范围；使用授权允许发送任务和请求取消，但每笔操作仍要核对目标、参数并批准。其他会话的模型调用由目标会话计费与运行。{dirty?' 当前有未保存草稿，请先保存或放弃草稿。':''}</p>
+      <Check label="允许 Human 新建普通 DSH 工作会话" disabled={busy} value={bridge.sessionCreateEnabled===true} onChange={(enabled:boolean)=>patchBridge('sessionCreateEnabled',enabled)}/>
+      {bridge.sessionCreateEnabled&&<>
+        <Check label="我在聊天中明确要求新建时，直接执行" disabled={busy} value={bridge.sessionCreateOnOwnerRequest===true} onChange={(enabled:boolean)=>patchBridge('sessionCreateOnOwnerRequest',enabled)}/>
+        <p className="hn-help">{bridge.sessionCreateOnOwnerRequest?'你可以在 Web 或已绑定的微信交代会话名称和首条任务，Human 会在原对话报告创建结果。首条任务可能产生模型用量。':'每次新建前，先到“任务 → 工具执行”核对会话名称和首条任务，然后批准。'}</p>
+      </>}
       <details className="hn-advanced"><summary>自行配置读取、使用与指定会话</summary><div className="hn-fields">
         <div><Check label="开启会话读取" disabled={busy} value={bridge.sessionReadEnabled} onChange={(enabled:boolean)=>patchBridge('sessionReadEnabled',enabled)}/><Field label="读取范围" hint="允许读取可见聊天文本；不会因读取而启动目标 Agent。"><Select aria-label="DSH 会话读取范围" disabled={busy||!bridge.sessionReadEnabled} value={bridge.sessionReadScope??'selected'} options={[["selected","仅指定会话"],["all","全部可见普通会话，含后续新增"]]} onChange={(scope:string)=>patchBridge('sessionReadScope',scope)}/></Field></div>
         <div><Check label="开启会话使用" disabled={busy} value={bridge.sessionWriteEnabled} onChange={(enabled:boolean)=>patchBridge('sessionWriteEnabled',enabled)}/><Field label="使用范围" hint="允许将其他会话作为任务执行目标；发送和取消均须逐笔批准。"><Select aria-label="DSH 会话使用范围" disabled={busy||!bridge.sessionWriteEnabled} value={bridge.sessionWriteScope??'selected'} options={[["selected","仅指定会话"],["all","全部可见普通会话，含后续新增"]]} onChange={(scope:string)=>patchBridge('sessionWriteScope',scope)}/></Field></div>

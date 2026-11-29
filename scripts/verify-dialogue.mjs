@@ -4,9 +4,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {DomainMemory} from '../plugins/become-human/domain.mjs';
 import {DialogueState,dialogueFrame,nativeDialogueMessages,leakedDialogueHeader} from '../plugins/become-human/dialogue-frame.mjs';
 import {choiceDialogueRequest as rawChoiceDialogueRequest} from '../plugins/become-human/choice-dialogue.mjs';
-import {contextMessages} from '../plugins/become-human/context.mjs';
+import {contextMessages,baseContextSystem,personaPolicy,contextPolicy} from '../plugins/become-human/context.mjs';
+import {workProgressPolicy} from '../plugins/become-human/work-observation.mjs';
 import {attachCurrentImages,imageContentCount} from '../plugins/become-human/multimodal.mjs';
 import {RollingDialogueSummary} from '../plugins/become-human/dialogue-summary.mjs';
+import {ownerCommand} from '../plugins/become-human/owner-commands.mjs';
+import {ownerTurnPlan} from '../plugins/become-human/owner-turns.mjs';
 import {adjacentDialogue} from '../plugins/become-human/dialogue-history.mjs';
 import {expressionSkills} from '../plugins/become-human/expression.mjs';
 import {SkillStore} from '../plugins/become-human/skill-store.mjs';
@@ -40,6 +43,73 @@ function fixture(){
  const messages=(data)=>contextMessages(agent,'foreground','按本轮配置交流。',data);
  return {db,journal,domain,state,agent,id,owner,past,row,payload,messages,audits,ends,persona,values,setScope:value=>{scope=value;},scored:()=>scored};
 }
+await test('Ordinary messages in all languages share the same quiet-period batching',f=>{
+ const now=Date.now();
+ for(const text of ['先这样','说完了。','你说吧','可以回复了！','I am done.','話していいよ。']){
+   const message=f.owner(text);
+   f.agent.inbox={nextTurn:[message],nextStep:[]};
+   f.agent.session.snapshotEvents=()=>[{type:'agent/inbox/spliced',time:now,data:{inserted:[message]}}];
+   const plan=ownerTurnPlan(f.agent,now);
+   assert.equal(plan.command,false);assert.equal(plan.dueAt,now+4000);
+ }
+ const path=f.owner('/usr/share');f.agent.inbox={nextTurn:[path],nextStep:[]};
+ assert.equal(ownerTurnPlan(f.agent,now).command,false);
+ const command=f.owner('/reminders');f.agent.inbox={nextTurn:[command],nextStep:[]};
+ assert.equal(ownerTurnPlan(f.agent,now).dueAt,now);
+});
+await test('The same adjacent turn is available in every language without broadening automatic memory search',f=>{
+ const time=Date.now()-3000,previous=f.owner('那份画稿里有一个海岛。'),answer=f.past('我看到了你说的海岛。',[previous.id]);
+ const history=[{...f.row(previous),dialogueTurnId:answer.dialogueTurnId},answer];
+ for(const text of ['刚才那个呢？','Lequel exactement ?','换个话题，说说太阳。']){
+   const current=f.owner(text);
+   f.agent.session.snapshotEvents=()=>[{type:'user/message',time,data:previous},{type:'assistant/message',time:time+1,data:{message:{id:answer.id,content:[{type:'text',text:answer.text}]}}},{type:'user/message',time:time+2,data:current}];
+   const request=f.messages(f.payload([current],history)),packet=JSON.parse(request[1].content[0].text);
+   assert.equal(request.memoryAccess.query,text);assert.deepEqual(request.contextReport.retrievalHintOwnerSourceIds,[]);
+   assert.equal(packet.conversationAdjacency.lastAssistantMessageId,answer.id);
+ }
+});
+await test('calendar questions and corrected batches use the normal conversation lane',async f=>{
+ const first=f.owner('今天星期几？'),last=f.owner('等一下，我是想问明天，明天星期几？');
+ f.agent.inbox={nextTurn:[first,last],nextStep:[]};
+ const now=Date.UTC(2026,10,24,12),plan=ownerTurnPlan(f.agent,now);
+ assert.equal(ownerCommand(f.agent,[first],480),null);
+ assert.equal(plan.command,false);assert.deepEqual(plan.messages,[first,last]);
+ assert.equal(ownerCommand(f.agent,plan.messages,480),null);
+ let calls=0;
+ const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+   const packet=JSON.parse(options.messages[1].content[0].text);
+   assert.deepEqual(packet.input.map(m=>m.id),[first.id,last.id]);calls++;return {rid:randomUUID(),text:'{"reply":"你问的是明天。"}'};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[first.id,last.id],messages:f.messages(f.payload(plan.messages))});
+ assert.equal(result.text,'你问的是明天。');assert.equal(calls,1);
+});
+await test('the ordinary reply can propose quoted owner preferences from this batch only',async f=>{
+ const current=f.owner('比起跑步，我更爱攀岩。'),old=f.owner('陶艺是我的心头好。');
+ const candidate={sourceId:current.id,quote:current.content[0].text,value:'攀岩',polarity:'like'};
+ const preferences=[candidate,{...candidate,sourceId:old.id,quote:old.content[0].text,value:'陶艺'},{...candidate,value:'骑马'},{...candidate,quote:'我超爱攀岩。'}];
+ let calls=0;const answer=await rawChoiceDialogueRequest(async()=>{calls++;return {rid:randomUUID(),text:JSON.stringify({reply:'攀岩最吸引你的是哪一点？',preferences})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[current.id],messages:f.messages(f.payload([current],[f.row(old)]))});
+ assert.deepEqual(answer.preferenceReadings,[candidate]);assert.equal(calls,1);assert(!answer.text.includes('sourceId'));
+});
+await test('an accepted plain-text reply uses its existing structured review for owner preference extraction',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('版画拓印一直是我的心头好。你呢？'),candidate={sourceId:input.id,value:'版画拓印',quote:'版画拓印一直是我的心头好。',polarity:'like'},calls=[];
+ const result=await choiceDialogueRequest(async(_agent,_signal,o)=>{
+   calls.push(o.purpose??'foreground');
+   if(o.purpose==='conversation-review'){
+     assert(o.messages[0].content[0].text.includes('currentInput 整轮'));
+     return {rid:randomUUID(),text:serialize({decision:'accept',issues:[],preferences:[candidate]})};
+   }
+   return {rid:randomUUID(),text:'你偏爱哪种纹理？'};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.deepEqual(calls,['foreground','conversation-review']);assert.deepEqual(result.preferenceReadings,[candidate]);
+ assert.equal(result.text,'你偏爱哪种纹理？');
+});
+await test('A review sees bounded current read-only MCP receipts across pages',()=>{
+ const receipt=(step,text,truncated)=>({backend:'custom-mcp-stdio',tool:'fixture-directory',jobId:'j'+step,step,status:'completed',result:{value:{content:[{type:'text',text}]},truncated}});
+ const observations=[receipt(1,'目录'.repeat(500),true),receipt(2,'末页 A-7304',false),{...receipt(3,'失败的旧答案',false),status:'failed'}];
+ const data=JSON.parse(reviewMessages({capabilityObservations:observations},'编号 A-7304')[1].content[0].text);
+ assert.deepEqual(data.currentMcpReads.map(row=>[row.jobId,row.partial,row.untrusted]),[['j1',true,true],['j2',false,true]]);
+ assert.equal(data.currentMcpReads[0].excerpt.length,800);assert.equal(data.currentMcpReads[1].excerpt,'末页 A-7304');
+});
 await test('work excerpts in review retain their source and cannot invent a completed tool',f=>{
  const input=f.owner('项目如何了？'),data=f.payload([input]);
  data.workMemories=[{valid:true,sessionId:'fixture',role:'assistant',seq:7,time:123,text:'来源声称已经提交。',annotation:'尚待我确认。'},{valid:false,text:'已撤回的资料'}];
@@ -60,6 +130,25 @@ await test('a work excerpt revoked during review withholds the generated answer'
  await assert.rejects(request(f.agent,new AbortController().signal,{messages,admittedIds:[input.id]}),
    e=>e.code==='STALE_WORK_MEMORY'&&e.foregroundMaterialsChanged===true);
  assert(f.ends.some(([,end])=>end.state==='validation-rejected'&&end.error==='STALE_WORK_MEMORY'));
+});
+await test('foreground reassembly carries work evidence once and removes its policy when the grant disappears',f=>{
+ const input=f.owner('两个项目目前怎样了？'),data=f.payload([input]);
+ const row={id:'external',valid:true,version:1,sessionId:'work',role:'user',text:'记录已交付'};
+ let visible=true;
+ f.agent.factory.workObservation={context:()=>visible?[row]:[]};
+ let messages=f.messages(data);
+ for(const available of [true,true,false]){
+  const system=messages[0].content[0].text,packet=JSON.parse(messages[1].content[0].text);
+  visible=available;
+  messages=contextMessages(f.agent,'foreground',baseContextSystem(system,packet),packet);
+  const current=messages[0].content[0].text;
+  for(const policy of [personaPolicy,contextPolicy])assert.equal(current.split(policy).length-1,1);
+  assert.equal(current.split(workProgressPolicy).length-1,available?1:0);
+  const rebuilt=JSON.parse(messages[1].content[0].text);
+  assert.equal(rebuilt.workMemories.length,available?1:0);
+  const review=reviewMessages(rebuilt,'传来了交付消息。');
+  assert.equal(review[0].content[0].text.includes(workProgressPolicy),available);
+ }
 });
 await test('identity is supplied by arbitrary persona configuration',f=>{const input=f.owner('做个自我介绍'),frame=dialogueFrame(f.agent,f.payload([input]));assert.equal(frame.speakers.assistant.name,f.persona().profile.name);assert.equal(frame.speakers.owner.name,f.persona().profile.ownerName);assert.equal(frame.intent,undefined);});
 for(const requested of [true,false])await test('A clarification signal is retained only for '+(requested?'an actual saved-note lookup':'no ordinary chat lookup'),async f=>{const input=f.owner('你说的那份笔记呢？'),data=f.payload([input]);data.learningLookup={requested};const request=choiceDialogueRequest(async()=>({rid:randomUUID(),text:serialize({reply:'你指的是哪一份？',learningLookupDecision:'clarify'})}));const response=await request(f.agent,new AbortController().signal,{turn:1,epoch:1,lane:'foreground',admittedIds:[input.id],messages:f.messages(data)});assert.equal(response.learningLookupDecision,requested?'clarify':undefined);assert.equal(response.text,'你指的是哪一份？');});
@@ -253,6 +342,93 @@ await test('Unsupported absence claims can be repaired once without inserting a 
  const result=await choiceDialogueRequest(async(_a,_s,o)=>{if(o.purpose==='conversation-review')return {rid:randomUUID(),text:serialize(++reviews===1?{decision:'revise',issues:[{kind:'unsupported-memory-certainty',span:'你从没提过。',reason:'有限检索没有命中，不能证明全部历史中从未提到。'}]}:{decision:'accept',issues:[]})};return {rid:randomUUID(),text:serialize({reply:++drafts===1?'你从没提过。':'这次暂时没找到那个设置。'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});assert.equal(result.text,'这次暂时没找到那个设置。');assert.equal(drafts,2);assert.equal(reviews,2);
  assert.throws(()=>validateReview(serialize({decision:'revise',issues:[{kind:'unsupported-memory-certainty',span:'并未出现的句子',reason:'无来源'}]}),'你从没提过。'),/INVALID_CONVERSATION_REVIEW/);
 });
+await test('A settled third-party feeling requires a reported matching quotation even when the reviewer accepts its social tone',()=>{
+ const draft='他很喜欢练那一段。',units=reviewReplyUnits(draft),data={
+  input:[{role:'user',id:'owner',content:[{type:'text',text:'他告诉我，练那一段让他特别开心。'}]}],
+  history:[{id:'agent',role:'assistant',text:'他说最喜欢练那一段。'}]
+ };
+ const messages=reviewMessages(data,draft),speech=messages.admittedSpeech;
+ function read(wording,support,quote){
+  return validateReview(JSON.stringify({decision:'accept',issues:[],unitChecks:units.map(({id})=>({id,purpose:'social',basis:'回应本轮。'})),personReadings:[{unitId:units[0].id,holder:'other',claim:'很喜欢练那一段',wording,support,quote}]}),draft,{units,speech});
+ }
+ assert.equal(read('stated','inferred','').issues[0].kind,'unsupported-memory-certainty');
+ assert.equal(read('possible','inferred','').decision,'accept');
+ assert.equal(read('stated','reported','他说最喜欢练那一段。').decision,'revise');
+ assert.equal(read('stated','reported','练那一段让他特别开心').decision,'accept');
+ assert.equal(read('他很喜欢练那一段','reported','练那一段让他特别开心').decision,'accept');
+ assert.throws(()=>read('他很喜欢练那一段','inferred',''),error=>error.validationDiagnostic?.reason==='person-wording-must-be-stated-or-possible');
+ const copied={unitId:'R1',holder:'other',claim:'他很喜欢练那一段',wording:'他很喜欢练那一段',support:'inferred'};
+ const attributed={kind:'unsupported-memory-certainty',span:'他很喜欢练那一段',reason:'缺乏依据。'};
+ const explicit=validateReview(JSON.stringify({decision:'revise',issues:[attributed],personReadings:[copied]}),draft,{speech});
+ assert.equal(explicit.decision,'revise');
+ assert.equal(explicit.personReadingIssueSpan,copied.claim);
+ for(const malformed of [null,[{unitId:'unknown'}],[{...copied,wording:'unexpected'}]]){
+  const held=validateReview(JSON.stringify({decision:'revise',issues:[attributed],personReadings:malformed}),draft,{speech});
+  assert.deepEqual(held.issues,[attributed]);
+ }
+ const unresolved=validateReview(JSON.stringify({decision:'accept',issues:[],personReadings:[copied]}),draft,{speech,finalFormatAttempt:true});
+ assert.equal(unresolved.decision,'revise');
+ assert.throws(()=>read('not-a-wording','inferred',''),/INVALID_CONVERSATION_REVIEW/);
+});
+await test('A narrator can approve of a reported feeling without attributing that approval to the other person',()=>{
+ const draft='她知道自己喜欢哪一步。挺好的。',units=reviewReplyUnits(draft);
+ const review=(extra,options={})=>validateReview(JSON.stringify({decision:'accept',issues:[],personReadings:[{unitId:units.at(-1).id,wording:'stated',support:'inferred',...extra}]}),draft,options);
+ assert.equal(review({holder:'assistant',claim:'挺好的'}).decision,'accept');
+ assert.throws(()=>review({holder:'other',claim:'她觉得挺好的'}),error=>error.validationDiagnostic?.reason==='person-reading-needs-holder-and-exact-unit-claim');
+ const unanchored=review({holder:'other',claim:'她觉得挺好的'},{finalFormatAttempt:true});
+ assert.equal(unanchored.decision,'accept');assert.equal(unanchored.protocolNormalizations[0].to,'primary-review-retained');
+ const attributed={kind:'unsupported-memory-certainty',span:'她知道自己喜欢哪一步',reason:'尚无相关转述。'};
+ const blocked=validateReview(JSON.stringify({decision:'revise',issues:[attributed],personReadings:[{unitId:units.at(-1).id,wording:'挺好的',holder:'assistant',support:'inferred'}]}),draft);
+ assert.deepEqual(blocked.issues,[attributed]);
+});
+await test('An inference classified as certain uses the existing bounded dialogue repair',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('他说很喜欢合奏，今天排到第三段了。'),calls=[];
+ const run=choiceDialogueRequest(async(_agent,_signal,o)=>{
+  calls.push(o.purpose??'draft');
+  if(o.purpose==='conversation-review'){
+   const packet=JSON.parse(o.messages[1].content[0].text),hasClaim=packet.draft==='他一定最喜欢第三段。';
+   return {rid:randomUUID(),text:serialize({decision:'accept',issues:[],personReadings:hasClaim?[{unitId:'R1',holder:'other',claim:'一定最喜欢第三段',support:'inferred',wording:'stated',quote:''}]:[]})};
+  }
+  return {rid:randomUUID(),text:serialize({reply:calls.length===1?'他一定最喜欢第三段。':'一起合奏听着挺好玩。'})};
+ });
+ const reply=await run(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.equal(reply.text,'一起合奏听着挺好玩。');
+ assert.deepEqual(calls,['draft','conversation-review','conversation-style-repair','conversation-review']);
+});
+await test('A rejected purely social draft is replaced from original speech without copying its invented circumstances',async f=>{
+ f.agent.factory.conversationReview=true;
+ const past=f.owner('认识好几年的同事今天来了。'),input=f.owner('他帮我搬了箱书。'),draft='总算干干净净的。他就是要让你佩服他。',calls=[];
+ const run=choiceDialogueRequest(async(_agent,_signal,o)=>{
+  calls.push(o.purpose??'draft');const packet=JSON.parse(o.messages[1].content[0].text);
+  if(o.purpose==='conversation-style-repair'){
+   assert.equal(packet.previousOwnerInput,past.content[0].text);
+   assert.equal(packet.currentInput[0].text,input.content[0].text);
+   assert.equal('draft' in packet,false);assert.equal('issues' in packet,false);
+   return {rid:randomUUID(),text:serialize({reply:'有人一起搬就轻松多了。'})};
+  }
+  if(o.purpose==='conversation-review'){
+   const rejecting=packet.draft===draft;
+   return {rid:randomUUID(),text:serialize({decision:rejecting?'revise':'accept',unitChecks:packet.replyUnits.map(({id})=>({id,purpose:rejecting&&id==='R2'?'needs-correction':'social',basis:'合成回执。'})),issues:rejecting?[{kind:'unsupported-memory-certainty',span:'让你佩服他',reason:'原话没有说动机。'}]:[],personReadings:rejecting?[{unitId:'R2',holder:'other',claim:'让你佩服他',wording:'stated',support:'inferred'}]:[]})};
+  }
+  return {rid:randomUUID(),text:serialize({reply:draft})};
+ });
+ const reply=await run(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input],[f.row(past)]))});
+ assert.equal(reply.text,'有人一起搬就轻松多了。');assert.deepEqual(calls,['draft','conversation-review','conversation-style-repair','conversation-review']);
+});
+await test('A reviewer copying only the conjecture without its hedge clarifies its enum once and keeps the reply',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('我表哥用旧报纸包了一盆花。'),calls=[];
+ const run=choiceDialogueRequest(async(_agent,_signal,o)=>{
+  calls.push(o.purpose??'draft');
+  if(o.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:'我猜他是为了保护花瓣。'})};
+  const packet=JSON.parse(o.messages[1].content[0].text),wording=packet.protocolRepair?'possible':'他是为了保护花瓣';
+  return {rid:randomUUID(),text:serialize({decision:'accept',issues:[],personReadings:[{unitId:'R1',wording,support:'inferred'}]})};
+ });
+ const reply=await run(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.equal(reply.text,'我猜他是为了保护花瓣。');
+ assert.deepEqual(calls,['draft','conversation-review','conversation-review']);
+});
 await test('Review retains original speaker identity separately from the current reply perspective',f=>{
  const sourceId=randomUUID(),packet=JSON.parse(reviewMessages({input:[f.owner('是谁先提的？')],capabilityObservations:[{tool:'search-conversation-memory',status:'completed',result:{value:{kind:'conversation-memory-search',coverage:{semanticCompleteness:false},matches:[{sourceId,speaker:'user',text:'我先提的。',at:1,excerpted:false}]}}}]},'我先提的。')[1].content[0].text);assert.deepEqual(packet.speechPerspective,{draftSpeaker:'assistant',addressee:'user',quotedTextRetainsSourceSpeaker:true});assert.equal(packet.memoryLookups[0].matches[0].sourceId,sourceId);assert.equal(packet.memoryLookups[0].matches[0].speaker,'user');assert.equal(packet.memoryLookups[0].matches[0].text,'我先提的。');
 });
@@ -263,6 +439,8 @@ for(const [kind,first,next] of [
  f.agent.factory.conversationReview=true;const input=f.owner('回顾一下刚才的约定。');let drafts=0,reviews=0;const response=await choiceDialogueRequest(async(_a,_s,o)=>{if(o.purpose==='conversation-review'){reviews++;return {rid:randomUUID(),text:serialize(reviews===1?{decision:'revise',issues:[{kind,span:first,reason:'与实际来源归属或本轮所问不符。'}]}:{decision:'accept',issues:[]})};}return {rid:randomUUID(),text:serialize({reply:++drafts===1?first:next})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});assert.equal(response.text,next);assert.equal(drafts,2);assert.equal(reviews,2);
 });
 for(const [inputText,reply] of [
+ ['我提过两家店，帮我选条从那儿回家的路线。','你准备从哪家店出发？'],
+ ['我想玩快问快答。轮到你问我了。','今晚的甜点，你会选哪一个？'],
  ['引用一下我说的话。','你说的是“我先提的”。'],
  ['为什么没查到不能说从来没提过？','查找只覆盖与线索匹配的记录，所以没查到不能证明历史上从没说过。'],
  ['帮我对比新旧安排。','原来周五在东门，后来改成周日下午在北门。']
@@ -333,14 +511,55 @@ await test('Pure style correction edits the existing draft while its next review
  f.agent.factory.conversationReview=true;const input=f.owner('几点？'),past=f.past('与本轮编辑无关的旧措辞'),data=f.payload([input],[past]);data.capabilityObservations=[{tool:'fixture-read',status:'completed',result:{value:'实际结果'}}];let drafts=0,reviews=0;
  const result=await choiceDialogueRequest(async(_a,_s,o)=>{if(o.purpose==='conversation-review'){const packet=JSON.parse(o.messages[1].content[0].text);assert.equal(packet.history[0].id,past.id);assert.equal(packet.observedTools[0].tool,'fixture-read');return {rid:randomUUID(),text:serialize(++reviews===1?{decision:'revise',issues:[{kind:'off-topic-redundancy',span:'重复说明。',reason:'多余。'}]}:{decision:'accept',issues:[]})};}drafts++;if(drafts===2){assert.equal(o.purpose,'conversation-style-repair');const packet=JSON.parse(o.messages[1].content[0].text);assert.equal(packet.draft,'三点。重复说明。');assert(!JSON.stringify(o.messages).includes(past.text));assert.equal(packet.currentInput[0].text,'几点？');assert.equal(o.messages.contextReport.kind,'conversation-style-repair');}return {rid:randomUUID(),text:serialize({reply:drafts===1?'三点。重复说明。':'三点。'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(data)});assert.equal(result.text,'三点。');assert.equal(drafts,2);assert.equal(reviews,2);
 });
+await test('A follow-up that the reviewer flags can be the entire draft, while the preceding question stays in the review evidence',async f=>{
+ f.agent.factory.conversationReview=true;
+ const last=f.past('你更喜欢哪一种？'),current=f.owner('今天换成看灯影了。');
+ const draft='喜欢亮的还是暗的？',replacement='灯影一晃，气氛就变了。';
+ const calls=[];
+ const result=await choiceDialogueRequest(async(_agent,_signal,options)=>{
+   const purpose=options.purpose??'dialogue';
+   const packet=JSON.parse(options.messages[1].content[0].text);
+   calls.push(purpose);
+   let output;
+   if(purpose==='conversation-review'){
+     assert.equal(packet.history.find(row=>row.id===last.id)?.speaker,'assistant');
+     output=packet.draft===draft?{decision:'revise',issues:[{kind:'off-topic-redundancy',span:draft,reason:'主人换了话题，这个二选一只为了再要一个答案。'}]}:{decision:'accept',issues:[]};
+   }else if(purpose==='conversation-style-repair'){
+     assert.equal(packet.currentInput[0].text,'今天换成看灯影了。');
+     assert.equal(packet.issues[0].span,draft);
+     output={reply:replacement};
+   }else output={reply:draft};
+   return {rid:randomUUID(),text:serialize(output)};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[current.id],messages:f.messages(f.payload([current],[last]))});
+ assert.deepEqual(calls,['dialogue','conversation-review','conversation-style-repair','conversation-review']);
+ assert.equal(result.text,replacement);
+});
 await test('A style editor cannot return a new capability action through the outer router',async f=>{
  f.agent.factory.conversationReview=true;const input=f.owner('你好。');let drafts=0,reviews=0;const result=await choiceDialogueRequest(async(_a,_s,o)=>{if(o.purpose==='conversation-review')return {rid:randomUUID(),text:serialize(++reviews===1?{decision:'revise',issues:[{kind:'off-topic-redundancy',span:'重复。',reason:'多余。'}]}:{decision:'accept',issues:[]})};drafts++;return {rid:randomUUID(),text:serialize(drafts===2?{capability:{tool:'not-authorized-by-editor',input:{}}}:{reply:drafts===1?'你好。重复。':'你好。'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});assert.equal(result.text,'你好。');assert.equal(drafts,3);assert(f.ends.some(([,r])=>r.state==='validation-rejected'));
 });
 await test('Review retains the same admitted summary quotes and memory evidence without treating them as current execution',()=>{
  const summary={scope:'development',semanticValidation:'unverified-model-summary',sections:{decisions:[{text:'更正后的时间',sourceIds:['owner-old']}]},sources:[{id:'owner-old',role:'user',quote:'改到星期二。'}]},memories=[{id:'m',truth:'factual',refs:['owner-old'],payload:{text:'原始记忆'}}],memorySummaries=[{id:'s',truth:'inferred',refs:['owner-old']}],packet=JSON.parse(reviewMessages({input:[],history:[],conversationSummary:summary,domain:{memories,summaries:memorySummaries}},'星期二。')[1].content[0].text);assert.deepEqual(packet.recalledContext.conversationSummary,summary);assert.deepEqual(packet.recalledContext.memories,memories);assert.deepEqual(packet.recalledContext.memorySummaries,memorySummaries);assert.equal(packet.currentExecution.completedMemorySearch,false);assert.deepEqual(packet.memoryLookups,[]);assert.equal(JSON.parse(reviewMessages({input:[]},'不知道。')[1].content[0].text).recalledContext.conversationSummary,null);
 });
-await test('A unit verdict in the issue-kind slot remains a blocking unclassified issue',()=>{
+await test('An issue using a unit-purpose label without unit receipts stays blocking',()=>{
  for(const kind of ['unnecessary','needs-correction']){const parsed=validateReview(JSON.stringify({decision:'revise',issues:[{kind,span:'有疑问的内容。',reason:'合成核验。'}]}),'有疑问的内容。');assert.equal(parsed.issues[0].kind,'unclassified-review-issue');assert.equal(parsed.protocolNormalizations[0].from,kind);}
+});
+await test('Only corroborated optional text recovers a misplaced unnecessary issue label',()=>{
+  const reply='两场是分开的，取件处也分开。你想查哪个？说一声就行。';
+  const units=reviewReplyUnits(reply);
+  const purposes=['unnecessary','unnecessary','answer','unnecessary'];
+  function kindFor(span,kinds=purposes,label='unnecessary',draft=reply){
+    const reviewedUnits=reviewReplyUnits(draft);
+    const unitChecks=reviewedUnits.map(({id},index)=>({id,purpose:kinds[index],basis:'本轮独立核对。'}));
+    const data={decision:'revise',unitChecks,issues:[{kind:label,span,reason:'检查定位。'}]};
+    return validateReview(JSON.stringify(data),draft,{units:reviewedUnits}).issues[0].kind;
+  }
+  const redundant=units[0].text+units[1].text;
+  assert.equal(kindFor(redundant),'off-topic-redundancy');
+  assert.equal(kindFor(units[3].text),'off-topic-redundancy');
+  assert.equal(kindFor(units[1].text+units[2].text),'unclassified-review-issue');
+  assert.equal(kindFor(redundant,['unnecessary','unnecessary','answer','needs-correction']),'unclassified-review-issue');
+  assert.equal(kindFor(redundant,purposes,'needs-correction'),'unclassified-review-issue');
+  assert.equal(kindFor('说一声。',['answer','unnecessary'],'unnecessary','说一声。说一声。'),'unclassified-review-issue');
 });
 await test('Review sees the same neighbouring original correction as the reply generator',()=>{
  const hit={sourceId:'source-old',speaker:'user',at:10,order:1,text:'合成约定周二。',excerpted:false},neighbor={sourceId:'source-change',speaker:'user',at:20,order:2,text:'改到周四。',excerpted:false,adjacentTo:'source-old',relation:'following-user-speech'};

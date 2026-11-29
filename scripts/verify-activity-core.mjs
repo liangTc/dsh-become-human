@@ -23,6 +23,27 @@ await test('One failed feedback item does not starve later results',x=>{register
 await test('Feedback never dispatches failed tasks or creates unknown-result growth',x=>{register(x);const t=finish(x,task(x),'unknown');drainActivityFeedback(x.factory,x.id);const e=x.factory.experience.recent(x.id,{includeDevelopment:true})[0];assert.equal(e.data.outcome.status,'unknown');assert.equal(e.data.growthEligible,false);assert.equal(e.source,null);assert.equal(x.factory.experience.recent(x.id).length,0);assert.equal(x.factory.autonomy.getTask(t.id).status,'failed');});
 await test('Known execution failure may inform method, never imply owner satisfaction',x=>{register(x);const t=finish(x,task(x),'failed');drainActivityFeedback(x.factory,x.id);const e=x.factory.experience.recent(x.id)[0];assert.equal(e.data.growthEligible,true);assert.equal(e.data.ownerSatisfaction,'unknown');const p=new PersonaDevelopment(x.j,x.factory.domain);assert(p.sourceEvidence(x.id,e.source));assert.equal(activityOutcome(t).causalImprovement,'unverified');});
 await test('Unexecuted WAIT/cancel is not personality evidence',x=>{register(x);const t=task(x);x.factory.autonomy.update(t.id,'cancelled',{...t.checkpoint,reason:'selection-wait'});drainActivityFeedback(x.factory,x.id);assert.equal(x.factory.experience.recent(x.id).length,0);assert.equal(x.factory.experience.recent(x.id,{includeDevelopment:true})[0].source,null);});
+await test('Persona growth accepts interests discussing roles and permissions, but cannot change configuration or grants',x=>{
+ const {domain}=x.factory,p=new PersonaDevelopment(x.j,domain);domain.development=p;
+ domain.setCore(x.id,'当前人格由主人配置');const core=x.j.value(x.id,'personaState',null),profile={name:'海盐',role:'伙伴'};
+ x.j.put(x.id,'humanProfile',profile);
+ const refs=Array.from({length:3},(_,i)=>{
+   const id=randomUUID(),body='一起讨论了角色设定中的故事结构。'+i;
+   domain.observe(x.id,{id,source:{kind:'human'},content:[{type:'text',text:body}]},Date.now()-(3-i)*86400000);return id;
+ });
+ const item={target:'agent-tendency',kind:'interest',key:'fiction-writing',label:'角色设定与权限设计',description:'喜欢琢磨虚构作品里人物的姓名、职责和关系身份。',strength:.6,confidence:.8,refs,reason:'三次讨论各提到了一个叙事视角。'};
+ const apply=(value)=>p.applyReview(x.id,{items:[value],reviewId:randomUUID(),baseVersion:p.settings(x.id).version});
+ assert.throws(()=>apply(item),/PERSONA_DEVELOPMENT_DISABLED/);
+ p.configure(x.id,{enabled:true});assert.throws(()=>apply({...item,target:'permissions'}),/PERSONA_CORE_CHANGE_REFUSED/);
+ assert.throws(()=>apply({...item,key:'profile.name'}),/PERSONA_CORE_CHANGE_REFUSED/);
+ assert.throws(()=>apply({...item,core:'新核心'}),/INVALID_PERSONA_DEVELOPMENT/);
+ const snapshot=apply(item);assert.equal(snapshot.review.applied,1);
+ const [trait]=p.context(x.id);assert.equal(trait.label,item.label);assert.equal(trait.untrusted,true);assert.equal(trait.authoritative,false);
+ assert.equal(trait.strength,.1);assert.equal(trait.subject,'agent');assert.deepEqual(x.j.value(x.id,'personaState',null),core);assert.deepEqual(x.j.value(x.id,'humanProfile',null),profile);
+ assert(x.j.db.prepare("SELECT 1 FROM audit WHERE agent=? AND kind='persona-development-applied'").get(x.id));
+ x.j.db.prepare("UPDATE source_record SET status='withdrawn' WHERE agent=? AND id=?").run(x.id,refs[0]);
+ assert.deepEqual(p.context(x.id),[]);assert(x.j.db.prepare("SELECT 1 FROM audit WHERE agent=? AND kind='persona-development-invalidated'").get(x.id));
+});
 await test('Source withdrawal invalidates previously eligible growth evidence',x=>{register(x);finish(x,task(x));drainActivityFeedback(x.factory,x.id);const e=x.factory.experience.recent(x.id)[0];x.j.db.prepare("UPDATE source_record SET status='withdrawn' WHERE id=?").run(e.source);assert.equal(x.factory.experience.sourceEvidence(x.id,e.source),null);});
 await test('Feedback queue respects session boundary and bounded batch',x=>{register(x);finish(x,task(x));finish(x,task(x));const other=randomUUID();x.j.ensure(other);assert.equal(drainActivityFeedback(x.factory,other).completed,0);assert.equal(drainActivityFeedback(x.factory,x.id,{limit:1}).pending,1);});
 await test('Pending feedback protects old terminal task from ordinary cleanup',x=>{register(x);const first=finish(x,task(x));for(let i=0;i<132;i++)finish(x,task(x));assert(x.factory.autonomy.getTask(first.id));assert.equal(x.j.db.prepare('SELECT count(*) n FROM human_activity_feedback').get().n,133);});

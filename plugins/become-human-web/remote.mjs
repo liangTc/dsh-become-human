@@ -2,6 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {protectKey} from './runtime/dpapi.mjs';
 import {EventLog} from './runtime/event-log.mjs';
+import {matchesReplyBody} from './runtime/reply-parts.mjs';
 import {safeOperationCode} from './operations-log.mjs';
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const idOk=value=>typeof value==='string'&&/^[a-zA-Z0-9._:-]{2,64}$/.test(value);
@@ -123,7 +124,7 @@ export class RemoteGateway {
   }
   queueDelivery(row,event,state){
     const prefix=event.kind==='user'?'[我 · '+(event.origin??'Web')+'] ':['budget-request','model-error'].includes(event.kind)?'[系统] ':'[助手] ',p=event.presentation;
-    const parts=event.kind==='assistant'&&p?.kind==='chat-bubbles'&&Array.isArray(p.parts)&&p.parts.length>=2&&p.parts.length<=3&&p.parts.every(t=>typeof t==='string'&&t.trim()&&t.length<=1200)&&p.parts.join('').replace(/\s/gu,'')===event.text.replace(/\s/gu,'')&&Number.isSafeInteger(p.gapMs)&&p.gapMs>=300&&p.gapMs<=3000&&Number.isSafeInteger(p.ownerInputRevision)&&Number.isSafeInteger(p.pauseRevision)?p.parts:null;
+    const parts=event.kind==='assistant'&&p?.kind==='chat-bubbles'&&matchesReplyBody(event.text,p.parts)&&p.parts.length>=2&&p.parts.every(t=>t.length<=1200)&&Number.isSafeInteger(p.gapMs)&&p.gapMs>=300&&p.gapMs<=3000&&Number.isSafeInteger(p.ownerInputRevision)&&Number.isSafeInteger(p.pauseRevision)?p.parts:null;
     this.db.exec('BEGIN IMMEDIATE');
     try{
       const inserted=this.db.prepare("INSERT OR IGNORE INTO delivery(channel,session,seq,payload,state,receipt,kind) VALUES(?,?,?,?,'pending',NULL,?)").run(row.id,row.session,event.seq,this.seal(prefix+event.text),event.kind);
@@ -201,7 +202,7 @@ export class RemoteGateway {
       if(!this.current(row))throw new Error('CHANNEL_REPLACED');
       if(text==='/status')return commitCommand({command:'status',sessionId:state.sessionId,desired:state.desired,description:state.run?.text??state.desired});
       if(!prior)this.db.prepare("INSERT INTO inbound(channel,message,hash,request_id,status,kind) VALUES(?,?,?,?,'pending','message')").run(channelId,message,hash,requestId);
-      await this.runtime.control({op:'message',requestId,text,...(attachments.length?{attachments}:{}),sessionId:state.sessionId,target:envelope.target==='next-step'?'next-step':'next-turn',origin:channelId});
+      await this.runtime.control({op:'message',requestId,text,...(attachments.length?{attachments}:{}),sessionId:state.sessionId,target:envelope.target==='next-step'?'next-step':'next-turn',origin:channelId},'paired-im');
       this.db.prepare("UPDATE inbound SET status='committed' WHERE channel=? AND message=?").run(channelId,message);
       this.events.append(state.sessionId,crypto.randomUUID(),'message-inbound',{origin:channelId,requestId});
       this.preference('remote-wake',true);

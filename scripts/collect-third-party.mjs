@@ -16,7 +16,9 @@ for(const [kind,file] of [['host','im/lib/index.js'],['client','im-client.js']])
   if(sha(await fs.readFile(path.join(web,file)))!==buildManifest[kind]?.sha256)throw Error('BUILD_OUTPUT_CHANGED:'+kind);
 }
 const metafiles=[];
-for(const name of ['im-host','im-client']){
+const verifier=await readJson(path.join(web,'build-meta/plugin-verifier.manifest.json'));
+if(sha(await fs.readFile(path.join(web,verifier.file)))!==verifier.sha256)throw Error('BUILD_OUTPUT_CHANGED:plugin-verifier');
+for(const name of ['im-host','im-client','plugin-verifier']){
   const bytes=await fs.readFile(path.join(web,'build-meta',name+'.metafile.json'));
   metafiles.push({name,sha256:sha(bytes),data:JSON.parse(bytes)});
 }
@@ -50,8 +52,8 @@ for(const directory of [...packageRoots].sort()){
   records.set(key,record);
 }
 const packages=[...records.values()].sort((left,right)=>left.name.localeCompare(right.name)||left.version.localeCompare(right.version));
-const document={auditDate:new Date().toISOString().slice(0,10),scope:'Actual Apache release IM host/client build inputs; external runtime dependencies are not bundled.',inputsManifest:'../BUILD-MANIFEST.json',metafiles:metafiles.map(({name,sha256})=>({name,sha256})),packages:packages.map(({textFiles,...record})=>record)};
-const chunks=['Third-party license texts for the Apache release IM build','Generated from actual IM host/client inputs. The original copyright and license terms below remain in force.','External npm runtime dependencies, the DSH Host, and excluded WhatsApp/Baileys code are not included here.',''];
+const document={auditDate:new Date().toISOString().slice(0,10),scope:'Actual Apache release IM host/client and standalone plugin verifier build inputs; external runtime dependencies are not bundled.',inputsManifest:'../BUILD-MANIFEST.json',verifierBuild:verifier,metafiles:metafiles.map(({name,sha256})=>({name,sha256})),packages:packages.map(({textFiles,...record})=>record)};
+const chunks=['Third-party license texts for the Apache release IM and plugin verifier builds','Generated from actual IM host/client and verifier inputs. The original copyright and license terms below remain in force.','External npm runtime dependencies, the DSH Host, and excluded WhatsApp/Baileys code are not included here.',''];
 for(const record of packages){chunks.push('='.repeat(78),record.name+' '+record.version+' ('+record.license+')','Source: '+record.licenseSource,'');for(const {file,bytes} of record.textFiles)chunks.push('--- '+file+' ---',bytes.toString('utf8').trimEnd(),'');}
 await fs.writeFile(path.join(destination,'BUNDLED-DEPENDENCIES.json'),JSON.stringify(document,null,2)+'\n');
 await fs.writeFile(path.join(destination,'BUNDLED-DEPENDENCIES.txt'),chunks.join('\n')+'\n');

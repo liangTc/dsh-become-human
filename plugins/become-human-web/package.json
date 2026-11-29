@@ -1,8 +1,8 @@
 {
   "name": "dsh-become-human-web",
-  "version": "0.7.0-beta.45",
+  "version": "0.7.0",
   "type": "module",
-  "description": "DSH Web and Desktop manager with an isolated, single-session autonomous runtime",
+  "description": "A personal agent with persistent persona, memory and approved plugin development for DSH Web and Desktop",
   "icon": "./docs/assets/avatar-pixel-icon.png",
   "main": "manager.mjs",
   "exports": {
@@ -16,6 +16,16 @@
   "files": [
     "manager.mjs",
     "supervisor.mjs",
+    "worker-recovery.mjs",
+    "plugin-development.mjs",
+    "plugin-development-limits.mjs",
+    "plugin-development-verifier.mjs",
+    "plugin-development-verifier.bundle.mjs",
+    "plugin-development-conformance.mjs",
+    "plugin-development-bootstrap.mjs",
+    "build-plugin-verifier.mjs",
+    "extension-archive.mjs",
+    "native-plugin-development.tsx",
     "dsh-launch.mjs",
     "worker-request.mjs",
     "worker.mjs",
@@ -145,7 +155,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "node im-build.mjs && node ../../scripts/collect-third-party.mjs && node build.mjs",
+    "build": "node im-build.mjs && node build-plugin-verifier.mjs && node ../../scripts/collect-third-party.mjs && node build.mjs",
     "build:schedule": "node build-schedule.mjs"
   },
   "peerDependencies": {

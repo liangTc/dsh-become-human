@@ -8,7 +8,9 @@ const commandReceipt = /^(?:\s*\/[\w-]+(?:\s|$)|(?:已暂停|已恢复|已绑定
 
 function structured(text) {
   // A code span, link, list or table should retain its original visual unit.
-  return /[`~]{3}|`|(?:https?:\/\/|www\.)|\[[^\]\n]+\]\([^\n]*\)|^[ \t]*(?:#{1,6}\s|[-+*]\s|\d+[.)、]\s|>\s|\|)|\n[ \t]*[-:]+[ \t]*\|/imu.test(text)
+  // Consecutive nonblank lines can be command output or a multi-line instruction.
+  return /\S[ \t]*\r?\n[ \t]*\S/u.test(text)
+    || /[`~]{3}|`|(?:https?:\/\/|www\.)|\[[^\]\n]+\]\([^\n]*\)|^[ \t]*(?:#{1,6}\s|[-+*]\s|\d+[.)、]\s|>\s|\|)|\n[ \t]*[-:]+[ \t]*\|/imu.test(text)
     || commandReceipt.test(text);
 }
 
@@ -51,10 +53,34 @@ function partition(text, boundaries, maxParts) {
  * Structured/long content and single sentences deliberately stay in one part.
  */
 export function replyParts(text, {enabled = true, maxParts = 3} = {}) {
-  const value = typeof text === 'string' ? text.trim() : '';
-  if (!value) return [];
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const value = text;
   const limit = Number.isFinite(maxParts) ? Math.max(1, Math.min(3, Math.floor(maxParts))) : 3;
   if (!enabled || limit === 1 || Array.from(value).length > MAX_CHAT_CHARACTERS || structured(value)) return [value];
   const paragraphs = [...value.matchAll(/\r?\n[ \t]*\r?\n+/gu)].map(match => match.index + match[0].length);
-  return partition(value, paragraphs.length ? paragraphs : sentenceBoundaries(value), limit);
+  const parts = partition(value, paragraphs.length ? paragraphs : sentenceBoundaries(value), limit);
+  return parts.length > 1 ? parts : [value];
+}
+
+// Bubbles may omit whitespace at a boundary, never inside a command or quote.
+export function matchesReplyBody(text, parts) {
+  if (typeof text !== 'string' || !Array.isArray(parts) || !parts.length || parts.length > 3) return false;
+  if (parts.length === 1) return parts[0] === text;
+  let remaining = text;
+  for (const part of parts) {
+    if (typeof part !== 'string' || !part.trim()) return false;
+    remaining = remaining.trimStart();
+    if (!remaining.startsWith(part)) return false;
+    remaining = remaining.slice(part.length);
+  }
+  return !remaining.trim();
+}
+
+// A manager can be upgraded before its worker. A shortened legacy display
+// copy is only a fallback when the worker supplies no durable body at all.
+export function publishedMessageParts(message, options) {
+  const body = message.text ?? message.displayText ?? '';
+  if (message.kind !== 'assistant') return [body];
+  if (Array.isArray(message.bubbleParts)) return matchesReplyBody(body, message.bubbleParts) ? message.bubbleParts : [body];
+  return replyParts(body, options);
 }

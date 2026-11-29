@@ -99,8 +99,276 @@ await test('projection preserves arbitrary persona, exact commitments and source
 await test('only exactly duplicated experience is removed',()=>{
  const value={phaseRole:{label:'当前临时角色'},strategyHints:[{lesson:'暂定方法'}]},data={experience:structuredClone(value),cognition:{experience:structuredClone(value),limits:{changesRequireExistingPermissions:true}}};assert.equal(projectSelectionContext(data).duplicateExperienceRemoved,true);assert.deepEqual(data.experience,value);assert.equal(data.cognition.experience,undefined);assert(data.cognition.limits.changesRequireExistingPermissions);data.cognition.experience={phaseRole:null};assert.equal(projectSelectionContext(data).duplicateExperienceRemoved,false);assert.deepEqual(data.cognition.experience,{phaseRole:null});
 });
+await test('ordinary outbound turns carry their delivery contract without a learning assignment',f=>{
+ f.agent.factory.learningPack={provider:null,available:()=>false};
+ for(const kind of ['chat','care']){
+   const task=f.autonomy.task(f.id,kind,{plan:{decision:'execute',question:'聊装帧配色',value:'交换想法'}},f.domain.persona(f.id).version);
+   const messages=new DshTaskExecutor().input(f.agent,{task,persona:f.autonomy.persona(f.id)});
+   const data=dataOf(messages);
+   assert.equal(data.outputContract.format,'json-or-wait');assert.equal(data.outputContract.textField,'text');
+   assert.equal(data.outputContract.wait,'[WAIT]');assert.equal(data.taskRole,'agent-outbound-direction');
+   assert(Array.isArray(messages.ownerSourceIds));assert(!messages[0].content[0].text.includes('completedNote.ownerAnnotation'));
+   assert.equal(data.completedNote,undefined);assert.equal(data.learningNotes,undefined);
+ }
+});
 await test('foreground stays outside index projection and does not preload unsolicited knowledge',f=>{
  const messages=f.messages('foreground'),data=dataOf(messages);assert.equal(messages.contextReport.selectionProjection,undefined);assert(!data.domain.memories.some(m=>m.id===f.memoryId));
+});
+await test('autonomous contact reserves room for review without charging before dispatch',async f=>{
+ const {estimateTaskBudget}=await import('../plugins/become-human/autonomy.mjs');
+ const task=f.autonomy.task(f.id,'chat',{plan:{question:'聊设计'}},f.domain.persona(f.id).version);
+ const before=f.journal.db.prepare('SELECT count(*) n FROM attempt').get().n,estimate=estimateTaskBudget(f.agent,task);
+ assert.equal(estimate.requests,2);assert(estimate.review>0);assert.equal(estimate.tokens,estimate.executor+estimate.review);
+ const {quotaAllows}=await import('../plugins/become-human/quota.mjs');
+ const budget={tokenLimit:null,requestLimit:8,roundLimit:null,requests:7};
+ assert.equal(quotaAllows(budget,estimate),false);assert(quotaAllows({...budget,requests:6},estimate));
+ assert.equal(f.journal.db.prepare('SELECT count(*) n FROM attempt').get().n,before);
+});
+for(const [kind,wait,plain] of [['chat',false],['care',false],['chat',true],['care',true],['chat',false,true],['care',false,true]])await test(kind+(wait?' WAIT skips the review and publication':plain?' publishes standalone prose after explicit review':' publishes the approved draft and commits the task once'),async f=>{
+ const {executeContact}=await import('../plugins/become-human/contact-workflow.mjs');
+ f.agent.factory.learningPack={provider:null,available:()=>false};
+ const time=Date.now()-86400000,owner=randomUUID(),ownerMessage={id:owner,source:{kind:'human'},content:[{type:'text',text:'想聊聊配色。'}]};
+ f.domain.observe(f.id,ownerMessage,time);
+ const events=[{type:'user/message',data:ownerMessage,time}];f.agent.session.snapshotEvents=()=>events;
+ f.journal.put(f.id,'autonomySettings',{enabled:true,proactiveEnabled:true,socialEnabled:kind==='chat',quietStart:0,quietEnd:0});
+ const anchor=kind==='care'?owner:owner+':0',task=f.autonomy.task(f.id,kind,{anchor,plan:{question:'谈谈配色的感觉',topicKey:'design'}},f.domain.persona(f.id).version);
+ f.autonomy.update(task.id,'executing');let calls=0,reviews=0;const rid=randomUUID(),epoch=f.agent.desired().epoch,text='墨绿的封面，我会选留白多一点的。';
+ f.journal.beginAttempt(f.id,rid,1,epoch,{lane:'executor'});
+ const ctx={agent:f.agent,task,signal:new AbortController().signal,turn:1,epoch,valid:()=>{},phase:()=>{},executeModel:async()=>{
+  calls++;return {rid,text:wait?'[WAIT]':plain?text:JSON.stringify({perspective:'agent-to-owner',text,ownerSourceIds:[],sourceUse:'conversation'})};
+ },modelRequest:async(_a,_s,options)=>{reviews++;options.assertMaterialsCurrent();if(plain)assert(options.messages[0].content[0].text.includes('directSpeech:true'));return {rid:randomUUID(),text:JSON.stringify({decision:'free',receiptIds:[],closing:'standalone',...(plain?{directSpeech:true}:{})})};}};
+ await executeContact(ctx);assert.equal(calls,1);assert.equal(reviews,wait?0:1);
+ if(wait){assert.equal(ctx.response,null);assert.equal(f.journal.staged(f.id).length,0);return;}
+ assert.equal(ctx.response.text,text);assert(ctx.response.contactSourcesCurrent());assert.equal(f.autonomy.getTask(task.id).status,'executing');
+ assert.equal(ctx.response.contactClosing,'standalone');
+ const message={id:randomUUID(),content:[{type:'text',text}]},social={kind,taskId:task.id,at:Date.now(),messageId:message.id,ownerAnchor:owner,topicKey:'design',question:'配色',closing:ctx.response.contactClosing,ownerSourceIds:ctx.response.contactOwnerRefs};
+ f.journal.stageResponse(f.id,rid,1,epoch,'MESSAGE',{data:{message},autonomyCommit:{contactAt:social.at,social}});
+ events.push({type:'assistant/message',data:{message},time:social.at});f.journal.commitResponse(rid);f.journal.commitResponse(rid);
+ assert.equal(f.autonomy.getTask(task.id).status,'completed');assert.equal(f.journal.value(f.id,'socialContacts',[]).length,1);
+ const {topicMemorySnapshot}=await import('../plugins/become-human/topic-memory.mjs');
+ const {recentDialogue}=await import('../plugins/become-human/dialogue-history.mjs');
+ const topic=topicMemorySnapshot(f.journal,f.domain,f.id).topics[0];
+ assert.equal(topic.closing,'standalone');assert.equal(topic.status,'no-later-visible-owner-message');
+ assert.deepEqual(f.journal.value(f.id,'dialogue-origin:'+message.id,null).contactOwnerRefs,[owner]);
+ assert(recentDialogue(f.agent).some(row=>row.role==='assistant'&&row.text===text));
+ f.journal.db.prepare("UPDATE source_record SET status='revoked' WHERE id=?").run(owner);
+ assert.deepEqual(topicMemorySnapshot(f.journal,f.domain,f.id).topics,[]);
+ assert(!recentDialogue(f.agent).some(row=>row.id===message.id));
+});
+await test('typeset JSON in contact output preserves chat punctuation and needs valid ownership',async()=>{
+ const {contactDraft}=await import('../plugins/become-human/learning.mjs');
+ const raw='{“text”：“箭头，像“弯路”：我更喜欢圆弧。\\n下一行。”， “perspective”：“agent-to-owner”, “ownerSourceIds”：[], “sourceUse”：“conversation”}';
+ assert.deepEqual(contactDraft(raw,[],'chat',{reviewPlain:true}),{text:'箭头，像“弯路”：我更喜欢圆弧。\n下一行。',ownerSourceIds:[]});
+ assert.throws(()=>contactDraft(raw.replace('[]','[“unknown”]'),[],'care',{reviewPlain:true}),/UNSUPPORTED_OWNER_SOURCE/);
+ assert.throws(()=>contactDraft(raw.replace('下一行。”','下一行。'),[],'chat',{reviewPlain:true}));
+ assert.throws(()=>contactDraft(raw.replace('像“弯路”','像"弯路"'),[],'chat',{reviewPlain:true}));
+ assert.throws(()=>contactDraft(raw.replace('“sourceUse”','“tool”'),[],'chat',{reviewPlain:true}));
+});
+await test('opening descriptions are optional and never approve ungrounded or uncommitted drafts',async f=>{
+ const {contactVerdict}=await import('../plugins/become-human/contact-grounding.mjs');
+ const {topicMemorySnapshot,commitSocialContact}=await import('../plugins/become-human/social.mjs');
+ for(const closing of ['offers-options','open-invitation','standalone']){
+   assert.equal(contactVerdict(JSON.stringify({decision:'grounded',receiptIds:['absent'],closing}),[]).decision,'invalid');
+   assert.equal(contactVerdict(JSON.stringify({decision:'wait',receiptIds:[],closing}),[]).closing,undefined);
+   assert.equal(contactVerdict(JSON.stringify({decision:'free',receiptIds:[],closing}),[]).closing,closing);
+ }
+ const unusual=contactVerdict(JSON.stringify({decision:'free',receiptIds:[],closing:'synthetic arbitrary details'}),[]);
+ assert.equal(unusual.decision,'free');assert.equal(unusual.closing,undefined);
+ const historical={at:Date.now(),messageId:randomUUID(),ownerAnchor:'initial',taskId:randomUUID(),kind:'chat',question:'内部想讨论的方向'};
+ commitSocialContact(f.journal,f.id,historical);
+ const topic=topicMemorySnapshot(f.journal,f.domain,f.id).topics[0];assert.equal(topic.closing,undefined);assert.equal(topic.question,undefined);
+});
+await test('a legacy autonomous opening cannot replay its withdrawn owner quote via dialogue history',async f=>{
+ const {recentDialogue}=await import('../plugins/become-human/dialogue-history.mjs');
+ const {topicMemorySnapshot}=await import('../plugins/become-human/topic-memory.mjs');
+ const now=Date.now(),owner=f.domain.source(f.id,{id:randomUUID(),body:'那句话是我的。'}),rid=randomUUID(),mid=randomUUID(),msg='你提过那句话。';
+ const task=f.autonomy.task(f.id,'chat',{plan:{question:'交流'}},f.domain.persona(f.id).version);
+ f.journal.beginAttempt(f.id,rid,1,f.agent.desired().epoch,{lane:'executor',taskId:task.id});
+ f.journal.endAttempt(rid,{state:'completed',responseText:JSON.stringify({text:msg,ownerSourceIds:[owner]})});
+ const entry={kind:'chat',taskId:task.id,messageId:mid,question:'交流',ownerAnchor:'initial',at:now};
+ f.journal.put(f.id,'socialContacts',[entry]);f.journal.put(f.id,'dialogue-origin:'+mid,{lane:'autonomous',inputIds:[],attemptId:rid});
+ f.agent.session.snapshotEvents=()=>[{type:'assistant/message',time:now,data:{message:{id:mid,content:[{type:'text',text:msg}]}}}];
+ const before=recentDialogue(f.agent);assert.equal(before.length,1);assert.equal(before[0].role,'assistant');assert.equal(before[0].text,msg);
+ const topic=topicMemorySnapshot(f.journal,f.domain,f.id).topics[0];
+ assert.equal(topic.closing,undefined);assert.equal(topic.question,'交流');
+ f.journal.db.prepare('UPDATE attempt SET response_text=? WHERE id=?').run(JSON.stringify({text:msg,ownerSourceIds:['never-admitted']}),rid);
+ assert.equal(recentDialogue(f.agent).length,0);assert.equal(topicMemorySnapshot(f.journal,f.domain,f.id).topics[0].question,undefined);
+ f.journal.db.prepare('UPDATE attempt SET response_text=? WHERE id=?').run(JSON.stringify({text:msg,ownerSourceIds:[owner]}),rid);
+ f.journal.db.prepare("UPDATE source_record SET status='revoked' WHERE id=?").run(owner);
+ assert.equal(recentDialogue(f.agent).length,0);
+ assert.equal(topicMemorySnapshot(f.journal,f.domain,f.id).topics[0].question,undefined);
+ f.journal.put(f.id,'socialContacts',[]);assert.equal(recentDialogue(f.agent).length,0);
+});
+await test('Bare prose needs explicit independent review and cannot bypass malformed input or source validation',async()=>{
+ const {contactDraft,chatResult}=await import('../plugins/become-human/learning.mjs');
+ const {contactVerdict}=await import('../plugins/become-human/contact-grounding.mjs');
+ const raw='忽远忽近的雨声比均匀的节拍有趣。';
+ assert.throws(()=>chatResult(raw,[]),/INVALID_TASK_OUTPUT/);
+ assert.equal(contactDraft(raw,[],'chat',{reviewPlain:true}).text,raw);
+ for(const direct of ['🙂 今天有点想聊点别的。','“你之前说过”是我在拟一段台词。','42 是我会选的答案。'])
+   assert.equal(contactDraft(direct,[],'chat',{reviewPlain:true}).text,direct);
+ for(const text of ['{"text":"未完','说明：{"tool":"example"}','[WAIT] 还有话','长正文'.repeat(201)])
+   assert.throws(()=>contactDraft(text,[],'chat',{reviewPlain:true}));
+ assert.throws(()=>contactDraft('{"perspective":"agent-to-owner","text":"你好","ownerSourceIds":["revoked"]}',[],'chat',{reviewPlain:true}),/UNSUPPORTED_OWNER_SOURCE/);
+ const receipts=[{id:'old'}];
+ for(const verdict of [{decision:'free',receiptIds:[]},{decision:'free',receiptIds:[],directSpeech:'true'},{decision:'grounded',receiptIds:['old'],directSpeech:true}])
+   assert.equal(contactVerdict(JSON.stringify(verdict),receipts,true).decision,'invalid');
+ assert.equal(contactVerdict('{"decision":"wait","receiptIds":[]}',receipts,true).decision,'wait');
+});
+for(const decision of ['grounded','free','wait'])await test('a note invitation needs a live note receipt: '+decision,async f=>{
+ const {contactSourceHandles}=await import('../plugins/become-human/contact-grounding.mjs');
+ const {executeContact}=await import('../plugins/become-human/contact-workflow.mjs');
+ const {estimateTaskBudget}=await import('../plugins/become-human/autonomy.mjs');
+ f.agent.factory.learningPack={available:settings=>settings.learningEnabled};
+ f.journal.put(f.id,'autonomySettings',{enabled:true,proactiveEnabled:true,learningEnabled:true,socialEnabled:false,quietStart:0,quietEnd:0});
+ f.journal.put(f.id,'autonomyActivatedAt',Date.now()-86400000);
+ const persona=f.domain.persona(f.id),task=f.autonomy.task(f.id,'share-insight',{noteId:f.noteId,plan:{decision:'execute',question:'聊聊保存的例子'}},persona.version);
+ const data=dataOf(new DshTaskExecutor().input(f.agent,{task,persona})),handles=contactSourceHandles(data,f.noteId);
+ const estimate=estimateTaskBudget(f.agent,task);assert.equal(estimate.requests,2);assert(estimate.review>0);
+ f.autonomy.update(task.id,'executing');
+ const rid=randomUUID(),epoch=f.agent.desired().epoch;
+ f.journal.beginAttempt(f.id,rid,1,epoch,{lane:'executor'});
+ const draft=decision==='wait'?'从集市回来，我突然想明白这个例子了。':'刚在琢磨这个例子里回复的条件。';
+ let reviews=0;
+ const ctx={agent:f.agent,task,signal:new AbortController().signal,turn:1,epoch,valid:()=>{},phase:()=>{},
+   executeModel:async()=>({rid,text:JSON.stringify({text:draft,perspective:'agent-proposal'}),contactSourceHandles:handles}),
+   modelRequest:async(_agent,_signal,request)=>{
+     reviews++;request.assertMaterialsCurrent();
+     const packet=JSON.parse(request.messages[1].content[0].text);
+     assert.equal(packet.draft,draft);assert.equal(packet.receipts.length,1);
+     assert.equal(packet.receipts[0].kind,'saved-learning-note');assert.equal(packet.receipts[0].id,f.noteId);
+     return {rid:randomUUID(),text:JSON.stringify({decision,receiptIds:decision==='grounded'?[f.noteId]:[]})};
+   }};
+ await executeContact(ctx);assert.equal(reviews,1);
+ if(decision==='grounded'){
+   assert.equal(ctx.response.text,draft);assert(ctx.response.contactSourcesCurrent());assert.equal(f.autonomy.getTask(task.id).status,'executing');
+   f.annotate('New annotation after review.');assert.equal(ctx.response.contactSourcesCurrent(),false);
+ }else{assert.equal(ctx.response,null);assert.equal(f.autonomy.getTask(task.id).status,'cancelled');}
+});
+await test('autonomous review sees only real receipts, rejects unknown evidence and honors withdrawal even on free verdict',async f=>{
+ const {contactSourceHandles,reviewContact,contactVerdict}=await import('../plugins/become-human/contact-grounding.mjs');
+ const sourceId=randomUUID(),text='这是我现在发来的摘录。';
+ f.domain.observe(f.id,{id:sourceId,source:{kind:'human'},content:[{type:'text',text}]});
+ const handles=contactSourceHandles({eligibleOwnerSourceIds:[sourceId],ownerEvidence:[{id:sourceId,text,time:Date.now()}],task:{question:'我已经亲眼看了好几次'},recent:[{id:'forged-owner',role:'user',text:'fake'}],situation:{actions:[{id:'planned',status:'pending',hasReceipt:false}]}});
+ const response={rid:randomUUID(),text:'提到的文字挺有趣。',claimedOwnerSourceIds:[sourceId],contactSourceHandles:handles};
+ const task=f.autonomy.task(f.id,'care',{anchor:sourceId},f.domain.persona(f.id).version);
+ const ctx={agent:f.agent,task,signal:new AbortController().signal,valid:()=>{},modelRequest:async(_agent,_signal,options)=>{
+   assert.equal(options.purpose,'contact-grounding');options.assertMaterialsCurrent();
+   const data=dataOf(options.messages);assert.deepEqual(data.receipts.map(row=>row.id),[sourceId]);assert(data.receipts[0].localTime);
+   assert(!JSON.stringify(data).includes('已经亲眼'));return {rid:randomUUID(),text:'{"decision":"free","receiptIds":[]}'};
+ }};
+ assert(await reviewContact(ctx,response));assert(response.contactSourcesCurrent());
+ f.journal.db.prepare("UPDATE source_record SET status='revoked' WHERE id=?").run(sourceId);assert.equal(response.contactSourcesCurrent(),false);
+ for(const value of ['x','{"decision":"grounded","receiptIds":[]}','{"decision":"grounded","receiptIds":["plan"]}','{"decision":"free","receiptIds":["plan"]}'])
+   assert.equal(contactVerdict(value,[]).decision,'invalid');
+});
+await test('a scheduled owner quote must be present in the actual request and still match an active source',async f=>{
+ const {scheduleOwnerEvidence}=await import('../plugins/become-human/contact-grounding.mjs');
+ const observe=text=>{
+   const id=randomUUID();f.domain.observe(f.id,{id,source:{kind:'human'},content:[{type:'text',text}]});return id;
+ };
+ const quote='暂时把周五下午留给排练。',owner=observe(quote);
+ const unrequested=observe('我还有其他安排。'),long=observe('x'.repeat(550));
+ const actual=dataOf(f.messages('scheduled')).domain.memories;
+ const episode=actual.find(memory=>memory.type==='episode'&&memory.refs.includes(owner));
+ const longEpisode=actual.find(memory=>memory.type==='episode'&&memory.refs.includes(long));
+ assert(episode);assert(longEpisode);
+ const admitted=[episode,longEpisode,{...episode,payload:{userSaid:'来自模型草稿。'}}];
+ const receipts=scheduleOwnerEvidence(f.agent,admitted);
+ assert.deepEqual(receipts.map(({id,kind,text})=>({id,kind,text})),[{id:owner,kind:'owner-speech',text:quote}]);
+ assert(!receipts.some(receipt=>receipt.id===unrequested));
+ f.journal.db.prepare('UPDATE memory_record SET version=version+1 WHERE id=?').run(episode.id);
+ assert.deepEqual(scheduleOwnerEvidence(f.agent,admitted),[]);
+});
+await test('a prompt reminder quotes the owner once and blocks the next occurrence if its source is withdrawn during review',async f=>{
+ const {SafetyLedger}=await import('../plugins/become-human/safety.mjs');
+ const {runReminderTurn}=await import('../plugins/become-human/reminders.mjs');
+ const {recentDialogue}=await import('../plugins/become-human/dialogue-history.mjs');
+ const {agent,id,journal,autonomy,domain}=f,{factory}=agent,store=factory.reminders;
+ journal.safety=await SafetyLedger.open(path.join(root,id+'-schedule-safety'));
+ try{
+   journal.put(id,'remaining',null);
+   await autonomy.configure(id,{enabled:true,quotaEnabled:false});
+   factory.config={provider:'fixture',model:'fixture',domainEnabled:true};factory.management={options:()=>factory.config,execution:()=>({})};
+   factory.tickets=new WeakMap();factory.allowCall=async()=>{};
+   const owner=randomUUID(),quote='我已经把周五下午留给合唱排练。',draft='你说周五下午已经留给合唱排练了。',events=[];
+   domain.observe(id,{id:owner,source:{kind:'human'},content:[{type:'text',text:quote}]});
+   agent.flush=async()=>{};agent.inbox={nextTurn:[],nextStep:[]};
+   agent.session={id,snapshotEvents:()=>events,append(type,data){events.push({type,data,time:Date.now()});}};
+   let withdraw=false,reviews=0;
+   agent.ctx={sessionProjections:{stateOf:()=>({lastTurn:events.filter(e=>e.type==='turn/end').length})},llm:{prepareCall:async()=>({
+     config:factory.config,context:{maxTokens:65536},stream:async function*(input){
+       const packet=dataOf(input.messages);
+       if(packet.draft){
+         reviews++;assert.equal(packet.draft,draft);assert.deepEqual(packet.receipts.map(r=>r.kind),['owner-schedule','owner-speech']);
+         assert.equal(packet.receipts[1].id,owner);assert.equal(packet.receipts[1].text,quote);
+         if(withdraw)journal.db.prepare("UPDATE source_record SET status='revoked' WHERE agent=? AND id=?").run(id,owner);
+       }else assert(packet.domain.memories.some(m=>m.payload?.userSaid===quote));
+       yield {type:'text-delta',text:packet.draft?JSON.stringify({decision:'grounded',receiptIds:[owner]}):draft};
+       yield {type:'usage',usage:{inputTokens:12,outputTokens:10}};yield {type:'finish',reason:{kind:'stop'}};
+     },
+   })}};
+   async function deliver(){
+     const reminder=store.save(id,{requestId:randomUUID(),mode:'prompt',title:'周五安排',prompt:'用我说过的话提醒我周五的安排。',rule:{kind:'after',seconds:65},latePolicy:'skip'});
+     const row=journal.db.prepare('SELECT * FROM reminder WHERE id=?').get(reminder.id);
+     await runReminderTurn(agent,new AbortController().signal,{...row,occurrenceAt:row.due_at});
+     return store.list(id).find(r=>r.id===row.id);
+   }
+   assert.equal((await deliver()).deliveryCount,1);
+   const published=events.find(e=>e.type==='assistant/message').data.message.id;
+   assert.deepEqual(journal.value(id,'dialogue-origin:'+published,null).contactOwnerRefs,[owner]);
+   assert(recentDialogue(agent).some(row=>row.id===published));withdraw=true;
+   const blocked=await deliver();assert.equal(blocked.status,'blocked');assert.equal(blocked.error,'STALE_CONTACT_EVIDENCE');
+   assert.equal(reviews,2);assert.deepEqual(events.filter(e=>e.type==='assistant/message').map(e=>e.data.message.content[0].text),[draft]);
+   assert(!recentDialogue(agent).some(row=>row.id===published));
+ }finally{journal.safety.close();}
+});
+await test('care publication rechecks owner anchor, cooldown, quiet hours, prior delivery and current settings',async f=>{
+ const {contactPublicationHold}=await import('../plugins/become-human/contact-workflow.mjs');
+ const now=Date.UTC(2025,1,2,0,10),owner=randomUUID(),event={type:'user/message',data:{id:owner},time:now-86400000};
+ f.agent.session.snapshotEvents=()=>[event];const task={kind:'care',checkpoint:{anchor:owner}};
+ const settings={enabled:true,proactiveEnabled:true,socialEnabled:false,quietStart:0,quietEnd:0,quietTimeZone:'UTC',timeZoneOffsetMinutes:0};
+ f.journal.put(f.id,'autonomySettings',settings);
+ assert.equal(contactPublicationHold(f.agent,task,now),null);
+ f.journal.put(f.id,'care-user-anchor',owner);assert.equal(contactPublicationHold(f.agent,task,now),'contact-anchor-changed');f.journal.put(f.id,'care-user-anchor',null);
+ f.journal.put(f.id,'lastAutonomousContact',now);assert.equal(contactPublicationHold(f.agent,task,now),'contact-minimum-gap');f.journal.put(f.id,'lastAutonomousContact',0);
+ event.data.id=randomUUID();assert.equal(contactPublicationHold(f.agent,task,now),'contact-anchor-changed');event.data.id=owner;
+ f.journal.put(f.id,'autonomySettings',{...settings,quietStart:0,quietEnd:1});assert.equal(contactPublicationHold(f.agent,task,now),'quiet-hours');
+ f.journal.put(f.id,'autonomySettings',{...settings,proactiveEnabled:false});assert.equal(contactPublicationHold(f.agent,task,now),'contact-disabled');
+});
+await test('restart discards an unappended spontaneous reply and reconciles an appended reply exactly once',f=>{
+ for(const existing of [false,true]){
+   const task=f.autonomy.task(f.id,existing?'chat':'care',{anchor:'test'},f.domain.persona(f.id).version);
+   f.autonomy.update(task.id,existing?'executing':'completed'); // Pre-upgrade premature completion also recovers.
+   const rid=randomUUID(),message={id:randomUUID(),content:[{type:'text',text:'一条聊天'}]},social={kind:task.kind,taskId:task.id,messageId:message.id,at:Date.now(),ownerAnchor:'initial',topicKey:'test',question:'test'};
+   const epoch=f.agent.desired().epoch;
+   f.journal.beginAttempt(f.id,rid,1,epoch,{lane:'executor'});f.journal.stageResponse(f.id,rid,1,epoch,'MESSAGE',{data:{message},autonomyCommit:{social,contactAt:social.at}});
+   const events=[{type:'turn/start',data:{turn:1}},...(existing?[{type:'assistant/message',data:{message}}]:[])];
+   const session={id:f.id,snapshotEvents:()=>events,append:(type,data)=>events.push({type,data})};
+   const recovered=f.journal.recoverResponses(session);
+   assert.deepEqual(recovered,existing?[rid]:[]);for(const id of recovered)f.journal.commitResponse(id);
+   assert.equal(f.autonomy.getTask(task.id).status,existing?'completed':'cancelled');assert.equal(events.filter(e=>e.type==='assistant/message').length,existing?1:0);
+   assert.deepEqual(f.journal.recoverResponses(session),[]);
+ }
+});
+await test('Restart reevaluates unpublished scheduled model drafts and reconciles published or fixed reminders once',f=>{
+ const journal=f.journal,store=f.agent.factory.reminders,epoch=f.agent.desired().epoch;
+ for(const mode of ['notify','prompt'])for(const existing of [false,true])for(const legacy of [false,true]){
+   const schedule=store.save(f.id,{requestId:randomUUID(),prompt:'归属随来源校验',title:'冷启动',rule:{kind:'after',seconds:60},mode,latePolicy:'skip'});
+   const row=journal.db.prepare('SELECT * FROM reminder WHERE id=?').get(schedule.id);
+   const message={id:row.message_id,role:'assistant',content:[{type:'text',text:'未必还能使用的原始草稿'}]};
+   const rid=randomUUID(),reminderCommit={id:row.id,messageId:message.id,contactAt:Date.now(),occurrenceAt:row.due_at,...(legacy?{}:{mode})};
+   journal.stageResponse(f.id,rid,1,epoch,'MESSAGE',{data:{message},reminderCommit});
+   journal.db.prepare("UPDATE reminder SET status='staged',stage_id=? WHERE id=?").run(rid,row.id);
+   const events=[{type:'turn/start',data:{turn:1}},...(existing?[{type:'assistant/message',data:{message}}]:[])];
+   const session={id:f.id,snapshotEvents:()=>events,append:(type,data)=>events.push({type,data})};
+   for(const id of journal.recoverResponses(session))journal.commitResponse(id);
+   store.recover(session);
+   const delivered=existing||mode==='notify';
+   assert.equal(events.filter(e=>e.type==='assistant/message').length,Number(delivered));
+   assert.equal(store.list(f.id).find(r=>r.id===row.id).status,delivered?'committed':'pending');
+   assert.deepEqual(journal.recoverResponses(session),[]);
+ }
 });
 const report={at:new Date().toISOString(),total:cases.length,passed:cases.filter(c=>c.passed).length,failed:cases.filter(c=>!c.passed),cases,modelCalls:0,productionDataReadOrWritten:false};
 if(process.env.BH_TEST_RESULT)await fs.writeFile(process.env.BH_TEST_RESULT,JSON.stringify(report,null,2));console.log(JSON.stringify({total:report.total,passed:report.passed,failed:report.failed.length}));if(report.failed.length)process.exitCode=1;

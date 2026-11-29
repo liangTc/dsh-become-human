@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {initiativeId,initiativeReviewId,initiativeWaitId,initiativeLimit} from './initiative.mjs';
 
 const clip=(value,max=180)=>Array.from(String(value??'')).slice(0,max).join('');
 const liveAgent=(factory,id)=>[...factory.handles].map(handle=>handle.agent).find(agent=>agent?.id===id);
@@ -42,7 +43,7 @@ export function compactCognition(agent,{limit=3,experience,origin='owner'}={}){
   const focusValid=!focus.matterId||(()=>{try{return store.getMatter(agent.id,focus.matterId).refs.every(ref=>ref.valid);}catch{return false;}})();
   return {experience:self.experience??null,version:1,revision:store.revision(agent.id),status:{desired:self.status.desired,phase:self.status.phase,autonomyPaused:self.status.paused,activeLane:self.status.activeLane},
     attention:{matterId:focus.matterId,taskId:focus.taskId,reason:focusValid?clip(focus.reason):'关联依据已失效，需先核对'},
-    matters:items.map(item=>({id:item.id,version:item.version,title:clip(item.title,100),kind:item.kind,status:item.status,priority:item.priority,why:clip(item.why,120),nextAction:clip(item.nextAction,140),stopCondition:clip(item.stopCondition,140),sourceKind:item.sourceKind,refs:item.refs.slice(0,4).map(ref=>({type:ref.type,id:ref.id,valid:ref.valid}))})),
+    matters:items.map(item=>({id:item.id,version:item.version,title:clip(item.title,100),kind:item.kind,status:item.status,wait:item.wait,priority:item.priority,why:clip(item.why,120),nextAction:clip(item.nextAction,140),stopCondition:clip(item.stopCondition,140),sourceKind:item.sourceKind,refs:item.refs.slice(0,4).map(ref=>({type:ref.type,id:ref.id,valid:ref.valid}))})),
     reflections:store.reflections(agent.id,{limit:2}).items.map(record=>({id:record.id,taskId:record.evidence.task.id,result:record.evidence.task.status,reason:record.evidence.reason,nextStep:record.evidenceValidityChanged?'关联依据已变化，需先核对，不沿用旧结论。':clip(record.recommendation.reason,180),requiresReevaluation:record.evidenceValidityChanged===true,reviewStatus:record.review?.status??'unreviewed'})),
     capabilities:self.capabilities.filter(cap=>cap.available).slice(0,6).map(cap=>({id:cap.id,effect:cap.effect,autonomous:cap.autonomous})),
     limits:{singleMainSession:true,singleExecutionLane:true,taskReceiptIsNotOwnerSatisfaction:true,changesRequireExistingPermissions:true},scope:'Configured identity remains persona. This block contains intentions, runtime facts and labelled inferences, not owner facts or proof of consciousness.'};
@@ -56,30 +57,40 @@ export function matterAllowed(agent,task){
 
 // Matters propose directions within the existing scheduler. They cannot turn
 // a conversation into an unrestricted tool job or auto-activate a goal.
-export function boardCandidate(agent,settings,{chat=null,now=Date.now()}={}){
-  const store=agent.factory.cognition;if(!store)return null;
+export function boardOptions(agent,settings,{chat=null,now=Date.now()}={}){
+  const result={candidates:[],toolIntent:null,toolIntents:[]};
+  const store=agent.factory.cognition;if(!store)return result;
   const selection=store.attentionCandidates(agent.id,{now,candidateLimit:128});
-  if(!selection.gates.allowed)return null;
+  if(!selection.gates.allowed)return result;
   const focus=store.attentionState(agent.id),preferred=focus.preferredMatterId??focus.matterId;
   const ordered=[...selection.candidates].sort((a,b)=>(b.matterId===preferred)-(a.matterId===preferred)||b.score-a.score);
   for(const row of ordered){
+    if(!['conversation','question','research','other'].includes(row.kind)||row.kind==='other'&&row.origin!=='agent')continue;
     const item=store.getMatter(agent.id,row.matterId);
     if(item.request_id?.startsWith('autonomy-task:'))continue;
+    if(row.kind==='other'&&!item.request_id?.startsWith('initiative:'))continue;
     const linked=[...item.refs.filter(ref=>ref.type==='task').map(ref=>agent.factory.autonomy.getTask(ref.id)).filter(Boolean),...agent.factory.journal.db.prepare("SELECT id,status FROM autonomy_task WHERE agent=? AND json_extract(checkpoint,'$.matterId')=?").all(agent.id,item.id)];
     // A user reopening a matter is not authorisation to retry its failed task.
     if(linked.some(task=>['failed','ready','suspended','waiting-budget','executing'].includes(task.status)))continue;
     const question=clip(item.nextAction||item.title,240);
+    const matter={matterId:item.id,matterVersion:item.version,matterContract:{title:clip(item.title,100),why:clip(item.why,180),expectedOutcome:clip(item.expectedOutcome,200),stopCondition:clip(item.stopCondition,200)}};
+    if(item.origin==='agent'&&item.request_id?.startsWith('initiative:')&&result.toolIntents.length<initiativeLimit)result.toolIntents.push({...matter,question});
     if(['research','question'].includes(item.kind)&&settings.learningEnabled&&settings.searchEnabled){
-      const candidate={kind:'research',question,matterId:item.id,matterVersion:item.version,matterContract:{title:clip(item.title,100),why:clip(item.why,180),expectedOutcome:clip(item.expectedOutcome,200),stopCondition:clip(item.stopCondition,200)}};
-      if(!agent.factory.autonomy.deferred(agent.id,{candidate,matterId:item.id},now))return candidate;
+      const candidate={kind:'research',question,...matter};
+      if(!agent.factory.autonomy.deferred(agent.id,{candidate,matterId:item.id},now))result.candidates.push(candidate);
     }
-    if(item.kind==='conversation'&&chat)return {...chat,matterId:item.id,matterVersion:item.version,matterContract:{title:clip(item.title,100),why:clip(item.why,180),expectedOutcome:clip(item.expectedOutcome,200),stopCondition:clip(item.stopCondition,200)},question:clip(chat.question+'；结合当前关注事项：'+question,240)};
+    if(item.kind==='conversation'&&chat)result.candidates.push({...chat,...matter,question});
   }
-  return null;
+  result.toolIntent=result.toolIntents[0]??null;return result;
 }
+
+export function boardCandidate(agent,settings,options){return boardOptions(agent,settings,options).candidates[0]??null;}
 
 export function linkMatterTask(agent,task){
   const store=agent.factory.cognition;if(!store)return task;
+  // The proposal creates its own traceable card. A mechanical task card
+  // would duplicate the entry and could consume the final board slot.
+  if([initiativeId,initiativeReviewId,initiativeWaitId,'propose-goal-replan'].includes(task.checkpoint.behaviorId)&&!task.checkpoint.matterId)return task;
   let item;
   try{item=store.bindTask(agent.id,task,{question:task.checkpoint.plan?.question,value:task.checkpoint.plan?.value});}
   catch(error){if(task.checkpoint.matterId||error.message!=='MATTER_LIMIT')throw error;agent.factory.journal.audit(agent.id,'matter-binding-held',{taskId:task.id,code:'MATTER_LIMIT'});return task;}

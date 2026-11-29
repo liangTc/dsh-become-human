@@ -45,5 +45,5 @@ export function modelText(value){
  try{return userRecord(JSON.parse(value));}catch{return userRecord(value);}
 }
 
-const capabilityNames={'read-public-page':'阅读公开网页','compare-public-page':'比较网页变化','mcp-read-public-page':'通过 MCP 阅读网页','dsh-session-list':'查看 DSH 会话列表','dsh-session-read':'阅读 DSH 会话','dsh-session-prompt':'向 DSH 会话提交任务','dsh-session-cancel':'停止 DSH 会话任务','list-learning-notes':'查找已保存的笔记','read-learning-note':'阅读学习笔记','write-learning-report':'保存学习报告'};
+const capabilityNames={'read-public-page':'阅读公开网页','compare-public-page':'比较网页变化','mcp-read-public-page':'通过 MCP 阅读网页','dsh-session-create':'新建 DSH 工作会话','dsh-session-list':'查看 DSH 会话列表','dsh-session-read':'阅读 DSH 会话','dsh-session-prompt':'向 DSH 会话提交任务','dsh-session-cancel':'停止 DSH 会话任务','list-learning-notes':'查找已保存的笔记','read-learning-note':'阅读学习笔记','write-learning-report':'保存学习报告'};
 export const capabilityName=value=>capabilityNames[value]??value??'扩展能力';

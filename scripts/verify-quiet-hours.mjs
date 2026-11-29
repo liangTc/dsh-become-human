@@ -97,6 +97,16 @@ test('a reminder uses its independent timer inside the quiet window and commits 
   assert.equal(agent.desired().next_tick,open);
 });
 
+test('a recurring reminder displays the time at its occurrence in its own named zone',async t=>{
+  const agent=scheduler(t,Date.parse('2026-07-01T12:59:00Z')),j=agent.factory.journal;
+  const reminders=agent.factory.reminders=new ReminderStore(j);
+  reminders.save(agent.id,{requestId:'local-nine-am',title:'早间约定',prompt:'带上清单',mode:'notify',latePolicy:'skip',rule:{kind:'daily',time:'09:00:00',timeZone:'America/New_York'}});
+  t.mock.timers.tick(minute);
+  await agent.drive(new AbortController().signal);
+  const messages=agent.session.snapshotEvents().filter(e=>e.type==='assistant/message');
+  assert.equal(messages.length,1);assert.match(messages[0].data.message.content[0].text,/2026-07-01 09:00:00/);
+});
+
 test('waking late after the quiet window coalesces missed intervals into one check',t=>{
   const agent=scheduler(t,open+45*minute),j=agent.factory.journal;
   j.tickAt(agent.id,open);agent.due();agent.due();agent.arm();

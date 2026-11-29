@@ -1,10 +1,10 @@
 # 安装与升级
 
-> **测试版 0.7.0-beta.45。** [GitHub Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0-beta.45) · [npm 安装包](https://www.npmjs.com/package/dsh-become-human-web/v/0.7.0-beta.45) · [本版发行说明](https://github.com/liangTc/dsh-become-human/blob/v0.7.0-beta.45/docs/RELEASE_BETA45.md)
+> **0.7.0。** [GitHub Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0) · [验收范围](STABLE_RELEASE.md)。Web 与 Desktop 的 24 小时跨日观察仍在进行，尚未完成。
 
 [返回首页](../README.md) · [配置说明](CONFIGURATION.md) · [使用指南](USAGE.md) · [测试状态](TESTING_STATUS.md)
 
-**本版仍在测试。** Windows 上的独立 profile 已验证首次安装与冷重启。原生 DeepSeek 的新机器无缓存安装、真实供应商调用及长期运行仍有待验证。
+Windows Web 和实际 Desktop rc3、rc5 已分别验证首次安装、beta.45 升级、重启保全与界面；一个日志插件通过真实供应商模型的完整自主开发安装链。原生 DeepSeek 的新机器无缓存整链及长期运行仍保留各自待验收范围。
 
 ## 支持范围
 
@@ -23,14 +23,14 @@ Desktop 首次设置可选择宿主模型，退出并重新启动后回到原会
 
 安装流程是：**安装一个组合包 → 打开 Human 完成首次设置 → 创建并启动**。组合包已经包含后台代码；插件自动准备专用运行目录和内部 profile，复用宿主的 Node 与 DSH 启动后台，无需另装第二套 Human 程序。
 
-下载并保留与版本对应的 `.tgz` 与 SHA-256 文件。[beta.45 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0-beta.45)
+下载并保留与版本对应的 `.tgz` 与 SHA-256 文件。[0.7.0 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0)
 
 <a id="desktop-windows"></a>
 
 ## 在 Windows Desktop 安装
 
 1. 在官方 DSH Desktop 的「关于」确认版本为 `0.2.2-rc.3` 或 `0.2.2-rc.5`，在宿主的模型设置中配置要使用的模型。
-2. 下载 `dsh-become-human-web-0.7.0-beta.45.tgz`，并用同版 `.sha256` 核对文件。[安装包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.45/dsh-become-human-web-0.7.0-beta.45.tgz) · [SHA-256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.45/dsh-become-human-web-0.7.0-beta.45.tgz.sha256)
+2. 下载 `dsh-become-human-web-0.7.0.tgz`，并用同版 `.sha256` 核对文件。[安装包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz) · [SHA-256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz.sha256)
 3. 从 Desktop 左侧进入「插件 → 添加插件」，在「包名或地址」填入安装包的**绝对路径**，点击「安装」，再选择「立即启用」。若宿主提示重启，退出并重新打开 Desktop。
 4. 从左侧栏打开 **Human**，选择宿主模型并完成首次设置。Desktop 使用应用自带的 Electron/Node 和 DSH 启动独立后台。以后在 Desktop 的插件管理中更新。
 
@@ -43,7 +43,7 @@ Desktop 首次设置可选择宿主模型，退出并重新启动后回到原会
 在 PowerShell 中启动指定版本：
 
 ```powershell
-npx @deepseek-ai/dsh@0.2.0-rc.2 web
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web
 ```
 
 通过 DSH 设置 → 模型，配置可用的模型 API。Human 首次设置会列出兼容的现有模型，选择后自动保存，不必手工抄写 Provider ID 和 Model ID。选择和初始化不会额外发起模型测试调用；首次真正聊天或执行已开启的自主任务时才产生相应模型请求。
@@ -65,30 +65,30 @@ npx @deepseek-ai/dsh@0.2.0-rc.2 web
 
 ## 2. 获取安装包
 
-### 从 npm 安装当前测试版
+### 从 GitHub 发行包直接安装
 
 停止要更新的 DSH 服务后执行（与下方 `.tgz` 方式二选一）：
 
 ```powershell
-npx @deepseek-ai/dsh@0.2.0-rc.2 plugin --profile web add dsh-become-human-web@0.7.0-beta.45 --registry=https://registry.npmjs.org/
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz --registry=https://registry.npmjs.org/
 ```
 
-安装后直接进入第 4 步启动与配置，无需重复安装本地包。首次发布时镜像可能延迟，示例指定 npm 官方仓库。
+安装后直接进入第 4 步启动与配置，无需重复安装本地包。示例从 GitHub 获取组合包，依赖使用 npm 官方仓库。
 
 <a id="使用预构建包推荐"></a>
 
 ### 使用预构建包
 
-从 [v0.7.0-beta.45 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0-beta.45) 下载以下两个附件，并保存到同一目录：
+从 [v0.7.0 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0) 下载以下两个附件，并保存到同一目录：
 
-- [dsh-become-human-web-0.7.0-beta.45.tgz](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.45/dsh-become-human-web-0.7.0-beta.45.tgz)
-- [dsh-become-human-web-0.7.0-beta.45.tgz.sha256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.45/dsh-become-human-web-0.7.0-beta.45.tgz.sha256)
+- [dsh-become-human-web-0.7.0.tgz](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz)
+- [dsh-become-human-web-0.7.0.tgz.sha256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz.sha256)
 
 在该目录打开 PowerShell，校验后再安装：
 
 ```powershell
-$humanExpectedSha = ((Get-Content -LiteralPath './dsh-become-human-web-0.7.0-beta.45.tgz.sha256' -Raw).Trim() -split '\s+')[0]
-$humanActualSha = (Get-FileHash -LiteralPath './dsh-become-human-web-0.7.0-beta.45.tgz' -Algorithm SHA256).Hash
+$humanExpectedSha = ((Get-Content -LiteralPath './dsh-become-human-web-0.7.0.tgz.sha256' -Raw).Trim() -split '\s+')[0]
+$humanActualSha = (Get-FileHash -LiteralPath './dsh-become-human-web-0.7.0.tgz' -Algorithm SHA256).Hash
 if ($humanExpectedSha -notmatch '^[a-fA-F0-9]{64}$' -or $humanActualSha -ine $humanExpectedSha) {
   throw '安装包校验失败，请重新核对下载来源和文件。'
 }
@@ -121,7 +121,7 @@ npm run release:package
 在安装包所在目录执行，文件名替换为实际文件名：
 
 ```powershell
-npx @deepseek-ai/dsh@0.2.0-rc.2 plugin --profile web add ./dsh-become-human-web-0.7.0-beta.45.tgz
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add ./dsh-become-human-web-0.7.0.tgz
 ```
 
 这是 DSH 官方组合包安装路径，会更新 profile 的依赖与 bundle 列表。不要用普通 `npm install` 代替 profile 注册，也不要只复制 `manager.mjs`。[官方打包与安装说明](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish) 说明了 `.tgz`、本地目录和 profile 的区别。
@@ -129,7 +129,7 @@ npx @deepseek-ai/dsh@0.2.0-rc.2 plugin --profile web add ./dsh-become-human-web-
 ## 4. 启动并完成首次设置
 
 ```powershell
-npx @deepseek-ai/dsh@0.2.0-rc.2 web --no-open
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 
 打开终端打印的认证地址，进入左侧 Human 入口。认证链接等同访问凭据，不要贴到 issue、截图或公开日志中。新安装会显示首次设置向导：

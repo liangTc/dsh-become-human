@@ -1,5 +1,5 @@
 const invalid=()=>{throw Object.assign(new Error('INVALID_CAPABILITY_SETTINGS'),{code:'INVALID_CAPABILITY_SETTINGS'});};
-const fields=new Set(['sessionReadEnabled','sessionReadScope','sessionWriteEnabled','sessionWriteScope','readSessionIds','writeSessionIds','allowedSessionIds','browser']);
+const fields=new Set(['sessionReadEnabled','sessionReadScope','sessionWriteEnabled','sessionWriteScope','sessionCreateEnabled','sessionCreateOnOwnerRequest','readSessionIds','writeSessionIds','allowedSessionIds','browser']);
 const scope=value=>{if(value!==undefined&&value!=='all'&&value!=='selected')invalid();return value??'selected';};
 
 // An old signed policy used one list for both operations. Once either split
@@ -19,12 +19,14 @@ function normalizeIds(value){
 
 export function normalizeSessionGrants(input={}){
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!fields.has(key)))invalid();
-  for(const key of ['sessionReadEnabled','sessionWriteEnabled']){
+  for(const key of ['sessionReadEnabled','sessionWriteEnabled','sessionCreateEnabled','sessionCreateOnOwnerRequest']){
     if(input[key]!==undefined&&typeof input[key]!=='boolean')invalid();
   }
   return {
     sessionReadEnabled:input.sessionReadEnabled===true,sessionReadScope:scope(input.sessionReadScope),
     sessionWriteEnabled:input.sessionWriteEnabled===true,sessionWriteScope:scope(input.sessionWriteScope),
+    sessionCreateEnabled:input.sessionCreateEnabled===true,
+    sessionCreateOnOwnerRequest:input.sessionCreateEnabled===true&&input.sessionCreateOnOwnerRequest===true,
     readSessionIds:normalizeIds(sessionGrantIds(input)),writeSessionIds:normalizeIds(sessionGrantIds(input,true)),
   };
 }
