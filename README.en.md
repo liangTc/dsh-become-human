@@ -27,7 +27,7 @@ The host installs and manages plugins. New tools remain subject to authorization
 
 A real-model test has verified the full path for one log-processing plugin: a natural business request, autonomous gap discovery, owner approval, development, testing, host installation, execution and restart. Cross-day observation is running on Windows Web and Desktop; long-term persona quality still needs separate validation.
 
-> **Publishing 0.7.0.** Installation, upgrade and UI acceptance have passed on Windows Web and Desktop. One log-processing plugin also passed the full real-model development and installation flow. The 24-hour cross-day tests on both platforms are still running and are not counted as passed for this release. [Acceptance scope and records](docs/STABLE_RELEASE.md)
+> **0.7.0 released on 2026-11-29.** Installation, upgrade and UI acceptance have passed on Windows Web and Desktop. One log-processing plugin also passed the full real-model development and installation flow. The 24-hour cross-day tests on both platforms are still running and are not counted as passed for this release. [Acceptance scope and records](docs/STABLE_RELEASE.md)
 
 ## Get started
 

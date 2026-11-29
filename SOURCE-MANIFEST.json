@@ -1,9 +1,9 @@
 {
   "format": 1,
   "version": "0.7.0",
-  "status": "candidate",
+  "status": "published",
   "targetChannel": "stable",
-  "published": false,
+  "published": true,
   "files": [
     {
       "path": ".editorconfig",
@@ -47,8 +47,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 71396,
-      "sha256": "83521352e4714ee74151d0320fd6fbe888527dd75521f3be2df2d20db86c242f"
+      "bytes": 71397,
+      "sha256": "01efdcac456a578b94b32b672dbd374ce614abb0c8a5e7ab2bfa48e48d14ee83"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -67,13 +67,13 @@
     },
     {
       "path": "README.en.md",
-      "bytes": 4431,
-      "sha256": "229dbd2b250189093151e5fd5ec9ea35c0893281e395f596101b8ce078588da8"
+      "bytes": 4443,
+      "sha256": "e9f0cbc95fdb5f7e2105b1be99defdbc2cf30788c6a6f9c6e9663e3087e84b22"
     },
     {
       "path": "README.md",
-      "bytes": 4007,
-      "sha256": "61e7c0c90850043e0493ece1ed5cb69ddd5ad6e5c36c1e817d846b6138fe233d"
+      "bytes": 4023,
+      "sha256": "ae649dca3ce4274ce8d27eaaca409b541230b7c5568a7f6595be2649d6b60e70"
     },
     {
       "path": "SECURITY.md",
