@@ -2,7 +2,7 @@
 
 **以独立人格为核心，拥有记忆与自主行动能力，能通过插件拓展自己的 Personal Agent。**
 
-本包为 `0.7.0` 稳定版候选，尚未发布；安装成功不代表完整验收通过。[验收范围](docs/STABLE_RELEASE.md)
+`0.7.1` 面向 Windows DSH Web 和 Desktop，两端共用这个安装包。[发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.1)
 
 ## 能力
 
@@ -15,10 +15,10 @@
 
 支持 Windows DSH Web `0.2.0-rc.2` 与 Windows DSH Desktop `0.2.2-rc.3 / rc.5`。Web 验证使用 Node.js 24+ 与 pnpm `11.28.5` JavaScript CLI，Desktop 使用应用自带运行环境。
 
-候选验收使用 `dsh-become-human-web-0.7.0.tgz` 的绝对路径，并核对同版 SHA-256：
+下载 `dsh-become-human-web-0.7.1.tgz` 并核对同版 SHA-256，再通过宿主安装。[安装包与校验文件](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.1)
 
 - **Desktop**：插件 → 添加插件 → 填入 tgz 路径 → 安装并启用 → 重启。
-- **Web**：使用[固定工具版本的安装和启动命令](docs/STABLE_RELEASE.md#本地候选与安装)，在独立测试 DSH_HOME 中安装同一个包；无需修改全局 pnpm。
+- **Web** 使用固定版本的 pnpm 和 DSH，在 `web` profile 添加组合包并启动宿主。[命令示例](docs/INSTALLATION.md#使用预构建包推荐)
 
 打开 **Human → 选择模型 → 设置人物与额度 → 创建并启动**。自主活动和人格偏移默认关闭，按需开启。模型先在宿主配置，凭据通过引用解析；首次设置不接收明文密钥。
 

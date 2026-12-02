@@ -47,6 +47,12 @@ const selectionRejections=new Set([
   'INVALID_PUBLIC_SEARCH_QUERY',
 ]);
 
+// These failures describe this model output. They do not change the owner's run intent.
+const replyRejections = new Set([
+  'INVALID_DIALOGUE_RESPONSE', 'INVALID_DIALOGUE_STATE', 'INVALID_STYLE_REPAIR_OUTPUT',
+  'CONVERSATION_REVIEW_REJECTED', 'INVALID_CONVERSATION_REVIEW', 'CONVERSATION_REVIEW_UNAVAILABLE',
+  'INVALID_FOREGROUND_SOURCE_REPLY', 'INVALID_CHAT_OUTPUT', 'EMPTY_MODEL_OUTPUT', 'OUTPUT_LIMIT',
+]);
 function deferAutonomousModel(journal,id,modelFailure,wakeIntervalMs){
   const previous=journal.value(id,'autonomyModelBackoff',null);
   const consecutiveFailures=(previous?.consecutiveFailures??0)+1;
@@ -259,7 +265,11 @@ export async function runAutonomyTurn(agent,signal){
     else if(roundTimeout){store.defer(id,task,'AUTONOMOUS_ROUND_TIMEOUT',settings.sourceIntervalMs);j.put(id,'autonomyWait','AUTONOMOUS_ROUND_TIMEOUT');phase('waiting');}
     else if(parentSignal.aborted){reason=agent.cause?.kind==='owner-supplement'?{kind:'completed'}:{kind:'aborted',reason:agent.cause??{kind:'user'}};phase('preempted');}
     else if(code==='AUTONOMOUS_BUDGET_EXHAUSTED'){const estimate=task?estimateTaskBudget(agent,store.getTask(task.id)):{tokens:0,requests:1};store.requestBudget(id,task?.id??'new-task',autonomousBudgetEstimate(estimate,error.neededTokens));j.put(id,'autonomyWait','autonomous-budget');phase('waiting-budget');}
-    else if((transient||code==='STALE_WORK_MEMORY')&&lane==='foreground'&&ownerBatch){
+    else if(!stageId&&task&&lane!=='foreground'&&(selectionRejections.has(code)||replyRejections.has(code)||code==='INVALID_PROACTIVE_OUTPUT')){
+      store.defer(id,task,code,settings.wakeIntervalMs);
+      j.put(id,'autonomyWait',code);phase('waiting');
+    }
+    else if(!stageId&&(transient||code==='STALE_WORK_MEMORY'||replyRejections.has(code))&&lane==='foreground'&&ownerBatch){
       // Consumed owner input stays available for an explicit retry.
       reason={kind:'error',error:{code:'HUMAN_AUTONOMY_ERROR',message:code}};
       j.put(id,'lastError',code);phase('idle');

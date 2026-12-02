@@ -36,7 +36,9 @@ function safeFields(value:any,depth=0):any{
 export default function EventLog({api,s,ui}:any){
   const {Button,Field,Input,Select,Band,Empty,ReadState,useRead,TaskDetail,JsonDetails}=ui;
   const [filters,setFilters]=useState(emptyFilters),[draft,setDraft]=useState(emptyFilters),[cursors,setCursors]=useState<any[]>([{}]),[nonce,setNonce]=useState(0),[view,setView]=useState<'timeline'|'tasks'>('timeline'),[task,setTask]=useState(''),[error,setError]=useState('');
-  const input={kind:'activity',limit:25,...filters,...cursors.at(-1),from:filters.from?new Date(filters.from).getTime():undefined,to:filters.to?new Date(filters.to).getTime():undefined};
+  const [pageSize,setPageSize]=useState(25),[exporting,setExporting]=useState(false);
+  const baseInput={kind:'activity',sessionId:s.sessionId,...filters,from:filters.from?new Date(filters.from).getTime():undefined,to:filters.to?new Date(filters.to).getTime():undefined};
+  const input={...baseInput,...cursors.at(-1),limit:pageSize};
   const result=useRead(api,input,nonce),applied=Object.values(filters).filter(Boolean).length;
   const groups=useMemo(()=>{
     const grouped=new Map<string,any[]>();for(const event of result.data?.items??[]){const key=event.taskId??'';if(!grouped.has(key))grouped.set(key,[]);grouped.get(key)!.push(event);}return [...grouped.entries()];
@@ -48,17 +50,39 @@ export default function EventLog({api,s,ui}:any){
     setError('');setFilters({...draft});setCursors([{}]);setNonce(value=>value+1);
   }
   function reset(){setError('');setDraft(emptyFilters());setFilters(emptyFilters());setCursors([{}]);setNonce(value=>value+1);}
-  const exportPage=()=>{if(result.data)ui.download({...result.data,items:result.data.items.map((event:any)=>({...event,data:safeFields(event.data)}))},'human-events-page.json');};
+  function downloadItems(items:any[],scope:string,query:any,metadata:any){
+    ui.download({total:metadata.total,tracingSince:metadata.tracingSince,deliveryHistory:metadata.deliveryHistory,hasMore:scope==='page'&&metadata.hasMore,next:scope==='page'?metadata.next:null,exportScope:scope,exportedCount:items.length,filters:query,items:items.map(event=>({...event,data:safeFields(event.data)}))},'human-events-'+scope+'.json');
+  }
+  async function exportAll(){
+    setExporting(true);setError('');
+    const query={...baseInput,to:baseInput.to??Date.now(),limit:100};
+    const items:any[]=[],ids=new Set<string>();
+    let cursor={},metadata:any;
+    try{
+      for(;;){
+        const page=await api.read({...query,...cursor});
+        metadata??=page;
+        if(page.total!==metadata.total||page.items.some((row:any)=>ids.has(row.id)))throw Error('导出期间记录发生变化，请重试。');
+        for(const row of page.items){ids.add(row.id);items.push(row);}
+        if(!page.hasMore)break;
+        if(!page.next||!page.items.length)throw Error('日志分页未返回下一页。');
+        cursor=page.next;
+      }
+      if(ids.size!==metadata.total)throw Error('导出条数与筛选结果不一致，请重试。');
+      downloadItems(items,'range',query,metadata);
+    }catch(cause){setError(cause instanceof Error?cause.message:'导出失败，请重试。');}
+    finally{setExporting(false);}
+  }
   const renderEvent=(event:any)=><article className="hn-activity-event" key={event.id}>
     <span className="hn-activity-event-dot" data-status={event.status} aria-hidden="true"/>
     <div className="hn-activity-event-body"><div className="hn-activity-event-top"><strong>{title(event)}</strong><time>{format(ui,event.time)}</time></div>
       <p className="hn-activity-event-meta"><span>{typeNames[event.type]??'其他事件'}</span><span data-status={event.status}>{statuses[event.status]??'已记录'}</span><span>{originName(event.origin,s)}</span>{event.lane?<span>{lanes[event.lane]??'其他阶段'}</span>:null}</p>
-      {(event.data?.summary??event.data?.reason??event.data?.code??event.data?.error)&&<p className="hn-record-text">{typeof(event.data?.summary??event.data?.reason??event.data?.code??event.data?.error)==='string'?ui.errorText(safeFields(event.data?.summary??event.data?.reason??event.data?.code??event.data?.error)):'查看下方记录了解详情。'}</p>}<div className="hn-activity-event-links">{event.taskId?<button type="button" className="hn-link" onClick={()=>setTask(event.taskId)}>查看关联任务 <span aria-hidden="true">↗</span></button>:null}<JsonDetails value={safeFields(event.data)} label="查看内容"/></div>
+      {(event.data?.summary??event.data?.reason??event.data?.code??event.data?.error)&&<p className="hn-record-text">{typeof(event.data?.summary??event.data?.reason??event.data?.code??event.data?.error)==='string'?ui.errorText(safeFields(event.data?.summary??event.data?.reason??event.data?.code??event.data?.error)):'查看下方记录了解详情。'}</p>}<div className="hn-activity-event-links">{event.taskId?<button type="button" className="hn-link" onClick={()=>setTask(event.taskId)}>查看关联任务 <span aria-hidden="true">↗</span></button>:null}<button type="button" className="hn-link" onClick={()=>downloadItems([event],'item',baseInput,result.data)}>导出这条事件</button><JsonDetails value={safeFields(event.data)} label="查看内容"/></div>
     </div>
   </article>;
   return <div className="hn-activity-events">
-    <div className="hn-activity-toolbar"><p>按时间查看执行记录，或沿着一个任务追溯每一步。</p><div className="hn-activity-toolbar-actions"><Button disabled={result.loading} onClick={()=>setNonce(value=>value+1)}>刷新</Button><Button disabled={!result.data} onClick={exportPage}>导出日志</Button></div></div>
-    <div className="hn-activity-log-tools"><div className="hn-activity-view-switch" role="group" aria-label="事件排列方式"><button type="button" aria-pressed={view==='timeline'} onClick={()=>setView('timeline')}>按时间</button><button type="button" aria-pressed={view==='tasks'} onClick={()=>setView('tasks')}>按任务</button></div><span className="hn-activity-caption">每页 25 条</span></div>
+    <div className="hn-activity-toolbar"><p>按时间查看执行记录，或沿着一个任务追溯每一步。</p><div className="hn-activity-toolbar-actions"><Button disabled={result.loading} onClick={()=>setNonce(value=>value+1)}>刷新</Button><Button disabled={!result.data||result.loading} onClick={()=>downloadItems(result.data.items,'page',input,result.data)}>导出本页</Button><Button disabled={exporting} onClick={exportAll}>{exporting?'正在导出…':'导出全部筛选结果'}</Button></div></div>
+    <div className="hn-activity-log-tools"><div className="hn-activity-view-switch" role="group" aria-label="事件排列方式"><button type="button" aria-pressed={view==='timeline'} onClick={()=>setView('timeline')}>按时间</button><button type="button" aria-pressed={view==='tasks'} onClick={()=>setView('tasks')}>按任务</button></div><label>每页条数 <select value={pageSize} onChange={e=>{setPageSize(Number(e.target.value));setCursors([{}]);}}>{[10,15,25,50,100].map(size=><option key={size} value={size}>{size}</option>)}</select></label></div>
     <details className="hn-activity-filters"><summary>高级筛选{applied?<span className="hn-activity-filter-count">{applied} 项已应用</span>:null}</summary>
       <form className="hn-activity-filter-grid" onSubmit={event=>{event.preventDefault();apply();}}>
         <Field label="开始时间"><Input type="datetime-local" value={draft.from} onChange={(value:string)=>patch('from',value)}/></Field><Field label="结束时间"><Input type="datetime-local" value={draft.to} onChange={(value:string)=>patch('to',value)}/></Field>
@@ -73,7 +97,7 @@ export default function EventLog({api,s,ui}:any){
       <p className="hn-activity-result-caption">共 {count(ui,data.total)} 条记录 · 第 {cursors.length} 页{view==='tasks'?' · 以下任务仅归组本页事件':''}</p>
       {!data.items.length?<Empty>这个范围内还没有符合条件的事件。可以调整筛选后再看看。</Empty>:view==='timeline'?<div className="hn-activity-event-list">{data.items.map(renderEvent)}</div>:<div className="hn-activity-task-groups">{groups.map(([id,rows],index)=><section key={id||'independent'} className="hn-activity-task-group"><header><div><h3>{id?'关联任务 '+(index+1):'独立事件'}</h3><span>{rows.length} 条本页记录</span></div>{id?<Button onClick={()=>setTask(id)}>查看完整任务</Button>:null}</header><div className="hn-activity-event-list">{rows.map(renderEvent)}</div></section>)}</div>}
       <nav className="hn-activity-pagination" aria-label="事件日志分页"><Button disabled={cursors.length<2||result.loading} onClick={()=>setCursors(value=>value.slice(0,-1))}>上一页</Button><span>第 {cursors.length} 页</span><Button disabled={!data.hasMore||result.loading} onClick={()=>setCursors(value=>[...value,data.next])}>下一页</Button></nav>
-      <details className="hn-activity-record-note"><summary>记录口径与追踪范围</summary><p>模型事件中的供应商报告用量与保守占额口径不同；手机发送回执也不代表已人工确认实收。追踪启用时间：{format(ui,data.tracingSince)}。导出仅包含当前筛选下的这一页事件。</p></details>
+      <details className="hn-activity-record-note"><summary>记录口径与追踪范围</summary><p>模型事件中的供应商报告用量与保守占额口径不同；手机发送回执也不代表已人工确认实收。追踪启用时间：{format(ui,data.tracingSince)}。</p></details>
     </>}</ReadState>
     {task?<TaskDetail api={api} id={task} onClose={()=>setTask('')}/>:null}
   </div>;

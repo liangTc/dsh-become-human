@@ -25,18 +25,18 @@ Human extends its capabilities through this flow:
 
 The host installs and manages plugins. New tools remain subject to authorization. This release supports new Human v1 plugins without external runtime dependencies, continuous-run recovery, multiple intents and revisions to future plan steps. [Design and boundaries](docs/CORE_DESIGN.md)
 
-A real-model test has verified the full path for one log-processing plugin: a natural business request, autonomous gap discovery, owner approval, development, testing, host installation, execution and restart. Cross-day observation is running on Windows Web and Desktop; long-term persona quality still needs separate validation.
+One log-processing plugin completed the full path from an owner request and approval to real-model development, testing, host installation, execution and restart. [Test records](docs/TESTING_STATUS.md)
 
-> **0.7.0 released on 2026-11-29.** Installation, upgrade and UI acceptance have passed on Windows Web and Desktop. One log-processing plugin also passed the full real-model development and installation flow. The 24-hour cross-day tests on both platforms are still running and are not counted as passed for this release. [Acceptance scope and records](docs/STABLE_RELEASE.md)
+> **0.7.1** improves how chat replies end and how drafts are checked before sending. Ordinary answers can stop at the result, while requested explanations and quotations stay intact. [Release notes](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.1)
 
 ## Get started
 
-Windows DSH Desktop `0.2.2-rc.3 / rc.5`: download the [0.7.0 combined package](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz), enter its absolute path under **Plugins → Add plugin**, enable it and restart.
+Windows DSH Desktop `0.2.2-rc.3 / rc.5`: download the [0.7.1 combined package](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.1/dsh-become-human-web-0.7.1.tgz), enter its absolute path under **Plugins → Add plugin**, enable it and restart.
 
 Windows DSH Web `0.2.0-rc.2`, Node.js 24+: configure a model in the host. These installation and startup commands pin the tested pnpm `11.28.5` JavaScript CLI without changing global pnpm:
 
 ```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz --registry=https://registry.npmjs.org/
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.1/dsh-become-human-web-0.7.1.tgz --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 

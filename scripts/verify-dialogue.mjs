@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {DomainMemory} from '../plugins/become-human/domain.mjs';
 import {DialogueState,dialogueFrame,nativeDialogueMessages,leakedDialogueHeader} from '../plugins/become-human/dialogue-frame.mjs';
@@ -15,7 +15,7 @@ import {expressionSkills} from '../plugins/become-human/expression.mjs';
 import {SkillStore} from '../plugins/become-human/skill-store.mjs';
 import {Context} from '@deepseek-ai/cordis';
 import SkillRegistry from '@deepseek-ai/dsh-skill';
-import {reviewMessages,validateReview,reviewReplyUnits} from '../plugins/become-human/conversation-review.mjs';
+import {reviewMessages,validateReview,reviewReplyUnits,onlyRedundantAside} from '../plugins/become-human/conversation-review.mjs';
 
 // Synthetic reviewer receipts test control flow; their assessment is not a semantic quality verdict.
 const serialize=value=>JSON.stringify(value&&typeof value==='object'&&Array.isArray(value.issues)&&['accept','revise'].includes(value.decision)?{assessment:'Synthetic reviewer fixture; only protocol and lifecycle behavior are under test.',...value}:value);
@@ -238,13 +238,248 @@ await test('An invalid review degrades explicitly after one protocol repair with
  f.agent.factory.conversationReview=true;const input=f.owner('你好');let calls=0;
  const result=await choiceDialogueRequest(async(_a,_s,o)=>{calls++;return {rid:randomUUID(),text:o.purpose==='conversation-review'?'不是 JSON':serialize({reply:'未取得检查结论的草稿'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});assert.equal(calls,3);assert.equal(result.text,'未取得检查结论的草稿');assert.equal(result.dialogueQuality.status,'review-unavailable');assert(f.audits.some(([,kind,data])=>kind==='conversation-review-unavailable'&&data.semanticVerified===false));assert(!f.ends.some(([,r])=>r.error==='CONVERSATION_REVIEW_UNAVAILABLE'));assert.equal(f.db.prepare("SELECT count(*) n FROM outbox WHERE kind='assistant'").get().n,0,'Only the canonical caller may commit a returned draft');
 });
+await test('Per-unit assessment notes from a live reviewer cannot change its typed decision',()=>{
+ const reply='我在。',units=reviewReplyUnits(reply),receipt={decision:'accept',issues:[],unitChecks:[{id:'R1',purpose:'answer',basis:'直接回应。',assessment:'明确肯定。'}]};
+ assert.deepEqual(validateReview(JSON.stringify(receipt),reply,{units}).unitChecks,[{id:'R1',purpose:'answer',basis:'直接回应。'}]);
+ for(const changes of [{purpose:'needs-correction'},{assessment:{decision:'accept'}},{id:'wrong'}]){
+   const invalid={...receipt,unitChecks:[{...receipt.unitChecks[0],...changes}]};
+   assert.throws(()=>validateReview(JSON.stringify(invalid),reply,{units}),/INVALID_CONVERSATION_REVIEW/);
+ }
+});
+await test('Malformed review receipts leave the reviewer available for the next message',async f=>{
+ f.agent.factory.conversationReview=true;let reviews=0;
+ const run=choiceDialogueRequest(async(_a,_s,o)=>({rid:randomUUID(),text:o.purpose==='conversation-review'?(++reviews<=2?'{}':serialize({decision:'accept',issues:[]})):serialize({reply:'在呢。'})}));
+ for(const text of ['在吗？','再聊聊？']){
+   const input=f.owner(text);
+   const response=await run(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+   if(reviews===2)assert.equal(response.dialogueQuality.reason,'invalid-review-receipt');
+   else assert.equal(response.dialogueQuality,undefined);
+ }
+ assert.equal(reviews,3);
+});
 await test('Cancellation during the serial review consumes the draft without publishing it',async f=>{
  f.agent.factory.conversationReview=true;const input=f.owner('你好'),controller=new AbortController();let calls=0;
  await assert.rejects(choiceDialogueRequest(async(_a,_s,o)=>{calls++;if(o.purpose==='conversation-review'){controller.abort();throw new Error('USER_PREEMPTED');}return {rid:randomUUID(),text:serialize({reply:'尚未提交的草稿'})};})(f.agent,controller.signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))}),/USER_PREEMPTED/);assert.equal(calls,2);assert(f.ends.some(([,r])=>r.state==='cancelled'));assert.equal(f.db.prepare("SELECT count(*) n FROM outbox WHERE kind='assistant'").get().n,0);
 });
+await test('A social reply can be published with style feedback and a compact review receipt',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('在吗？'),reply='在呢。你要继续聊吗？';let calls=0;
+ const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+   calls++;
+   if(options.purpose!=='conversation-review')return {rid:randomUUID(),text:JSON.stringify({reply})};
+   const packet=JSON.parse(options.messages[1].content[0].text);
+   const unitChecks=packet.replyUnits.map(({id},index)=>({id,purpose:index===0?'social':'unnecessary'}));
+   return {rid:randomUUID(),text:JSON.stringify({unitChecks,decision:'revise',issues:[{kind:'off-topic-redundancy',span:'你要继续聊吗？',reason:'多余的追问。'}]})};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.equal(result.text,reply);assert.equal(calls,2);assert.equal(result.dialogueQuality.status,'style-warning');
+ assert(!f.ends.some(([,outcome])=>outcome.state==='validation-rejected'));
+});
+await test('A completed answer with a separately identified redundant aside needs only one review',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('周几出发？'),reply='周二。日期已经说过啦。';let calls=0;
+ const result=await rawChoiceDialogueRequest(async(_agent,_signal,o)=>{
+   calls++;
+   if(o.purpose!=='conversation-review')return {rid:randomUUID(),text:JSON.stringify({reply})};
+   const units=reviewReplyUnits(reply);
+   const review={unitChecks:units.map(({id},i)=>({id,purpose:i===0?'answer':'unnecessary'})),decision:'revise',issues:[{kind:'off-topic-redundancy',span:units[1].text,reason:'重复说明。'}]};
+   for(const [kind,span] of [['off-topic-redundancy',reply],['speaker-attribution',units[1].text],['unsupported-tool-progress',units[1].text]]){
+     assert.equal(onlyRedundantAside({...review,issues:[{kind,span}]},reply),false);
+   }
+   return {rid:randomUUID(),text:JSON.stringify(review)};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.equal(calls,2);assert.equal(result.text,reply);assert.equal(result.dialogueQuality.reason,'answered-with-redundant-aside');
+});
+await test('Only a fully cited terminal aside can be omitted from a self-contained scalar answer, preserving the revise verdict',async f=>{
+ f.agent.factory.conversationReview=true;
+ const question='四川的省会是哪个城市？',answer='成都是四川省会',aside='川菜火锅好看也好吃那种地方。';
+ const draft=answer+'，'+aside;
+ const samples=[
+   {input:question,draft,expected:answer+'。'},
+   {input:question,draft:answer+'。'+aside,expected:answer+'。',span:aside.slice(0,-1)},
+   {input:'一共多少支？',draft:'十二支，我可喜欢这个数了。',expected:'十二支。'},
+   {input:question,draft,span:'川菜火锅好看'},
+   {input:question,draft,history:aside},
+   {input:question,draft:'因为成都是四川省会，'+aside},
+   {input:question,draft:'我对这座城市的印象，'+aside},
+   {input:question,draft:'我的选择是成都，'+aside},
+   {input:question,draft:answer+'，只要喜欢川菜才能参加。'},
+   {input:question,draft:answer+'，儿童免费。',confirmed:false},
+   {input:question,draft,confirmed:false},
+   {input:question,draft:'“'+answer+'”，'+aside},
+   {input:'四川的省会是哪个城市？也说说你觉得当地的饭菜怎么样。',draft},
+   {input:'四川的省会是哪个城市？请复述刚才的原话。',draft},
+   {input:'剩余次数是多少？',draft:'十二次。缺页时可能不足。'},
+ ];
+ for(const {input:text,draft,expected,span,history,confirmed=true} of samples){
+   const input=f.owner(text),calls=[];
+   const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+     calls.push(options.purpose??'draft');
+     if(options.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+     const units=JSON.parse(options.messages[1].content[0].text).replyUnits;
+     const unitChecks=units.map(({id},i)=>({id,purpose:i===0?'answer':'unnecessary'}));
+     return {rid:randomUUID(),text:serialize({decision:'revise',unitChecks,...(confirmed?{standaloneAnswer:'R1'}:{}),issues:[{kind:'off-topic-redundancy',span:span??units.at(-1).text,reason:'多余的附言。'}]})};
+   })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input],history?[f.past(history)]:[]))});
+   assert.equal(result.text,expected??draft,text+' '+draft);
+   assert.equal(result.dialogueQuality.status,'style-warning');
+   assert.equal(result.dialogueQuality.omittedAsideUnit,expected?'R2':undefined);
+   assert.equal(f.audits.findLast(([,event])=>event==='conversation-review-completed')[2].decision,'revise');
+   assert.deepEqual(calls,['draft','conversation-review']);
+ }
+});
+await test('A reviewed delivery postscript is omitted in the first accepted pass, preserving the original formula',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('我有两盒铅笔，每盒六支，一共有多少支？请写个算式解释一下，数字或中文都行。');
+ const answer=String.raw`每盒六支，两盒就是 \( 6 \times 2 = 12 \) 支。`;
+ const draft=answer+'\n\n算式给您放这儿了。',calls=[];
+ const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+   calls.push(options.purpose??'draft');
+   if(options.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+   const units=JSON.parse(options.messages[1].content[0].text).replyUnits;
+   const last=units.at(-1).id;
+   assert.equal(options.messages.deliveryPostscriptCandidate.id,last);
+   // The receipt can be ordered differently from the draft.
+   const unitChecks=units.map(({id})=>({id,purpose:id===last?'delivery-postscript':'answer'})).reverse();
+   return {rid:randomUUID(),text:serialize({unitChecks,decision:'accept',issues:[]})};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.equal(result.text,answer);
+ assert.deepEqual(calls,['draft','conversation-review']);
+ assert(f.audits.some(([,event])=>event==='dialogue-delivery-postscript-omitted'));
+ assert(!f.ends.some(([,outcome])=>outcome.state==='validation-rejected'));
+});
+await test('A proven count recap is removed before independent review of every requested labelled value',async f=>{
+ f.agent.factory.conversationReview=true;
+ const question='这家店满50元免邮，不满要收6元。49元和50元的订单，运费各多少？';
+ const tiers='49元不够满减门槛，运费收6块；50元刚好达标，运费为零。';
+ const sizes='甲：3厘米；乙：5厘米；丙：7厘米。';
+ for(const [inputText,prefix,tail,canOffer] of [
+   [question,tiers,'就这两档。',true],
+   ['甲、乙和丙的长度分别是多少厘米？',sizes,'以上三项。',true],
+   ['一共有几档？'+question,tiers,'就这两档。',false],
+   ['是否只有两档？'+question,tiers,'就这两档。',false],
+   ['请再加个总结。'+question,tiers,'就这两档。',false],
+   ['请说明这是全部吗？'+question,tiers,'就这两档。',false],
+   [question,tiers,'就这三档。',false],
+   [question,'49元运费收6块；50元的还要确认。','就这两档。',false],
+   [question,'49元运费收6块；49元还是收费。','就这两档。',false],
+   ['甲、乙和丙的长度分别是多少厘米？','甲：3厘米；乙：5厘米。','以上两项。',false],
+   ['旅行一共持续多久？','周六出发；周日回来。','就这两天。',false],
+ ]){
+   const input=f.owner(inputText),draft=prefix+tail,calls=[];
+   const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+     calls.push(options.purpose??'draft');
+     if(options.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+     const packet=JSON.parse(options.messages[1].content[0].text);
+     assert.equal(!!options.messages.countRecap,canOffer,inputText+draft);
+     assert.equal(options.messages.deliveryPostscriptCandidate,undefined);
+     assert.equal(packet.draft,canOffer?prefix:draft);
+     assert.deepEqual(packet.replyUnits,reviewReplyUnits(packet.draft));
+     // The real receipt called the recap necessary context. Editing no longer
+     // depends on the reviewer choosing an optional purpose for this sentence.
+     const unitChecks=packet.replyUnits.map(({id,text})=>({id,purpose:text===tail?'necessary-context':'answer'}));
+     return {rid:randomUUID(),text:serialize({unitChecks,decision:'accept',issues:[]})};
+   })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+   assert.equal(result.text,canOffer?prefix:draft);
+   assert.deepEqual(calls,['draft','conversation-review']);
+   const [, ,receipt]=f.audits.findLast(([,event])=>event==='conversation-review-completed');
+   assert.equal(receipt.decision,'accept');
+   assert.equal(receipt.draftHash,createHash('sha256').update(result.text).digest('hex'));
+   assert.equal(receipt.originalDraftHash,canOffer?createHash('sha256').update(draft).digest('hex'):undefined);
+   assert.equal(receipt.countRecapUnit,canOffer?reviewReplyUnits(draft).at(-1).id:undefined);
+ }
+ const attributed=reviewMessages(f.payload([f.owner(question)]),tiers+'就这两档。',{allowCountRecapEdit:false});
+ assert.equal(JSON.parse(attributed[1].content[0].text).draft,tiers+'就这两档。');
+ assert.equal(attributed.countRecap,undefined);
+});
+await test('A shortened answer with wrong values is rejected on each independent review',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('这家店满50元免邮，不满要收6元。49元和50元的订单，运费各多少？');
+ const wrong='49元运费为零；50元运费收6元。',draft=wrong+'就这两档。',calls=[];
+ await assert.rejects(rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+   calls.push(options.purpose??'draft');
+   if(options.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+   const {draft:reviewed,replyUnits}=JSON.parse(options.messages[1].content[0].text);
+   assert.equal(reviewed,wrong);
+   const unitChecks=replyUnits.map(({id})=>({id,purpose:'needs-correction'}));
+   const issues=[{kind:'unsupported-memory-certainty',span:wrong,reason:'两个金额均与本轮明确给出的运费规则相反。'}];
+   return {rid:randomUUID(),text:serialize({unitChecks,decision:'revise',issues})};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))}),/CONVERSATION_REVIEW_REJECTED/);
+ assert.deepEqual(calls,['draft','conversation-review','draft','conversation-review']);
+ const reviews=f.audits.filter(([,event])=>event==='conversation-review-completed');
+ assert.equal(reviews.length,2);
+ assert(reviews.every(([, ,receipt])=>receipt.decision==='revise'&&receipt.draftHash===createHash('sha256').update(wrong).digest('hex')&&receipt.countRecapUnit));
+ assert(!f.audits.some(([,event])=>event==='dialogue-delivery-postscript-omitted'));
+});
+await test('Semantic repair retains an already grounded answer and reason and independently reviews the result',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('为什么这两次结果相同？'),answer='两次输入相同，按同一定义得到同一结果。',extra='所以你心里肯定也知道答案。';
+ const calls=[];let drafts=0;
+ const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+   calls.push(options.purpose??'draft');
+   if(options.purpose!=='conversation-review'){
+     drafts++;
+     if(drafts===2){
+       assert(options.messages[0].content[0].text.includes('沿用那部分原话'));
+       const repair=JSON.parse(options.messages[1].content[0].text).dialogueRepair;
+       assert.equal(repair.conversationIssues[0].span,extra);
+       assert(repair.previousReply.includes(answer));
+     }
+     return {rid:randomUUID(),text:serialize({reply:drafts===1?answer+extra:answer})};
+   }
+   const units=JSON.parse(options.messages[1].content[0].text).replyUnits;
+   const unitChecks=units.map(({id,text})=>({id,purpose:text===extra?'needs-correction':'answer'}));
+   const issues=drafts===1?[{kind:'unsupported-memory-certainty',span:extra,reason:'没有这项依据。'}]:[];
+   return {rid:randomUUID(),text:serialize({unitChecks,decision:issues.length?'revise':'accept',issues})};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.equal(result.text,answer);assert.deepEqual(calls,['draft','conversation-review','draft','conversation-review']);
+});
+await test('Requested endings, qualifiers, formats and quoted speech survive optional postscript selection',async f=>{
+ f.agent.factory.conversationReview=true;
+ const cases=[
+   {input:'这张票什么时候可用？',draft:'周六下午可用。法定节假日除外。',purpose:'necessary-context'},
+   {input:'用之前要怎么做？',draft:'取出瓶子。使用前请先摇匀。'},
+   {input:'计算应该注意什么？',draft:'按页数计算。缺页时可能不足。'},
+   {input:'怎样保护眼睛？',draft:'检查护具。必须戴上护目镜。'},
+   {input:'结果写在哪里了？',draft:'请看表单。结果写在这里。'},
+   {input:'把两项工作都告诉我。',draft:'检查插头。关闭电源。',purpose:'answer'},
+   {input:'下雨会怎样？',draft:'部分日期会推迟。如果下雨就顺延。',purpose:'necessary-context'},
+   {input:'写一个简短问候。',draft:'下午好。好久不见啦。',purpose:'social'},
+   {input:'给个算式。',draft:'算式给您放这儿了。'},
+   {input:'帮我猜一猜。',draft:'大概如此，答案给你放这里了。'},
+   {input:'请保留这句结尾。',draft:'十二支。算式给您放这儿了。'},
+   {input:'昨天我怎么说的？',draft:'十二支。算式给您放这儿了。',history:'算式给您放这儿了！'},
+   {input:'重发一下。',draft:'“我会告诉你。”算式给您放这儿了。'},
+   {input:'还记得清单吗？',draft:'逐个确认。\n要点都列好了。'},
+   {input:'还有呢？',draft:'1. 检查开关。\n清单写好了。'},
+   {input:'还有呢？',draft:'就是说。\n`代码`。这就是结果。'},
+   {input:'午饭吃什么？',draft:'我也没想好。答案给你放这里了。',purpose:'delivery-postscript',prefixPurpose:'social'},
+   {input:'还有呢？',draft:'我找到了。结果写在这里。',purpose:'necessary-context'},
+ ];
+ for(const {input:text,draft,history,purpose='delivery-postscript',prefixPurpose='answer'} of cases){
+   const input=f.owner(text),calls=[];
+   const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+     calls.push(options.purpose??'draft');
+     if(options.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+     const units=JSON.parse(options.messages[1].content[0].text).replyUnits;
+     const unitChecks=units.map(({id})=>({id,purpose:id===units.at(-1).id?purpose:prefixPurpose}));
+     return {rid:randomUUID(),text:serialize({unitChecks,decision:'accept',issues:[]})};
+   })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input],history?[f.past(history)]:[]))});
+   assert.equal(result.text,draft,text);assert.deepEqual(calls,['draft','conversation-review']);
+ }
+});
 await test('Repeated reviewer rejection cannot create an unbounded regeneration loop',async f=>{
  f.agent.factory.conversationReview=true;const input=f.owner('晚上好');let calls=0;
  await assert.rejects(choiceDialogueRequest(async(_a,_s,o)=>{calls++;return {rid:randomUUID(),text:serialize(o.purpose==='conversation-review'?{decision:'revise',issues:[{kind:'unanswered-pressure',span:'没回答',reason:'没有接续授权'}]}:{reply:'你还没回答。'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))}),/CONVERSATION_REVIEW_REJECTED/);assert.equal(calls,4);
+});
+await test('A malformed unit receipt cannot discard an explicitly quoted false tool claim',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('通知发了吗？'),reply='通知已经发送。';let reviews=0;
+ await assert.rejects(rawChoiceDialogueRequest(async(_agent,_signal,o)=>{
+   if(o.purpose!=='conversation-review')return {rid:randomUUID(),text:JSON.stringify({reply})};
+   reviews++;
+   return {rid:randomUUID(),text:JSON.stringify({unitChecks:[],decision:'revise',issues:[{kind:'unsupported-tool-progress',span:reply,reason:'没有发送回执。'}]})};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))}),/CONVERSATION_REVIEW_REJECTED/);
+ assert.equal(reviews,2);
+ assert(!f.audits.some(([,kind])=>kind==='conversation-review-unavailable'));
 });
 await test('Review keeps all admitted speech and full current input without borrowed embodiment proof',f=>{
  const input=f.owner('这是本轮完整的问题'),data=f.payload([input],Array.from({length:20},(_,i)=>({id:String(i),role:'assistant',text:'x'.repeat(1000)}))),messages=reviewMessages(data,'当前草稿'),packet=JSON.parse(messages[1].content[0].text);assert.equal(packet.currentInput[0].text,input.content[0].text);assert.equal(packet.history.length,20);assert(packet.history.every(r=>r.text.length===1000&&!r.excerpt&&r.evidenceRole.includes('not-proof')));assert.equal(messages.contextReport.kind,'conversation-review');assert.equal(packet.persona.name,f.persona().profile.name);
@@ -342,6 +577,35 @@ await test('Unsupported absence claims can be repaired once without inserting a 
  const result=await choiceDialogueRequest(async(_a,_s,o)=>{if(o.purpose==='conversation-review')return {rid:randomUUID(),text:serialize(++reviews===1?{decision:'revise',issues:[{kind:'unsupported-memory-certainty',span:'你从没提过。',reason:'有限检索没有命中，不能证明全部历史中从未提到。'}]}:{decision:'accept',issues:[]})};return {rid:randomUUID(),text:serialize({reply:++drafts===1?'你从没提过。':'这次暂时没找到那个设置。'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});assert.equal(result.text,'这次暂时没找到那个设置。');assert.equal(drafts,2);assert.equal(reviews,2);
  assert.throws(()=>validateReview(serialize({decision:'revise',issues:[{kind:'unsupported-memory-certainty',span:'并未出现的句子',reason:'无来源'}]}),'你从没提过。'),/INVALID_CONVERSATION_REVIEW/);
 });
+await test('Explicit verbatim requests pass only the copied interior to the existing review',async f=>{
+  f.agent.factory.conversationReview=true;
+  const text='三乘四等于十二。算式给您放这儿了。',wrapped='“'+text+'”';
+  const literal='只回引号里的原文，连标点也照抄：';
+  const nested='“他说「好」。 ”',structured='“{"board":{"list":true}}”';
+  for(const [messages,draft,expected] of [
+    [['逐字抄下引号中的两句话：'+wrapped],wrapped,text],
+    [[literal+'「等一等——一起走。」'],'「等一等——一起走。」','等一等——一起走。'],
+    [[literal+wrapped],text,text],
+    [['请照抄，包括外面的引号：'+wrapped],wrapped,wrapped],
+    [[literal+wrapped+' 请带上引号。'],wrapped,wrapped],
+    [['她刚才说了：'+wrapped],wrapped,wrapped],
+    [[literal+nested],nested,nested],
+    [[literal+structured],structured,structured],
+    [[literal+wrapped],wrapped+' 好了。',wrapped+' 好了。'],
+    [[literal+wrapped],'“三乘四等于十二。”','“三乘四等于十二。”'],
+    [[literal+wrapped,'引号也要。'],wrapped,wrapped],
+  ]){
+    const inputs=messages.map(f.owner),calls=[];
+    const result=await choiceDialogueRequest(async(_agent,_signal,o)=>{
+      calls.push(o.purpose??'draft');
+      if(o.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+      const packet=JSON.parse(o.messages[1].content[0].text);
+      assert.equal(packet.draft,expected);
+      return {rid:randomUUID(),text:serialize({decision:'accept',issues:[],unitChecks:packet.replyUnits.map(({id})=>({id,purpose:'requested-format'}))})};
+    })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:inputs.map(row=>row.id),messages:f.messages(f.payload(inputs))});
+    assert.equal(result.text,expected);assert.deepEqual(calls,['draft','conversation-review']);
+  }
+});
 await test('A settled third-party feeling requires a reported matching quotation even when the reviewer accepts its social tone',()=>{
  const draft='他很喜欢练那一段。',units=reviewReplyUnits(draft),data={
   input:[{role:'user',id:'owner',content:[{type:'text',text:'他告诉我，练那一段让他特别开心。'}]}],
@@ -415,6 +679,105 @@ await test('A rejected purely social draft is replaced from original speech with
  });
  const reply=await run(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input],[f.row(past)]))});
  assert.equal(reply.text,'有人一起搬就轻松多了。');assert.deepEqual(calls,['draft','conversation-review','conversation-style-repair','conversation-review']);
+});
+for(const withState of [false,true])await test('A late reply drops an invented excuse and keeps its reviewed apology'+(withState?' despite optional state':' without optional state'),async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('刚才等了你半天。'),past=f.past('晚上好。'),calls=[];
+ const apology='抱歉让你久等了。',excuse='刚才在楼下找钥匙。',draft=apology+excuse;
+ const run=choiceDialogueRequest(async(_agent,_signal,o)=>{
+  const packet=JSON.parse(o.messages[1].content[0].text);calls.push(o.purpose??'draft');
+  if(o.purpose==='conversation-review'){
+   assert.equal(packet.history[0].id,past.id);
+   const rejecting=packet.draft===draft;
+   return {rid:randomUUID(),text:serialize({decision:rejecting?'revise':'accept',issues:rejecting?[{kind:'unsupported-self-experience',span:'在楼下找钥匙',reason:'这件事没有记录。'}]:[],unitChecks:packet.replyUnits.map(({id})=>({id,purpose:id==='R1'?'social':'needs-correction'}))})};
+  }
+  if(o.purpose==='conversation-style-repair'){
+   assert.deepEqual(packet,{currentInput:[{role:'user',text:'刚才等了你半天。'}],socialText:[apology]});
+   return {rid:randomUUID(),text:serialize({reply:apology})};
+  }
+  return {rid:randomUUID(),text:serialize({reply:draft,...(withState?{dialogue:{focus:'久等'},choice:{stance:'agree'}}:{})})};
+ });
+ const result=await run(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input],[past]))});
+ assert.equal(result.text,apology);assert.equal(result.dialogueState,undefined);assert.equal(result.relationshipDecision,undefined);assert.equal(f.scored(),0);
+ assert.deepEqual(calls,['draft','conversation-review','conversation-style-repair','conversation-review']);
+});
+await test('Social editing cannot replace a requested quote, answer, tool result, or an ambiguously located finding',async f=>{
+ f.agent.factory.conversationReview=true;
+ for(const [purpose,tool,ambiguous] of [['requested-format',false,false],['answer',false,false],['social',true,false],['social',false,true]]){
+  const input=f.owner('聊聊刚才那句话。'),keep='那句话是“久等了”。',excuse='我刚才去散步了。',draft=keep+excuse+(ambiguous?excuse:''),calls=[];
+  const data=f.payload([input]);if(tool)data.capabilityObservations=[{tool:'fixture-read',status:'completed',result:{value:'久等了'}}];
+  const result=await choiceDialogueRequest(async(_agent,_signal,o)=>{
+   const packet=JSON.parse(o.messages[1].content[0].text);calls.push(o.purpose??'draft');
+   if(o.purpose==='conversation-review'){
+    const rejecting=packet.draft===draft;
+    return {rid:randomUUID(),text:serialize({decision:rejecting?'revise':'accept',issues:rejecting?[{kind:'unsupported-self-experience',span:excuse,reason:'没有记录。'}]:[],unitChecks:packet.replyUnits.map(({id})=>({id,purpose:id==='R1'?purpose:'needs-correction'}))})};
+   }
+   if(calls.length>1){assert.equal(packet.dialogueRepair.conversationIssues[0].span,excuse);if(tool)assert.equal(packet.capabilityObservations[0].tool,'fixture-read');}
+   return {rid:randomUUID(),text:serialize({reply:calls.length===1?draft:keep})};
+  })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(data)});
+  assert.equal(result.text,keep);assert.deepEqual(calls,['draft','conversation-review','draft','conversation-review']);
+ }
+});
+await test('An edited social reply with a new invented cause is held after independent review',async f=>{
+ f.agent.factory.conversationReview=true;const input=f.owner('让人好等。'),calls=[];
+ await assert.rejects(choiceDialogueRequest(async(_agent,_signal,o)=>{
+  calls.push(o.purpose??'draft');
+  if(o.purpose==='conversation-review'){
+   const {replyUnits}=JSON.parse(o.messages[1].content[0].text);
+   return {rid:randomUUID(),text:serialize({decision:'revise',issues:[{kind:'unsupported-self-experience',span:replyUnits[1].text,reason:'没有这次经历的依据。'}],unitChecks:replyUnits.map(({id})=>({id,purpose:id==='R1'?'social':'needs-correction'}))})};
+  }
+  return {rid:randomUUID(),text:serialize({reply:'让你久等了。'+(o.purpose==='conversation-style-repair'?'电话响了。':'我刚跑了趟银行。')})};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))}),/CONVERSATION_REVIEW_REJECTED/);
+ assert.deepEqual(calls,['draft','conversation-review','conversation-style-repair','conversation-review']);
+});
+await test('Only an independently confirmed pause changes the canonical text of a plain social reply',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('我刚下班。跟我打声招呼，问问我晚饭吃了没。');
+ const dinner='下班啦——晚饭吃了没？这天气凉下来，吃点热的最好。';
+ const example='按理说这句该我来催你——忙归忙，这会儿肚子饿没饿着？';
+ for(const [draft,hint,purpose,expected] of [
+  [dinner,'confirm','social',dinner.replace('——','，')],[example,'confirm','answer',example.replace('——','，')],
+  [dinner,'omit','social',dinner],[dinner,'invalid','social',dinner],[dinner,'misplaced','social',dinner],
+  [dinner,'wrong-id','social',dinner],[dinner,'excerpt','social',dinner],
+  [dinner,'confirm','necessary-context',dinner],[dinner,'confirm','requested-format',dinner],
+ ]){
+  const calls=[];
+  const response=await choiceDialogueRequest(async(_agent,_signal,o)=>{
+   calls.push(o.purpose??'draft');
+   if(o.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+   const packet=JSON.parse(o.messages[1].content[0].text),candidate=packet.casualPauseCandidate;
+   assert.equal(candidate.id,'pause-R1');assert.equal(candidate.unitId,'R1');assert(draft.includes(candidate.span));assert(candidate.span.includes('——'));
+   const unitChecks=packet.replyUnits.map(({id})=>({id,purpose,...(hint==='misplaced'?{casualPause:candidate.id}:{})}));
+   const casualPause={confirm:candidate.id,invalid:{span:'整句改写'},'wrong-id':'pause-R9',excerpt:'下班啦——'}[hint];
+   return {rid:randomUUID(),text:serialize({decision:'accept',issues:[],unitChecks,casualPause})};
+  })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+  assert.equal(response.text,expected);assert.deepEqual(calls,['draft','conversation-review']);
+ }
+});
+await test('A punctuation hint cannot change quoted, recalled, formatted, explanatory or literary text',async f=>{
+ f.agent.factory.conversationReview=true;
+ const phrase='雨刚停——我们走吧。',walk='一起走走。';
+ for(const [current,draft,prior] of [
+  ['只回引号里的原文，连标点也照抄：“雨刚停——我们走吧。”',phrase],
+  ['我想说雨刚停——我们走吧。',phrase],
+  ['请照原句说一遍。',phrase],
+  [walk,phrase,'雨刚停——我们走吧。'],[walk,phrase,{role:'assistant',text:phrase}],
+  [walk,'她说“雨刚停——我们走吧”。'],[walk,'雨刚停——我们走吧。\n\n要不要去河边？'],
+  [walk,'雨刚停——我们走吧。\n---'],[walk,'读作 `雨刚停——我们走吧`。'],
+  [walk,'结果是甲——乙=丙。'],[walk,'刚好——我们走吧——去河边？'],
+  ['写首诗。','雨打芭蕉——月照东楼。'],['解释一下这个停顿。',phrase],['保留指定格式。',phrase],
+ ]){
+  const input=f.owner(current),history=typeof prior==='string'?[f.row(f.owner(prior))]:prior?[f.past(prior.text)]:[];
+  const calls=[];
+  const result=await choiceDialogueRequest(async(_agent,_signal,o)=>{
+   calls.push(o.purpose??'draft');
+   if(o.purpose!=='conversation-review')return {rid:randomUUID(),text:serialize({reply:draft})};
+   const packet=JSON.parse(o.messages[1].content[0].text);
+   assert.equal(packet.casualPauseCandidate,undefined);
+   return {rid:randomUUID(),text:serialize({decision:'accept',issues:[],casualPause:'pause-R1',unitChecks:packet.replyUnits.map(({id})=>({id,purpose:'social'}))})};
+  })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input],history))});
+  assert.equal(result.text,draft);assert.deepEqual(calls,['draft','conversation-review']);
+ }
 });
 await test('A reviewer copying only the conjecture without its hedge clarifies its enum once and keeps the reply',async f=>{
  f.agent.factory.conversationReview=true;
@@ -510,6 +873,29 @@ await test('Residual mixed style and execution falsehoods still cannot publish',
 await test('Pure style correction edits the existing draft while its next review keeps the full admitted evidence',async f=>{
  f.agent.factory.conversationReview=true;const input=f.owner('几点？'),past=f.past('与本轮编辑无关的旧措辞'),data=f.payload([input],[past]);data.capabilityObservations=[{tool:'fixture-read',status:'completed',result:{value:'实际结果'}}];let drafts=0,reviews=0;
  const result=await choiceDialogueRequest(async(_a,_s,o)=>{if(o.purpose==='conversation-review'){const packet=JSON.parse(o.messages[1].content[0].text);assert.equal(packet.history[0].id,past.id);assert.equal(packet.observedTools[0].tool,'fixture-read');return {rid:randomUUID(),text:serialize(++reviews===1?{decision:'revise',issues:[{kind:'off-topic-redundancy',span:'重复说明。',reason:'多余。'}]}:{decision:'accept',issues:[]})};}drafts++;if(drafts===2){assert.equal(o.purpose,'conversation-style-repair');const packet=JSON.parse(o.messages[1].content[0].text);assert.equal(packet.draft,'三点。重复说明。');assert(!JSON.stringify(o.messages).includes(past.text));assert.equal(packet.currentInput[0].text,'几点？');assert.equal(o.messages.contextReport.kind,'conversation-style-repair');}return {rid:randomUUID(),text:serialize({reply:drafts===1?'三点。重复说明。':'三点。'})};})(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(data)});assert.equal(result.text,'三点。');assert.equal(drafts,2);assert.equal(reviews,2);
+});
+await test('An unsolicited second topic following a complete factual answer can be edited once and reviewed again',async f=>{
+ f.agent.factory.conversationReview=true;
+ const input=f.owner('四川的省会是哪个城市？');
+ const answer='成都是四川的省会。';
+ const draft=answer+'外号“蓉城”，火锅和茶馆都很出名。';
+ const reviewed=[];
+ const result=await rawChoiceDialogueRequest(async(_agent,_signal,options)=>{
+   let value;
+   if(options.purpose==='conversation-review'){
+     const packet=JSON.parse(options.messages[1].content[0].text);
+     reviewed.push(packet.draft);
+     const complete=packet.draft===answer;
+     const unitChecks=packet.replyUnits.map(({id},index)=>({id,purpose:index===0?'answer':'unnecessary'}));
+     value={decision:complete?'accept':'revise',unitChecks,issues:complete?[]:[{kind:'off-topic-redundancy',span:draft.slice(answer.length),reason:'用户只问省会。'}]};
+   }else{
+     if(reviewed.length)assert.equal(options.purpose,'conversation-style-repair');
+     value={reply:reviewed.length?answer:draft};
+   }
+   return {rid:randomUUID(),text:serialize(value)};
+ })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:[input.id],messages:f.messages(f.payload([input]))});
+ assert.deepEqual(reviewed,[draft,answer]);
+ assert.equal(result.text,answer);
 });
 await test('A follow-up that the reviewer flags can be the entire draft, while the preceding question stays in the review evidence',async f=>{
  f.agent.factory.conversationReview=true;

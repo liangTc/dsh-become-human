@@ -56,7 +56,7 @@ export async function modelRequest(agent,signal,{turn,epoch,lane,messages,admitt
     callingModel=false;
     const total=usage?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined;
     j.settle(rid,total);settled=true;
-    j.endAttempt(rid,{state:internal?'completed':lane==='foreground'?'generated':lane==='selection'?'selected':'executed',usage,usageConfidence:usage?'reported':'unknown',textChars:text.length,reasoningChars,responseText:text});
+    j.endAttempt(rid,{state:internal&&!reviewing?'completed':lane==='foreground'?'generated':lane==='selection'?'selected':'executed',usage,usageConfidence:usage?'reported':'unknown',textChars:text.length,reasoningChars,responseText:text});
     j.put(agent.id,'lastUsage',usage??null);j.put(agent.id,'lastUsageConfidence',usage?'reported':'unknown');
     clearModelFailure(j,agent.id,lane);
     if(lane!=='foreground'&&j.value(agent.id,'autonomyModelBackoff',null)?.lane===lane)j.put(agent.id,'autonomyModelBackoff',null);

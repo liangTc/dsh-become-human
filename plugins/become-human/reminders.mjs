@@ -4,10 +4,10 @@ import {modelRequest,requestCost} from './autonomy.mjs';
 import {contextMessages} from './context.mjs';
 import {quotaAllows,roundDuration} from './quota.mjs';
 import {quietOffset,zoneOffsetMinutes} from './quiet-hours.mjs';
-import {conversationPolicy as baseConversationPolicy,experienceGroundingPolicy} from './conversation.mjs';
+import {casualChatPolicy,conversationPolicy as baseConversationPolicy,experienceGroundingPolicy} from './conversation.mjs';
 import {isForegroundPriority} from './owner-turns.mjs';
 import {contactReviewMessages,contactVerdict,scheduleOwnerEvidence} from './contact-grounding.mjs';
-const conversationPolicy=baseConversationPolicy+experienceGroundingPolicy;
+const conversationPolicy=[baseConversationPolicy,experienceGroundingPolicy,casualChatPolicy].join('\n');
 
 const MAX_LATENESS=15*60000;
 const requestKey=value=>typeof value==='string'&&/^[a-zA-Z0-9._:-]{8,128}$/.test(value);

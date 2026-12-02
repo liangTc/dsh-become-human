@@ -48,5 +48,27 @@ try{
   assert.equal(states['memory-event:'+persona],'success');
   assert.equal(result.items.filter(item=>item.status==='running').length,0);
   assert.equal(brainTimeline(management,agent,{from:t,to:t+100,status:'failed'}).items.length,1);
+  const from=t+seq+1,range={from,to:t+15000};
+  db.prepare('INSERT INTO attempt VALUES(?,?,?,?,?,?,?,?,?)').run('req-1','1437','completed',from,from+3,null,null,'{"purpose":"conversation-review","lane":"foreground"}',agent);
+  const tag=(kind,data)=>db.prepare('UPDATE human_event SET request_id=? WHERE id=?').run('req-1',event(kind,data));
+  tag('attempt-validation-rejected',{error:'CONVERSATION_REVIEW_REJECTED',failureFacts:{validationDiagnostic:{field:'reply',reason:'conversation-behavior',issueKinds:['unsupported-tool-progress']},rawResponse:'PRIVATE_UNEXPORTED'}});
+  tag('conversation-review-completed',{decision:'revise',issues:[{kind:'unsupported-tool-progress',reason:'没有发送回执。',spanHash:'a'.repeat(64)}]});
+  tag('response-published',{});
+  event('autonomy-turn-ended',{turn:1438,lane:'foreground',code:'USER_PREEMPTED'});
+  for(let i=0;i<160;i++)event('memory-lifecycle-maintained',{});
+  for(let i=0;i<4050;i++)tag('context-assembled',{});
+  const preview=brainTimeline(management,agent,{...range,limit:15});
+  assert(preview.partial);
+  const full=brainTimeline(management,agent,{...range,exportScope:'range',limit:15});
+  assert.equal(full.total,162);assert.equal(full.items.length,full.total);assert.equal(full.partial,false);assert.equal(full.hasMore,false);
+  const chat=full.items.find(item=>item.id==='chat:1437');
+  assert.equal(chat.status,'success');assert.equal(chat.actions.length,4053);assert.equal(chat.actions[1].findings[0].reason,'没有发送回执。');assert.equal(chat.actions[0].reason,'conversation-behavior');
+  assert.deepEqual(chat.actions[0].issueKinds,['unsupported-tool-progress']);assert.equal(chat.actions[0].stage,'conversation-review');
+  assert.equal(full.items.find(item=>item.id==='chat:1438').status,'suspended');assert(!JSON.stringify(chat).includes('PRIVATE_UNEXPORTED'));
+  const selected=full.items.slice(1,16).map(item=>item.id);
+  assert.deepEqual(brainTimeline(management,agent,{...range,itemIds:selected,exportScope:'page'}).items.map(item=>item.id),selected);
+  assert.deepEqual(brainTimeline(management,agent,{...range,itemIds:[chat.id],exportScope:'item'}).items,[chat]);
+  assert.equal(brainTimeline(management,agent,{...range,exportScope:'range',query:'unsupported-tool-progress'}).total,1);
+  console.log('PASS: full range beyond preview caps, selected page, one complete activity, rejection diagnostics, publication and preemption states.');
   console.log('PASS: profile without DSH_HOME, explicit directory, legacy compatibility, HTTP diagnostics, cancellation, and independent maintenance batch states.');
 }finally{db.close();}

@@ -18,9 +18,10 @@ export function recordReviewUnavailable(agent,error,{response,options,degraded,n
   const saved=j.value(id,'modelFailures',{}).foreground;
   const previous=saved&&error.attemptId&&saved.attemptId===error.attemptId?saved:null;
   const entry={...(previous??{at:now,attemptId:error.attemptId??null,lane:'foreground',purpose:'conversation-review',provider:route.provider,model:route.model,code:/^[A-Z_]{3,64}$/.test(code??'')?code:'MODEL_EXECUTION_FAILED',...modelFailureDiagnostic(error,code)}),disposition:degraded?'degraded':'held'};
-  if(degraded)j.put(id,'conversationReviewCooldown',{routeKey:routeKey(agent),until:now+cooldownMs,code:entry.code,attemptId:entry.attemptId});
+  const cooldown=degraded&&code!=='INVALID_CONVERSATION_REVIEW';
+  if(cooldown)j.put(id,'conversationReviewCooldown',{routeKey:routeKey(agent),until:now+cooldownMs,code:entry.code,attemptId:entry.attemptId});
   saveModelFailure(j,id,entry);
-  const quality={status:'review-unavailable',reason:'review-service-unavailable',causeAttemptId:entry.attemptId,code:entry.code,...(degraded?{retryAfter:now+cooldownMs}:{})};
+  const quality={status:'review-unavailable',reason:code==='INVALID_CONVERSATION_REVIEW'?'invalid-review-receipt':'review-service-unavailable',causeAttemptId:entry.attemptId,code:entry.code,...(cooldown?{retryAfter:now+cooldownMs}:{})};
   j.audit(id,'conversation-review-unavailable',{attemptId:response.rid,turn:options.turn,lane:'foreground',origin:'owner',...quality,status:degraded?'success':'failed',summary:degraded?'回复检查暂不可用，保留原回复继续基础校验。':'回复检查未完成，已有内容问题尚未确认解决，回复保留待处理。',disposition:entry.disposition,semanticVerified:false});
   return quality;
 }

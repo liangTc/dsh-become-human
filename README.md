@@ -25,18 +25,18 @@ Human 按以下流程拓展能力：
 
 插件由宿主安装和管理，新增工具继续遵守授权。首版支持无外部运行时依赖的新 Human v1 插件，并支持连续运行恢复、多意图管理和后续计划修订。[设计与边界](docs/CORE_DESIGN.md)
 
-一个日志插件已通过从自然业务需求、自主提出能力缺口、主人批准，到真实模型开发、测试、宿主安装、调用与重启的完整验收。Windows Web 与 Desktop 的跨日稳定性正在观察，长期人格效果仍需单独验证。
+一个日志插件已完成从提出能力缺口、主人批准到真实模型开发、测试、宿主安装、调用与重启的验收。[测试记录](docs/TESTING_STATUS.md)
 
-> **0.7.0 已发布（2026-11-29）。** Windows Web 与 Desktop 的安装、升级及界面验收已通过，一个日志插件也完成了真实模型开发安装的完整验收。两端 24 小时跨日测试仍在运行，尚未完成；本次发布不将其计为通过。[验收范围与记录](docs/STABLE_RELEASE.md)
+> **0.7.1** 改进了聊天回复的收尾和发送前校验，普通问答直接给结果，明确要求的解释和引文按要求保留。[发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.1)
 
 ## 开始使用
 
-Windows DSH Desktop `0.2.2-rc.3 / rc.5`：下载 [0.7.0 组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz)，在「插件 → 添加插件」中填入文件绝对路径，启用并重启。
+Windows DSH Desktop `0.2.2-rc.3 / rc.5`：下载 [0.7.1 组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.1/dsh-become-human-web-0.7.1.tgz)，在「插件 → 添加插件」中填入文件绝对路径，启用并重启。
 
 Windows DSH Web `0.2.0-rc.2`，Node.js 24+，先在宿主配好模型。安装与启动固定使用已验证的 pnpm `11.28.5` JavaScript CLI，无需修改全局 pnpm：
 
 ```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0/dsh-become-human-web-0.7.0.tgz --registry=https://registry.npmjs.org/
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.1/dsh-become-human-web-0.7.1.tgz --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 

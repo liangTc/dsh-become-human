@@ -12,6 +12,7 @@ const {DomainMemory}=await import('../plugins/become-human/domain.mjs');
 const {AutonomyStore}=await import('../plugins/become-human/autonomy-store.mjs');
 const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
 const {DshTaskExecutor,learningSemanticPolicy}=await import('../plugins/become-human/autonomy.mjs');
+const {casualChatPolicy}=await import('../plugins/become-human/conversation.mjs');
 const {contextMessages,requestOwnerSourceIds}=await import('../plugins/become-human/context.mjs');
 
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'human-selection-')),cases=[];
@@ -99,12 +100,14 @@ await test('projection preserves arbitrary persona, exact commitments and source
 await test('only exactly duplicated experience is removed',()=>{
  const value={phaseRole:{label:'当前临时角色'},strategyHints:[{lesson:'暂定方法'}]},data={experience:structuredClone(value),cognition:{experience:structuredClone(value),limits:{changesRequireExistingPermissions:true}}};assert.equal(projectSelectionContext(data).duplicateExperienceRemoved,true);assert.deepEqual(data.experience,value);assert.equal(data.cognition.experience,undefined);assert(data.cognition.limits.changesRequireExistingPermissions);data.cognition.experience={phaseRole:null};assert.equal(projectSelectionContext(data).duplicateExperienceRemoved,false);assert.deepEqual(data.cognition.experience,{phaseRole:null});
 });
-await test('ordinary outbound turns carry their delivery contract without a learning assignment',f=>{
+await test('chat and care receive the casual writing policy and delivery contract with no active skills',f=>{
  f.agent.factory.learningPack={provider:null,available:()=>false};
+ f.agent.factory.management={execution:()=>({}),skills:{prompt:()=>''}};
  for(const kind of ['chat','care']){
    const task=f.autonomy.task(f.id,kind,{plan:{decision:'execute',question:'聊装帧配色',value:'交换想法'}},f.domain.persona(f.id).version);
    const messages=new DshTaskExecutor().input(f.agent,{task,persona:f.autonomy.persona(f.id)});
    const data=dataOf(messages);
+   assert(messages[0].content[0].text.includes(casualChatPolicy),kind+' is missing the casual writing policy');
    assert.equal(data.outputContract.format,'json-or-wait');assert.equal(data.outputContract.textField,'text');
    assert.equal(data.outputContract.wait,'[WAIT]');assert.equal(data.taskRole,'agent-outbound-direction');
    assert(Array.isArray(messages.ownerSourceIds));assert(!messages[0].content[0].text.includes('completedNote.ownerAnnotation'));
@@ -151,6 +154,8 @@ for(const [kind,wait,plain] of [['chat',false],['care',false],['chat',true],['ca
  assert.equal(topic.closing,'standalone');assert.equal(topic.status,'no-later-visible-owner-message');
  assert.deepEqual(f.journal.value(f.id,'dialogue-origin:'+message.id,null).contactOwnerRefs,[owner]);
  assert(recentDialogue(f.agent).some(row=>row.role==='assistant'&&row.text===text));
+ const nextMessages=new DshTaskExecutor().input(f.agent,{task,persona:f.autonomy.persona(f.id)});
+ assert(dataOf(nextMessages).recent.some(row=>row.role==='assistant'&&row.text===text),kind+' cannot see the wording of its previous reply');
  f.journal.db.prepare("UPDATE source_record SET status='revoked' WHERE id=?").run(owner);
  assert.deepEqual(topicMemorySnapshot(f.journal,f.domain,f.id).topics,[]);
  assert(!recentDialogue(f.agent).some(row=>row.id===message.id));
