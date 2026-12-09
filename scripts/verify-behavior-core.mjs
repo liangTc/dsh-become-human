@@ -17,6 +17,65 @@ async function test(name,body){let f;try{f=await fixture();await body(f);cases.p
 function taskFor(f,next,plan){const task=f.f.autonomy.task(f.id,next.kind,{...checkpointForOpportunity(next),plan},f.f.domain.persona(f.id).version);return task;}
 const context={signal:new AbortController().signal,valid(){}};
 
+await test('Selection schema diagnostics survive the journal, timeline and task-call export without the rejected input',async f=>{
+  const {outputDiagnostic}=await import('../plugins/become-human/learning.mjs');
+  const {brainTimeline}=await import('../plugins/become-human/timeline.mjs');
+  const {modelRecord}=await import('../plugins/become-human/model-records.mjs');
+  const time=Date.now()-100;
+  f.register();
+  const task=taskFor(f,choiceOpportunity(f.f.behaviors.opportunities(f.agent,{})));
+  const chosen=task.checkpoint.opportunities[0];
+  const proposal={opportunityId:chosen.opportunityId,plan:{decision:'execute',question:chosen.question,value:'测试',input:{value:{PRIVATE_CONTENT:'PRIVATE_VALUE'}}}};
+  let diagnostic;
+  assert.throws(()=>resolveBehaviorChoice(f.agent,task,proposal),error=>{
+    diagnostic=outputDiagnostic(error,{phase:'selection',text:JSON.stringify(proposal)});
+    return error.message==='INVALID_TOOL_INPUT';
+  });
+  const rid=randomUUID();
+  const expected={field:'input.value',reason:'invalid-field-type',expectedType:'string',actualType:'object',behaviorId:'make-index'};
+  f.j.beginAttempt(f.id,rid,1,1,{taskId:task.id,lane:'selection',messages:[]});
+  f.j.endAttempt(rid,{state:'validation-rejected',error:diagnostic.code,failureFacts:{validationDiagnostic:diagnostic}});
+  const event=f.j.events.task(f.id,task.id).find(e=>e.kind==='attempt-validation-rejected');
+  const projected=modelRecord(f.j,f.id,{taskId:task.id,attemptId:rid,export:true});
+  const timeline=brainTimeline({journal:f.j,factory:f.f},f.id,{from:time,to:Date.now(),category:'autonomous',status:'failed',query:'类型不符'});
+  const action=timeline.items.find(item=>item.taskId===task.id).actions.find(a=>a.kind==='attempt-validation-rejected');
+  assert.equal(action.detail,'行为 make-index，input.value 类型不符（需要文本，实际为对象）。');
+  for(const [key,value] of Object.entries(expected)){
+    assert.equal(event.data.failureFacts.validationDiagnostic[key],value);
+    assert.equal(projected.failureFacts.validationDiagnostic[key],value);
+    assert.equal(action[key],value);
+  }
+  assert(!JSON.stringify([event,action,projected]).includes('PRIVATE_'));
+});
+
+await test('A preselected behavior distinguishes bound inputs from fields the model must supply',async f=>{
+  const {selectionMessages}=await import('../plugins/become-human/task-prompts.mjs');
+  const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
+  f.f.reminders=new ReminderStore(f.j);
+  f.register();
+  const persona=f.f.domain.persona(f.id);
+  const next={kind:'behavior',behaviorId:'make-index',question:'整理资料'};
+  for(const fixed of [undefined,{value:'已授权目录'}]){
+    const task=taskFor(f,{...next,behaviorInput:fixed});
+    const [system,user]=selectionMessages(f.agent,task,persona);
+    const packet=JSON.parse(user.content[0].text);
+    assert.deepEqual(packet.behavior.inputSchema.required,['value']);
+    assert.equal(Object.hasOwn(packet,'fixedInput'),fixed!==undefined);
+    if(fixed)assert.deepEqual(packet.fixedInput,fixed);
+    assert(system.content[0].text.includes(fixed?'把 fixedInput 原样放入 input':'behavior.inputSchema'));
+  }
+  for(const [id,inputSchema,value] of [['toggle',{type:'boolean'},false],['ranges',{type:'array',items:{type:'integer'}},[3]],['label',{type:'string'},'目录']]){
+    f.f.behaviors.register(id,{version:1,title:id,description:'验证输入根类型',inputSchema,execute:async()=>({status:'completed',summary:'ok'})});
+    const task=taskFor(f,{...next,behaviorId:id});
+    const [system,user]=selectionMessages(f.agent,task,persona);
+    const behavior=JSON.parse(user.content[0].text).behavior;
+    assert.equal(behavior.inputSchema.type,inputSchema.type);
+    assert(system.content[0].text.includes('数组或标量直接作为 input 的值'));
+    assert.deepEqual(f.f.behaviors.validate(f.agent,id,value,behavior.fingerprint),value);
+    assert.throws(()=>f.f.behaviors.validate(f.agent,id,{value},behavior.fingerprint),/INVALID_TOOL_INPUT/);
+  }
+});
+
 await test('A scheduled draft uses its actual semantic verdict, available budget, and current occurrence before publishing',async f=>{
   const {SafetyLedger}=await import('../plugins/become-human/safety.mjs');
   const {ReminderStore,runReminderTurn}=await import('../plugins/become-human/reminders.mjs');
@@ -214,6 +273,24 @@ await test('An intent cannot select an unoffered action or change a pre-bound pl
   assert.throws(()=>resolveBehaviorChoice(f.agent,task,{...base,opportunityId:options.opportunities.find(o=>!o.behaviorInput).opportunityId}),/INVALID_BEHAVIOR_SELECTION/);
 });
 
+await test('Intent receipt comparison preserves JSON scalar types for plugin inputs',async f=>{
+  const {CognitionStore}=await import('../plugins/become-human/cognition.mjs');
+  new CognitionStore(f.j,f.f.domain,{factory:f.f});
+  const intent={matterId:randomUUID(),matterVersion:1,question:'跟进已选行为'};
+  f.f.cognition={getMatter:()=>({attentionReady:true,version:intent.matterVersion})};
+  for(const [id,type,original,changed] of [['label','string','目录','另一个目录'],['toggle','boolean',false,true]]){
+    f.f.behaviors.register(id,{version:1,title:id,description:'合成插件',inputSchema:{type},execute:()=>({status:'completed',summary:'ok'})});
+    const definition=f.f.behaviors.definition(f.agent,id);
+    const next={kind:'behavior',question:'处理当前资料',behaviorId:id,behaviorFingerprint:definition.fingerprint,behaviorDefinition:definition};
+    const previous=taskFor(f,{...next,...intent},{decision:'execute',input:original});
+    f.f.autonomy.update(previous.id,'completed',{...previous.checkpoint,behaviorResult:{status:'completed'}});
+    const choice=choiceOpportunity([next],{toolIntent:intent});
+    const select=input=>resolveBehaviorChoice(f.agent,{checkpoint:choice},{opportunityId:choice.opportunities[0].opportunityId,advanceIntentId:intent.matterId,plan:{decision:'execute',value:'确认变化',input}});
+    assert.equal(select(original).plan.decision,'wait');
+    assert.equal(select(changed).plan.decision,'execute');
+  }
+});
+
 await test('Generic tool opportunities rotate within three slots while a bound task stays eligible',f=>{
   const tools=Array.from({length:9},(_,n)=>({kind:'behavior',behaviorId:'tool.sample-'+n,question:'有合适机会时使用',
     behaviorDefinition:{id:'tool.sample-'+n,title:n===8?'观测潮汐':'项目'+n,description:'测试能力',inputSchema:schema}}));
@@ -328,15 +405,15 @@ await test('Temporary model failures back off without pausing the session or rep
     assert.equal(first.until-first.at,600000);
     const reload=new ControlJournal(path.join(f.dir,'test.sqlite'));
     try{assert.deepEqual(reload.value(f.id,'autonomyModelBackoff',null),first);}finally{reload.close();}
-    await run();assert.equal(calls,1);assert.equal(states().length,1);
+    await run();assert.equal(calls,2,'first empty and its recovery, no further call during backoff');assert.equal(states().length,1);
     inbox.nextTurn.push({id:randomUUID(),role:'user',content:[{type:'text',text:'普通聊天'}]});
     await run();
-    assert.equal(calls,2,'a real owner turn bypasses autonomous backoff');
+    assert.equal(calls,4,'the owner turn and its empty recovery bypass autonomous backoff');
     assert.equal(inbox.nextTurn.length,0);assert.equal(f.j.get(f.id).desired,'running');
     assert.deepEqual(retry(),first);
-    await run();assert.equal(calls,2,'failed owner input is not resent');
+    await run();assert.equal(calls,4,'failed owner input is not resent');
     mode='network';expire();await run();
-    assert.equal(calls,3);assert.equal(retry().consecutiveFailures,2);
+    assert.equal(calls,5);assert.equal(retry().consecutiveFailures,2);
     assert.equal(retry().until-retry().at,1200000);
     assert.deepEqual(states().map(r=>r.status),['failed','failed']);
     for(const [failures,minutes] of [[3,40],[4,60],[5,60]]){
@@ -344,13 +421,13 @@ await test('Temporary model failures back off without pausing the session or rep
       assert.equal(retry().until-retry().at,minutes*60000);
     }
     expire();f.j.put(f.id,'autonomyPaused',true);await run();
-    assert.equal(calls,6,'a user pause survives expiry');
+    assert.equal(calls,8,'a user pause survives expiry');
     f.j.put(f.id,'autonomyPaused',false);mode='wait';await run();
-    assert.equal(calls,7);assert.equal(retry(),null);
+    assert.equal(calls,9);assert.equal(retry(),null);
     assert.deepEqual(states().map(r=>r.status),['failed','failed','failed','failed','failed','cancelled']);
     // A fresh event must still surface credential problems as actionable.
     f.j.put(f.id,'autonomyDeferrals',[]);f.f.autonomy.event(f.id,'fixture:fresh','configuration',{});
-    mode='auth';await run();assert.equal(calls,8);
+    mode='auth';await run();assert.equal(calls,10);
     assert.equal(f.j.value(f.id,'autonomyPaused',false),true);
     assert.equal(retry(),null);
   }finally{f.j.safety.close();}
@@ -500,10 +577,59 @@ await test('New task IDs cannot replay failed or unknown capability operations',
 });
 
 
+await test('Selection sends the registered nested input schema, separates bound inputs and allows a complete wait',async f=>{
+  const {behaviorSelectionMessages}=await import('../plugins/become-human/behavior-selection.mjs');
+  const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
+  f.f.reminders=new ReminderStore(f.j);f.f.config={};
+  registerExperienceBehavior(f.f);
+  f.f.behaviors.register('no-args',{version:1,title:'合成空参数行为',description:'验证绑定参数',inputSchema:{type:'object',additionalProperties:false,properties:{}},execute:async()=>({status:'completed',summary:'ok'})});
+  function opportunity(id){
+    const definition=f.f.behaviors.definition(f.agent,id);
+    return {kind:'behavior',question:'合成方向',behaviorId:id,behaviorFingerprint:definition.fingerprint,behaviorDefinition:definition};
+  }
+  const task=taskFor(f,choiceOpportunity([opportunity('reflect-experience'),{...opportunity('no-args'),behaviorInput:{}}]));
+  const messages=behaviorSelectionMessages(f.agent,task,f.f.domain.persona(f.id));
+  const {opportunities}=JSON.parse(messages[1].content[0].text),system=messages[0].content[0].text;
+  const open=opportunities.find(row=>row.behavior.id==='reflect-experience'),bound=opportunities.find(row=>row.behavior.id==='no-args');
+  assert.equal(Object.hasOwn(open,'fixedInput'),false);
+  assert.equal(open.inputContract.outputPath,'plan.input');
+  assert.deepEqual(open.inputContract.requiredFields,['experienceIds','lesson','nextApproach']);
+  assert.deepEqual(open.behavior.inputSchema.properties.role.required,['label','purpose','expiresAt']);
+  assert.equal(open.behavior.inputSchema.properties.experienceIds.items.type,'string');
+  const base={decision:'execute',question:'合成方向',value:'验证结构'};
+  const valid={experienceIds:['fixture-receipt'],lesson:'已核对',nextApproach:'复核输入'};
+  const choose=input=>resolveBehaviorChoice(f.agent,task,{opportunityId:open.opportunityId,plan:{...base,input}});
+  assert.deepEqual(choose(valid).plan.input,valid);
+  assert.throws(()=>choose({...valid,role:null}),/INVALID_TOOL_INPUT/);
+  assert.throws(()=>choose({...valid,role:{label:'不完整'}}),/INVALID_TOOL_INPUT/);
+  assert.deepEqual(bound.fixedInput,{});
+  assert.equal(bound.inputContract.state,'fixed-input-validated');
+  const fixedPlan=JSON.parse(system.match(/plan 内只填 (\{[^}]+\})/u)[1]);
+  assert.deepEqual(resolveBehaviorChoice(f.agent,task,{opportunityId:bound.opportunityId,plan:fixedPlan}).plan.input,{});
+  const waiting=JSON.parse(system.match(/\{"decision":"wait","reason":"[^"]+"\}/u)[0]);
+  assert.deepEqual(resolveBehaviorChoice(f.agent,task,waiting),{plan:waiting,selected:null});
+  for(const [reason,issue] of [[undefined,'required-field-missing'],[false,'invalid-field-type'],['  ','empty-string'],['等'.repeat(401),'field-too-long']]){
+    assert.throws(()=>resolveBehaviorChoice(f.agent,task,{decision:'wait',reason}),error=>error.message==='INVALID_BEHAVIOR_SELECTION'&&error.validationDiagnostic.field==='reason'&&error.validationDiagnostic.reason===issue);
+  }
+});
+
+await test('The new-session persona preset matches the runtime default; saved personas are selected by ID',async f=>{
+  const {DEFAULT_PERSONA_PRESET_ID,extractPersonaConfig,getPresetConfig,listPresetCatalog}=await import('../plugins/become-human/preset-config.mjs');
+  const catalog=JSON.parse(await fs.readFile(new URL('../plugins/become-human/presets/personas.json',import.meta.url),'utf8'));
+  const base=extractPersonaConfig(f.f.autonomy.persona(f.id).profile);
+  assert.deepEqual(getPresetConfig(catalog,DEFAULT_PERSONA_PRESET_ID,'persona'),base);
+  const reordered={...catalog,presets:[...catalog.presets].reverse()};
+  for(const {id,config} of listPresetCatalog(catalog,'persona'))assert.deepEqual(getPresetConfig(reordered,id,'persona'),config);
+  const saved=getPresetConfig(catalog,'zhiqiu','persona');
+  f.j.put(f.id,'humanProfile',saved);
+  assert.deepEqual(extractPersonaConfig(f.f.autonomy.persona(f.id).profile),saved);
+});
+
 await test('Generic planner does not inherit outreach output instructions',async f=>{
   const {behaviorSelectionMessages}=await import('../plugins/become-human/behavior-selection.mjs'),{ReminderStore}=await import('../plugins/become-human/reminders.mjs');f.f.reminders=new ReminderStore(f.j);f.f.config={};f.register();
   const t=taskFor(f,choiceOpportunity(f.f.behaviors.opportunities(f.agent,{}))),messages=behaviorSelectionMessages(f.agent,t,f.f.domain.persona(f.id)),system=messages[0].content[0].text;
-  assert(!system.includes('这是一次轻轻带起话题的引子'));assert(!system.includes('最多120字'));assert(system.includes('只约束主动沟通'));assert(system.includes('合法 JSON'));
+  assert(system.includes('安静时段会暂停新的闲时自主检查'));
+  assert(!system.includes('这是一次轻轻带起话题的引子'));assert(!system.includes('最多120字'));assert(system.includes('可以处理已授权的内部工作'));assert(system.includes('合法 JSON'));
 });
 await test('Neutral steps under a development goal cannot become persona experience',async f=>{
   f.register();const source=randomUUID();f.f.domain.source(f.id,{id:source,kind:'configuration',body:JSON.stringify({goalDescription:'【开发测试】验证通用工作流程'})});
@@ -663,6 +789,50 @@ await test('Migrated report preparation preserves the goal reference and only qu
  f.f.actions={proposeReport(id,input){proposal=input;return {id:'test-action'}}};f.f.goals={attachAction(id,ref,actionId){attached={ref,actionId}}};const ctx=workflowContext(f,task);
  await selectedTaskWorkflow('write-report').execute(ctx);assert.deepEqual(proposal.goal,task.checkpoint.goal);assert.equal(attached.actionId,'test-action');assert.equal(f.f.autonomy.getTask(task.id).checkpoint.actionId,'test-action');assert.equal(ctx.response,null);assert.equal(f.j.value(f.id,'autonomyPhase'),'waiting-approval');
 });
+await test('Resuming a preselected behavior rejects a changed fixed direction before execution',async f=>{
+  const {SafetyLedger}=await import('../plugins/become-human/safety.mjs');
+  const {runAutonomyTurn}=await import('../plugins/become-human/autonomy.mjs');
+  const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
+  f.j.safety=await SafetyLedger.open(path.join(f.dir,'safety'));
+  try{
+    const executed=[];
+    f.f.behaviors.register('toggle',{version:1,title:'检查设置',description:'校验已选的方向',inputSchema:{type:'boolean'},
+      execute:async(_agent,input)=>{executed.push(input);return {status:'completed',summary:'已检查设置'};}});
+    const definition=f.f.behaviors.definition(f.agent,'toggle');
+    const next={kind:'behavior',question:'检查此设置',behaviorId:definition.id,behaviorDefinition:definition,behaviorFingerprint:definition.fingerprint,behaviorInput:false};
+    await f.f.autonomy.configure(f.id,{enabled:true,quotaEnabled:false});
+    f.f.reminders=new ReminderStore(f.j);f.j.set(f.id,'running');f.j.put(f.id,'remaining',null);
+    const events=[];f.agent.session={id:f.id,snapshotEvents:()=>events,append(type,data){events.push({type,data,time:Date.now()});}};
+    f.agent.inbox={nextStep:[],nextTurn:[]};f.agent.flush=async()=>{};f.agent.desired=()=>f.j.get(f.id);
+    f.f.config={provider:'synthetic',model:'synthetic'};f.f.tickets=new WeakMap();f.f.allowCall=async()=>{};
+    const task=taskFor(f,next);
+    let proposal={decision:'execute',question:'改成另一个方向',value:'核对状态',input:false};
+    f.agent.ctx={sessionProjections:{stateOf:()=>({lastTurn:0})},llm:{prepareCall:async()=>({
+      config:f.f.config,context:{maxTokens:65536},stream:async function*(input){
+        const packet=JSON.parse(input.messages[1].content[0].text);
+        assert.equal(packet.fixedInput,false);
+        yield {type:'text-delta',text:JSON.stringify(proposal)};
+        yield {type:'finish',reason:{kind:'stop'}};
+      }})}};
+    await runAutonomyTurn(f.agent,new AbortController().signal);
+    const stored=f.f.autonomy.getTask(task.id);
+    assert.equal(stored.status,'failed');
+    assert.equal(stored.checkpoint.failureDiagnostic.field,'question');
+    assert.equal(stored.checkpoint.failureDiagnostic.reason,'fixed-direction-changed');
+    const waiting=taskFor(f,{...next,question:'再次检查设置'});
+    proposal={decision:'wait',reason:[]};
+    await runAutonomyTurn(f.agent,new AbortController().signal);
+    const invalid=f.f.autonomy.getTask(waiting.id);
+    assert.equal(invalid.checkpoint.failureDiagnostic.field,'reason');
+    assert.equal(invalid.checkpoint.failureDiagnostic.reason,'invalid-field-type');
+    const legacy=taskFor(f,{...next,question:'检查更新后的设置'});
+    proposal={decision:'wait',question:'',value:'旧存档的等待理由'};
+    await runAutonomyTurn(f.agent,new AbortController().signal);
+    assert.equal(f.f.autonomy.getTask(legacy.id).checkpoint.selectionReason,proposal.value);
+    assert.deepEqual(executed,[]);
+  }finally{f.j.safety.close();}
+});
+
 await test('Full event loop preserves WAIT and unrelated signals, then claims and completes only selected event',async f=>{
   const {PluginEvents}=await import('../plugins/become-human/plugin-events.mjs'),{apply}=await import('../docs/examples/human-signal-plugin/index.mjs'),{SafetyLedger}=await import('../plugins/become-human/safety.mjs'),{runAutonomyTurn}=await import('../plugins/become-human/autonomy.mjs'),{ReminderStore}=await import('../plugins/become-human/reminders.mjs');
   f.f.pluginEvents=new PluginEvents(f.j,{agentId:()=>f.id});f.f.autonomy.pluginEvents=f.f.pluginEvents;f.j.safety=await SafetyLedger.open(path.join(f.dir,'safety'));let cleanup,emit;
@@ -673,7 +843,13 @@ await test('Full event loop preserves WAIT and unrelated signals, then claims an
     f.agent.session={id:f.id,snapshotEvents:()=>events,append(type,data){events.push({type,data,time:Date.now()})}};f.agent.inbox={nextStep:[],nextTurn:[]};f.agent.flush=async()=>{};f.agent.desired=()=>f.j.get(f.id);f.f.config={provider:'synthetic',model:'synthetic',domainEnabled:true};f.f.tickets=new WeakMap();f.f.allowCall=async()=>{};
     f.agent.ctx={sessionProjections:{stateOf:()=>({lastTurn:0})},llm:{prepareCall:async()=>({config:{provider:'synthetic',model:'synthetic'},context:{maxTokens:65536},stream:async function*(input){const opportunities=JSON.parse(input.messages[1].content[0].text).opportunities,op=opportunities.find(x=>choice==='event'?x.eventIds.length:x.behavior?.id==='make-index'),result=choice==='wait'?{decision:'wait',reason:'本轮等待'}:{opportunityId:op.opportunityId,plan:{decision:'execute',question:op.direction,value:'检查有价值的变化',...(choice==='event'?{}:{input:{value:'目录'}})}};yield {type:'text-delta',text:JSON.stringify(result)};yield {type:'usage',usage:{inputTokens:100,outputTokens:30}};yield {type:'finish',reason:{kind:'stop'}};}})}};
     await runAutonomyTurn(f.agent,new AbortController().signal);assert.equal(f.f.pluginEvents.status(f.id).pending,1);
-    choice='unrelated';await runAutonomyTurn(f.agent,new AbortController().signal);assert.equal(f.f.pluginEvents.status(f.id).pending,1);
+    const attempts=()=>f.j.db.prepare('SELECT count(*) AS n FROM attempt WHERE agent=?').get(f.id).n;
+    const afterWait=attempts();
+    choice='unrelated';await runAutonomyTurn(f.agent,new AbortController().signal);
+    assert.equal(attempts(),afterWait);
+    const deferrals=f.j.value(f.id,'autonomyDeferrals',[]);
+    f.j.put(f.id,'autonomyDeferrals',deferrals.map(row=>row.reason==='selection-wait'?{...row,until:Date.now()-1}:row));
+    await runAutonomyTurn(f.agent,new AbortController().signal);assert.equal(f.f.pluginEvents.status(f.id).pending,1);
     choice='event';await runAutonomyTurn(f.agent,new AbortController().signal);const tasks=f.j.db.prepare("SELECT status,checkpoint FROM autonomy_task WHERE agent=? AND kind='behavior'").all(f.id),task=tasks.find(t=>JSON.parse(t.checkpoint).behaviorId==='example.review-signal');assert.equal(task?.status,'completed');assert.equal(f.f.pluginEvents.status(f.id).pending,0);assert.equal(f.f.pluginEvents.status(f.id).claimed,0);assert.equal(f.j.db.prepare('SELECT status FROM human_plugin_event WHERE agent=?').get(f.id).status,'handled');assert.equal(f.j.db.prepare('SELECT count(*) n FROM outbox WHERE agent=?').get(f.id).n,0);
   }finally{cleanup?.();f.j.safety.close();}
 });

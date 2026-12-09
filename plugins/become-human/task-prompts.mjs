@@ -9,7 +9,15 @@ export function clock(agent){const now=Date.now(),offset=agent.factory.autonomy.
 export const learningSemanticPolicy='逐条区分定义、一般规则、条件成立时的结果、单个示例和尚不确定的推断。每条 claim 自身必须保留证据的适用条件、示例范围及可能性；不能只在 summary 中补范围。source.evidence 中的 scopeHints 仅是词面提示，不能替代阅读相邻原文。示例出现某个响应头、数值或结果，不证明所有同类情况都必须如此；may、can、可能等不得改为必然。优先回答 task.question 所需的一条最小结论，不堆砌旁枝。title、summary、relevance、question、share 不得偷加未被 claims 支持的新事实或预设；它们也必须保留相同条件和不确定性。特别是 relevance 只说明已有结论的用途和限制，不添加资料其他段落的新知识。无法确定含义时返回 insufficient，不用常识补齐。';
 export function selectionMessages(agent,task,persona,hint){
   if(task.kind==='behavior-choice')return behaviorSelectionMessages(agent,task,persona,hint);
-  if(task.kind==='behavior')return contextMessages(agent,'selection','为已选中的行为补齐执行计划。只返回 JSON：{"decision":"execute","question":"candidate.question原文","value":"预期价值","input":{}}。input 必须符合行为 inputSchema；fixedInput 有值时原样保留。不能执行时返回 {"decision":"wait","reason":"原因"}。不改变行为或权限。',{persona,candidate:task.checkpoint.candidate,behavior:agent.factory.behaviors.definition(agent,task.checkpoint.behaviorId),fixedInput:task.checkpoint.behaviorInput??null,experience:agent.factory.experience?.context(agent.id)??null},task);
+  if(task.kind==='behavior'){
+    const {behaviorId,behaviorInput,candidate}=task.checkpoint;
+    const behavior=agent.factory.behaviors.definition(agent,behaviorId);
+    const inputRule=behaviorInput===undefined
+      ? '按 behavior.inputSchema.type 原样填写 input。对象只用已定义字段，数组或标量直接作为 input 的值。缺少可靠的必填值时选择等待。'
+      : '把 fixedInput 原样放入 input，包括已经绑定的空对象。';
+    const prompt='为已选中的行为补齐计划。只在最终正文输出一个 JSON 对象。执行时在顶层填写 decision（execute）、question（candidate.question 原文，最多240字）、value（本次行动的价值，非空，最多400字）和 input。'+inputRule+' 等待时只返回 {"decision":"wait","reason":"具体原因"}，reason 非空，最多400字。';
+    return contextMessages(agent,'selection',prompt,{persona,candidate,behavior,...(behaviorInput===undefined?{}:{fixedInput:behaviorInput}),experience:agent.factory.experience?.context(agent.id)??null},task);
+  }
   const b=agent.factory.autonomy.budget(agent.id),budget={windowStart:b.windowStart,windowEnd:b.windowEnd,quotaEnabled:b.quotaEnabled,tokenLimit:b.tokenLimit,requestLimit:b.requestLimit,reservedTokens:b.reservedTokens,requests:b.requests};
   const learning=['research','learn-ai'].includes(task.kind);
   const contact=task.kind==='chat'||task.kind==='care';

@@ -249,4 +249,59 @@ for(const exhausted of [false,true])test('The real driver executes independent w
   await HumanAgent.prototype.drive.call(f.agent,new AbortController().signal);
   assert.equal(executed,1);assert.equal(f.factory.autonomy.getTask(task.id).status,'completed');assert.equal(f.calls,calls);assert.equal(f.j.get(f.id).desired,'running');assert.equal(f.j.value(f.id,'autonomyPaused',false),false);assert.equal(f.j.value(f.id,'autonomyError',null),null);
 });
+async function selectionFixture(t){
+  const {runAutonomyTurn}=await import('../plugins/become-human/autonomy.mjs');
+  const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
+  const f=await reviewFixture(t),events=[];
+  await f.factory.autonomy.configure(f.id,{enabled:true,quotaEnabled:false,quietStart:0,quietEnd:0,learningEnabled:false,proactiveEnabled:false,socialEnabled:false});
+  f.factory.config={provider:'fixture',model:'fixture'};
+  f.factory.reminders=new ReminderStore(f.j);
+  f.factory.management.skills={prompt:()=>''};
+  f.factory.behaviors=new BehaviorRegistry();
+  const unregister=f.factory.behaviors.register('idle-read',{version:1,title:'Read',description:'Synthetic read',inputSchema:{type:'object',properties:{},additionalProperties:false},opportunities:()=>[{question:'Read synthetic material'}],execute:async()=>assert.fail('WAIT must not execute')});
+  f.agent.session={id:f.id,snapshotEvents:()=>events,append(type,data){events.push({type,data,time:Date.now()});}};
+  f.response=JSON.stringify({decision:'wait',reason:'No new material.'});
+  const run=()=>runAutonomyTurn(f.agent,new AbortController().signal);
+  return {f,run,unregister};
+}
+test('A WAIT decision suppresses the same batch until expiry but admits a new event',async t=>{
+  const {f,run}=await selectionFixture(t);
+  await run();
+  assert.equal(f.calls,1);
+  assert.equal(f.factory.autonomy.deferred(f.id,JSON.parse(f.j.db.prepare('SELECT checkpoint FROM autonomy_task').get().checkpoint)).reason,'selection-wait');
+  await run();
+  assert.equal(f.calls,1);
+  assert.equal(f.j.db.prepare('SELECT COUNT(*) AS n FROM autonomy_task').get().n,1);
+  f.factory.autonomy.event(f.id,'new-evidence','configuration',{});
+  await run();
+  assert.equal(f.calls,2);
+  const deferrals=f.j.value(f.id,'autonomyDeferrals',[]);
+  f.j.put(f.id,'autonomyDeferrals',deferrals.map(row=>({...row,until:Date.now()-1})));
+  await run();
+  assert.equal(f.calls,3);
+  assert.equal(f.j.get(f.id).desired,'running');
+});
+test('A selection waiting for quota keeps one request and refreshes the offer before dispatch',async t=>{
+  const {f,run,unregister}=await selectionFixture(t);
+  await f.factory.autonomy.configure(f.id,{quotaEnabled:true,tokenLimit:1024});
+  await run();
+  const request=f.factory.autonomy.pendingBudgetRequest(f.id);
+  assert(request);assert.equal(f.calls,0);
+  await run();
+  assert.equal(f.factory.autonomy.pendingBudgetRequest(f.id).id,request.id);
+  assert.equal(f.j.db.prepare('SELECT COUNT(*) AS n FROM autonomy_task').get().n,1);
+  unregister();
+  let executions=0;
+  f.factory.behaviors.register('different-read',{version:1,title:'Other read',description:'New material',inputSchema:{type:'object',properties:{},additionalProperties:false},opportunities:()=>[{question:'Inspect the new material'}],execute:async()=>{executions++;return {status:'completed',summary:'New material checked'};}});
+  f.prepareHook=()=>{
+    const options=f.factory.autonomy.getTask(request.taskId).checkpoint.opportunities;
+    assert.deepEqual(options.map(row=>row.behaviorId),['different-read']);
+    f.response=JSON.stringify({opportunityId:options[0].opportunityId,plan:{decision:'execute',value:'Check new material',question:'Inspect the new material',input:{}}});
+  };
+  await f.factory.autonomy.grant(f.id,{mode:'once',tokens:100000,requests:0,days:1});
+  await run();
+  assert.equal(f.calls,1);assert.equal(executions,1);
+  const task=f.factory.autonomy.getTask(request.taskId);
+  assert.equal(task.status,'completed');assert.equal(task.checkpoint.behaviorId,'different-read');
+});
 console.log(JSON.stringify({scope:'Isolated SQLite, signed local ledger, synthetic providers and clocks; no production services or model calls.',root}));

@@ -27,16 +27,16 @@ Human 按以下流程拓展能力：
 
 一个日志插件已完成从提出能力缺口、主人批准到真实模型开发、测试、宿主安装、调用与重启的验收。[测试记录](docs/TESTING_STATUS.md)
 
-> **0.7.1** 改进了聊天回复的收尾和发送前校验，普通问答直接给结果，明确要求的解释和引文按要求保留。[发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.1)
+> **0.7.2** 遇到模型空回复时会在当轮补答一次。新建会话默认使用数字伙伴 Human，日常聊天只加载一份表达指南。[发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2)
 
 ## 开始使用
 
-Windows DSH Desktop `0.2.2-rc.3 / rc.5`：下载 [0.7.1 组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.1/dsh-become-human-web-0.7.1.tgz)，在「插件 → 添加插件」中填入文件绝对路径，启用并重启。
+Windows DSH Desktop `0.2.2-rc.3 / rc.5`：下载 [0.7.2 组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz)，在「插件 → 添加插件」中填入文件绝对路径，启用并重启。
 
 Windows DSH Web `0.2.0-rc.2`，Node.js 24+，先在宿主配好模型。安装与启动固定使用已验证的 pnpm `11.28.5` JavaScript CLI，无需修改全局 pnpm：
 
 ```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.1/dsh-become-human-web-0.7.1.tgz --registry=https://registry.npmjs.org/
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 

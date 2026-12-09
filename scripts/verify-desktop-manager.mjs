@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {apply,managerStoreHome} from '../plugins/become-human-web/manager.mjs';
 import {resolveDshManifest,resolveDshEntry,webServiceEntry} from '../plugins/become-human-web/dsh-launch.mjs';
+import {readSourceModelConfiguration} from '../plugins/become-human-web/source-models.mjs';
 
 const temp=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'human-manager-profiles-'));
 const home=path.join(temp,'home');
@@ -29,6 +30,14 @@ try{
   return {setup:state.setup,im:im[0],root:path.join(managerStoreHome(home,name),'become-human-manager')};
  }
  const web=await mount('web'),desktop=await mount('desktop');
+ const directory=path.join(home,'profiles','web');
+ const route=(model)=>({api:'openai-completions',apiKeyEnv:'HUMAN_PROBE_KEY',baseURL:'http://127.0.0.1:9876/v1',models:[{id:model,name:model}]});
+ await fs.writeFile(path.join(directory,'cordis.patch.yml'),JSON.stringify([{id:'llm-pi-ai',config:{providers:{first:route('first-model'),second:route('second-model')}}},{id:'agent-default-model',config:{provider:'first',model:'first-model'}}]));
+ await fs.writeFile(path.join(home,'.env'),'HUMAN_PROBE_KEY=synthetic-only\n');
+ for(const [overrides,provider,model] of [[{},'first','first-model'],[{provider:'second'},'second','second-model'],[{model:'second-model'},'second','second-model']]){
+  const source=await readSourceModelConfiguration({sourceHome:home,sourceProfile:'web',sourceCwd:home,...overrides});
+  assert.deepEqual(source.defaultRoute,{provider,model});
+ }
  assert.equal(web.root,path.join(home,'become-human-manager'));
  for(const [profile,version,host] of [['web','0.2.0-rc.2',web],['desktop','0.2.2-rc.3',desktop]]){
   assert.equal(host.setup.environment.sourceProfile,profile);

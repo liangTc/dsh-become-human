@@ -234,5 +234,17 @@ await test('Retained model response survives later outcome and real SQLite reope
  f.journal.endAttempt('captured-call',{state:'completed'});f.reopen();
  const r=f.management.read(f.id,{kind:'model-record',attemptId:'captured-call',taskId:'synthetic-task'});assert.equal(r.response,'Synthetic response');assert.equal(r.messages[0].content,'Synthetic request');
 }));
+await test('Long task previews retain its latest failure and exports retain the entire event history',()=>withFixture(f=>{
+ const taskId='long-task',events=f.journal.events;
+ f.management.factory.autonomy.getTask=()=>null;
+ f.journal.transaction(()=>{
+   for(let i=1;i<=10000;i++)events.append(f.id,String(i),'context-assembled',{taskId,time:i});
+   events.append(f.id,'failure','attempt-failed',{taskId,time:10001,error:'EMPTY_MODEL_OUTPUT'});
+ });
+ const preview=f.management.read(f.id,{kind:'task',taskId}).trace;
+ assert.equal(preview.length,10000);assert.equal(preview[0].time,2);assert.equal(preview.at(-1).kind,'attempt-failed');
+ const exported=f.management.read(f.id,{kind:'task-export',taskId}).trace;
+ assert.equal(exported.length,10001);assert.equal(exported[0].time,1);assert.equal(exported.at(-1).data.error,'EMPTY_MODEL_OUTPUT');
+}));
 const result={at:new Date().toISOString(),passed:cases.filter(r=>r.passed).length,failed:cases.filter(r=>!r.passed).length,cases,scope:'Maintained source with actual SQLite persistence; external session, model and race timing are synthetic. No production or model requests.'};
 if(process.env.BH_TEST_RESULT)await fs.writeFile(process.env.BH_TEST_RESULT,JSON.stringify(result,null,2));console.log(JSON.stringify(result));if(result.failed)process.exitCode=1;

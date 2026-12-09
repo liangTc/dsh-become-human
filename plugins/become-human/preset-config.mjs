@@ -1,5 +1,6 @@
 export const PRESET_FILE_SCHEMA='human-config-preset-v1';
 export const PRESET_CATALOG_SCHEMA='human-config-preset-catalog-v1';
+export const DEFAULT_PERSONA_PRESET_ID='human';
 export const PRESET_MAX_BYTES=64*1024;
 export const PERSONA_PRESET_KEYS=Object.freeze(['name','role','corePrompt','interests','goals']);
 export const AUTONOMY_BUDGET_PRESET_KEYS=Object.freeze(['quotaEnabled','tokenQuotaEnabled','requestQuotaEnabled','roundQuotaEnabled','tokenLimit','requestLimit','roundLimit','budgetWindow','roundTimeoutMs']);

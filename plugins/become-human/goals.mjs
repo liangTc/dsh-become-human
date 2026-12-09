@@ -191,16 +191,23 @@ export class GoalEngine {
       this.completeStep(row,step,{noteId:note.id});
     });return id?this.get(agent,id):this.list(agent);
   }
-  candidate(agent,settings=this.autonomy.settings(agent),now=this.now(agent)){
+  candidate(agent,settings=this.autonomy.settings(agent),now=this.now(agent),eligible=()=>true){
     this.reconcile(agent);const turn=this.journal.value(agent,'goalSelectionTurn',0),rows=this.list(agent,{status:'active',limit:8}).sort((a,b)=>{const x=a.scheduling,y=b.scheduling,ax=turn-x.lastTurn>=16,ay=turn-y.lastTurn>=16;return Number(ay)-Number(ax)||(ax&&ay?x.lastTurn-y.lastTurn:0)||x.virtualRuntime-y.virtualRuntime||b.priority-a.priority||a.created-b.created;});
     for(const row of rows){if(row.expires<=now||!row.sourceValid)continue;const step=row.steps.find(s=>s.status!=='completed');if(!step||step.status!=='pending'||step.taskId||!this.eligible(agent,step,settings))continue;
-      if(step.kind==='write-report'){const raw=this.raw(agent,row.id),noteIds=this.reportNotes(raw,step);if(!noteIds.length||noteIds.length>8||!noteIds.every(id=>!!this.validNote(agent,id))){this.journal.transaction(()=>this.block(raw,'goal-report-sources-missing',raw.steps.find(s=>s.id===step.id)));continue;}return {kind:'write-report',question:step.question,title:step.question,noteIds,requestId:'goal-report:'+row.id+':'+step.id+':'+step.attempts.length,goal:{id:row.id,stepId:step.id,version:row.version}};}
-      if(step.kind==='behavior'){
+      const base={kind:step.kind,question:step.question},goal={id:row.id,stepId:step.id,version:row.version};
+      let next;
+      if(step.kind==='write-report'){
+        const raw=this.raw(agent,row.id),noteIds=this.reportNotes(raw,step);
+        if(!noteIds.length||noteIds.length>8||!noteIds.every(id=>!!this.validNote(agent,id))){this.journal.transaction(()=>this.block(raw,'goal-report-sources-missing',raw.steps.find(s=>s.id===step.id)));continue;}
+        next={...base,title:step.question,noteIds,requestId:'goal-report:'+row.id+':'+step.id+':'+step.attempts.length,goal};
+      }else if(step.kind==='behavior'){
         let eventIds;try{eventIds=this.behaviors.eventReferences(this.behaviorContext(agent),step.behaviorId,step.input);}catch(error){const raw=this.raw(agent,row.id);this.journal.transaction(()=>this.block(raw,error.message,raw.steps.find(s=>s.id===step.id)));continue;}
-        return {kind:'behavior',question:step.question,behaviorId:step.behaviorId,behaviorFingerprint:step.behaviorFingerprint,behaviorInput:step.input,behaviorDefinition:this.behaviors.definition(this.behaviorContext(agent),step.behaviorId),...(eventIds.length?{eventIds}:{}),goal:{id:row.id,stepId:step.id,version:row.version}};
+        next={...base,behaviorId:step.behaviorId,behaviorFingerprint:step.behaviorFingerprint,behaviorInput:step.input,behaviorDefinition:this.behaviors.definition(this.behaviorContext(agent),step.behaviorId),...(eventIds.length?{eventIds}:{}),goal};
+      }else{
+        const sourceSpec=step.kind==='learn-ai'?settings.sources.find(s=>s.url===step.sourceUrl):null;
+        next={...base,goal,...(sourceSpec?{sourceSpec:{url:sourceSpec.url,title:sourceSpec.title,topic:step.question}}:{})};
       }
-      const sourceSpec=step.kind==='learn-ai'?settings.sources.find(s=>s.url===step.sourceUrl):null;
-      return {kind:step.kind,question:step.question,goal:{id:row.id,stepId:step.id,version:row.version},...(sourceSpec?{sourceSpec:{url:sourceSpec.url,title:sourceSpec.title,topic:step.question}}:{})};
+      if(eligible(next))return next;
     }return null;
   }
   attachTask(agent,ref,taskId){

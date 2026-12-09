@@ -103,7 +103,7 @@ for(const revokeAt of ['prepare','ticket'])await test('Revoked review material c
  await assert.rejects(modelRequest(agent,new AbortController().signal,{turn:1,epoch:1,lane:'foreground',purpose:'conversation-review',messages:[{role:'user',content:[{type:'text',text:'synthetic draft'}]}],assertMaterialsCurrent}),/LEARNING_PACK_UNAVAILABLE/);
  assert.equal(streams,0);assert.equal(journal.get(f.id).used,0);assert.equal(journal.value(f.id,'modelFailures',{}).foreground,undefined);
 });
-await test('legacy foreground remains available after an empty response and accepts a terminal-only reply to the next input',async f=>{
+await test('legacy foreground repairs a stopped or adapter-signaled empty response in the originating owner turn',async f=>{
  const {agent,journal,id}=f,events=[],queue=[];
  const message=()=>({id:randomUUID(),role:'user',content:[{type:'text',text:'本轮测试输入'}]});
  journal.put(id,'remaining',null);
@@ -114,27 +114,49 @@ await test('legacy foreground remains available after an empty response and acce
  agent.inbox={nextTurn:queue,nextStep:[],splice:(_target,start,count,inserted)=>queue.splice(start,count,...inserted)};
  agent.events={emit(){}};
  agent.flush=async()=>{};
- let frames=[],requests=0;
+ let requests=0;
+ const messages=[],reply={type:'block-end',index:0,block:{type:'text',text:'只回复这一次。'}};
+ const stop={type:'finish',reason:{kind:'stop'}},adapterEmpty={type:'finish',reason:{kind:'error',failure:{code:'EMPTY_RESPONSE'}}};
+ const attempts=[[{type:'reasoning-delta',text:'private thinking'},stop],[reply,stop],[adapterEmpty],[reply,stop],new Error('native empty'),[reply,stop],[stop],[stop]];
+ attempts[4].code='EMPTY_RESPONSE';
  agent.ctx={sessionProjections:{stateOf:()=>({lastTurn:requests})},llm:{prepareCall:async()=>({
    config:agent.factory.config,
-   async *stream(){requests++;yield* frames;yield {type:'finish',reason:{kind:'stop'}};}
+   async *stream(options){messages.push(options.messages);const frames=attempts[requests++];if(frames instanceof Error)throw frames;yield* frames;}
  })}};
  const first=message();
  queue.push(first);
  await HumanAgent.prototype.drive.call(agent,new AbortController().signal);
  assert.equal(journal.get(id).desired,'running');
  assert.equal(queue.length,0);
- const failed=journal.db.prepare("SELECT request,error FROM attempt WHERE state='failed'").get();
+ assert.equal(requests,2);
+ assert.equal(events.filter(e=>e.type==='user/message').length,1);
+ assert.equal(events.filter(e=>e.type==='step/start').length,1);
+ assert.equal(events.filter(e=>e.type==='assistant/message').length,1);
+ assert.deepEqual(messages[0][1],messages[1][1]);
+ assert.notDeepEqual(messages[0][0],messages[1][0]);
+ assert(!JSON.stringify(messages[1]).includes('private thinking'));
+ const failed=journal.db.prepare("SELECT id,request,error FROM attempt WHERE state='failed'").get();
  assert.equal(failed.error,'EMPTY_MODEL_OUTPUT');
  assert.deepEqual(JSON.parse(failed.request).admittedIds,[first.id]);
- const second=message();
- queue.push(second);
- frames=[{type:'block-end',index:0,block:{type:'text',text:'只回复这一次。'}}];
- await HumanAgent.prototype.drive.call(agent,new AbortController().signal);
- assert.equal(requests,2);
+ const repaired=journal.db.prepare("SELECT request FROM attempt WHERE state='completed'").get();
+ assert.equal(JSON.parse(repaired.request).emptyRecoveryOf,failed.id);
+ assert.deepEqual(JSON.parse(repaired.request).admittedIds,[first.id]);
+ for(let n=0;n<3;n++){
+   queue.push(message());
+   await HumanAgent.prototype.drive.call(agent,new AbortController().signal);
+ }
+ assert.equal(requests,8);
  assert.equal(journal.get(id).desired,'running');
- assert.deepEqual(events.filter(e=>e.type==='assistant/message').map(e=>e.data.message.content[0].text),['只回复这一次。']);
- assert.equal(journal.db.prepare("SELECT count(*) n FROM attempt WHERE state='failed'").get().n,1);
+ assert.deepEqual(events.filter(e=>e.type==='assistant/message').map(e=>e.data.message.content[0].text),Array(3).fill('只回复这一次。'));
+ assert.equal(journal.db.prepare("SELECT count(*) n FROM attempt WHERE state='failed'").get().n,5);
+ const preempted=new AbortController();
+ agent.factory.allowCall=async()=>preempted.abort();
+ queue.push(message());
+ const used=journal.get(id).used;
+ await HumanAgent.prototype.drive.call(agent,preempted.signal);
+ assert.equal(requests,8);
+ assert.equal(journal.get(id).used,used);
+ assert.equal(journal.db.prepare("SELECT usage_confidence FROM attempt WHERE state='cancelled'").get().usage_confidence,'not-dispatched');
 });
 await test('Reconciliation consumes the suffix across restart and commits the cursor with the outbox',async f=>{
  const events=[],reads=[],session={id:f.id,get seq(){return events.length;},snapshotEvents(from,to){reads.push([from,to]);return events.slice(from,to);}};

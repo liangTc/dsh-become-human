@@ -24,6 +24,11 @@ export class EventLog {
     const items=rows.slice(0,limit).map(({data,search,task_id,round_id,request_id,...r})=>({...r,title:r.kind,taskId:task_id,roundId:round_id,requestId:request_id,data:parse(data)})),last=items.at(-1);
     return {total,items,hasMore:rows.length>limit,next:last?{before:last.time,beforeId:last.id}:null};
   }
-  task(agent,id){return this.db.prepare('SELECT id,time,kind,'+statusSql+' AS status,lane,data,request_id FROM human_event WHERE agent=? AND task_id=? ORDER BY time,id LIMIT 10000').all(agent,id).map(({data,request_id,...r})=>({...r,requestId:request_id,data:parse(data)}));}
+  task(agent,id,{fullTrace=false}={}){
+    const order=fullTrace?' ORDER BY time,id':' ORDER BY time DESC,id DESC LIMIT 10000';
+    const rows=this.db.prepare('SELECT id,time,kind,'+statusSql+' AS status,lane,data,request_id FROM human_event WHERE agent=? AND task_id=?'+order).iterate(agent,id);
+    const trace=Array.from(rows,({data,request_id,...r})=>({...r,requestId:request_id,data:parse(data)}));
+    return fullTrace?trace:trace.reverse();
+  }
   prune(agent,days){this.db.prepare('DELETE FROM human_event WHERE agent=? AND time<?').run(agent,Date.now()-days*86400000);}
 }

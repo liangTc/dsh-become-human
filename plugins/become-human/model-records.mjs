@@ -1,4 +1,5 @@
 // Read retained input/output on demand. Never store reasoning deltas or credentials.
+import {safeToolInputDiagnostic} from './capability-schema.mjs';
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
 const privateKey=/^(?:api.?key|authorization|headers|cookie|set-cookie|token|access[_-]?token|password|secret|credential.*|reasoning.*|chain.?of.?thought|internal.?reasoning)$/i;
 const streamCountKeys=['text','reasoning','usage','finish','other'];
@@ -6,13 +7,21 @@ export const validStreamCount=value=>Number.isSafeInteger(value)&&value>=0;
 export function safeStreamCounts(value){
   return Object.fromEntries(streamCountKeys.filter(key=>validStreamCount(value?.[key])).map(key=>[key,value[key]]));
 }
-function streamFactsForExport(facts){
+export function safeStreamFacts(facts){
   const result={};
   for(const key of ['textChars','reasoningChars','textDeltaChars','finalTextChars']){
     if(validStreamCount(facts[key]))result[key]=facts[key];
   }
   if(facts.streamCounts)result.streamCounts=safeStreamCounts(facts.streamCounts);
   if(['stop','length','max-tokens','error','aborted','other'].includes(facts.streamFinish))result.streamFinish=facts.streamFinish;
+  return result;
+}
+function streamFactsForExport(facts){
+  const result=safeStreamFacts(facts);
+  if(facts.validationDiagnostic?.code==='INVALID_TOOL_INPUT'){
+    const diagnostic=safeToolInputDiagnostic(facts.validationDiagnostic);
+    if(diagnostic)result.validationDiagnostic=diagnostic;
+  }
   return result;
 }
 export function logSafe(value){

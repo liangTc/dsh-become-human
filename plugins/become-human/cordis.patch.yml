@@ -72,4 +72,3 @@
         tokenBudget: 16000
         budgetRound: initial
         maxCycles: 3
-        maxTokens: 512

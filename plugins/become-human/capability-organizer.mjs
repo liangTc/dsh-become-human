@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {invalidToolInput} from './capability-schema.mjs';
 import {admittedOwnerSource} from './domain.mjs';
 import {scheduledRule,saveTask,storedRule} from './scheduled-tasks.mjs';
 
@@ -58,8 +59,10 @@ function validSource(f,agent,id){
   if(!admittedOwnerSource(f.journal,f.domain,agent,id))fail('OWNER_SOURCE_UNAVAILABLE');
   return f.journal.db.prepare('SELECT occurred FROM source_record WHERE agent=? AND id=?').get(agent,id).occurred;
 }
-function exactFields(input,expected){
-  if(Object.keys(input).length!==expected.length||expected.some(key=>!Object.hasOwn(input,key)))fail('INVALID_TOOL_INPUT');
+function exactFields(input,expected,path='input'){
+  const missing=expected.find(key=>!Object.hasOwn(input,key));
+  if(missing!==undefined)throw invalidToolInput(path+'.'+missing,'required-field-missing',{actualType:'undefined'});
+  if(Object.keys(input).length!==expected.length)throw invalidToolInput(path,'unexpected-fields');
 }
 function fixedZone(offset){
   if(!Number.isInteger(offset)||offset%60!==0)fail('EXPLICIT_RECURRING_TIMEZONE_REQUIRED');
@@ -68,7 +71,7 @@ function fixedZone(offset){
 function scheduleInput(f,agent,input,sourceAt){
   const {rule:r,prompt}=input,title=input.title??Array.from(input.prompt).slice(0,60).join(''),now=f.reminders.now();
   const fields={after:['seconds'],at:['at'],daily:['time'],weekly:['time','weekdays']}[r.kind];
-  exactFields(r,['kind',...fields,...(['daily','weekly'].includes(r.kind)&&r.timeZone?['timeZone']:[])]);
+  exactFields(r,['kind',...fields,...(['daily','weekly'].includes(r.kind)&&r.timeZone?['timeZone']:[])],'input.rule');
   let canonical=r;
   if(r.kind==='after')canonical={kind:'at',at:new Date(sourceAt+r.seconds*1000).toISOString()};
   if(r.kind==='at'&&!/(?:Z|[+-]\d\d:\d\d)$/iu.test(r.at))fail('EXPLICIT_TIMEZONE_REQUIRED');
@@ -123,7 +126,7 @@ export function registerOrganizerCapabilities(registry,f){
   const base={version:1,backend:'human-organizer',scope:'current-human-agenda',autonomous:false,timeoutMs:5000,maxResultBytes:16384};
   registry.register('read-human-agenda',{...base,effect:'read',retrySafe:true,title:'查看当前提醒与目标',description:'读取当前 Human 的提醒或目标。提供 id 精确读取单项，或按页查看；hasMore 为 true 时携带上一页 nextCursor 和相同 limit 继续。',inputSchema:object({kind:typeOf('reminder','goal'),id:text(36),limit:{type:'integer',minimum:1,maximum:8},cursor:text(1024)},['kind']),execute:async(input,signal,{agent,origin})=>{
     signal.throwIfAborted();if(origin!=='owner')fail('OWNER_REQUEST_REQUIRED');
-    if(input.id&&(input.cursor||input.limit!==undefined))fail('INVALID_TOOL_INPUT');
+    if(input.id&&(input.cursor||input.limit!==undefined))throw invalidToolInput(input.cursor?'input.cursor':'input.limit','conflicting-fields');
     const {id,cursor=null,limit=8}=input;
     if(input.kind==='reminder')return reminderPage(f.journal.db,agent,{id,limit,cursor});
     const page=id?{items:[f.goals.get(agent,id)],hasMore:false,nextCursor:null}:f.goals.listPage(agent,{limit,cursor});

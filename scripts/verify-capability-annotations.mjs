@@ -5,6 +5,25 @@ import {describeCustomMcpTool,normalizeCustomMcpServer} from '../plugins/become-
 
 const cases=[],test=(name,fn)=>{try{fn();cases.push({name,passed:true});}catch(error){cases.push({name,passed:false,error:error.stack});}};
 const schema={type:'object',properties:{query:{type:'string',default:null}}};
+test('Tool input errors name the declared rule and nested field without retaining supplied keys or values',()=>{
+  const row={type:'object',properties:{rank:{type:'integer',minimum:1},mode:{type:'string',enum:['fast']}},required:['rank']};
+  const s={type:'object',properties:{rows:{type:'array',items:row}},required:['rows']};
+  for(const [input,path,reason,expected,actual] of [
+    [undefined,'input','required-field-missing','object','undefined'],
+    [null,'input','invalid-field-type','object','null'],
+    [{},'input.rows','required-field-missing','array','undefined'],
+    [{rows:'PRIVATE_CONTENT'},'input.rows','invalid-field-type','array','string'],
+    [{rows:[{rank:0}]},'input.rows.0.rank','below-minimum','integer','number'],
+    [{rows:[{rank:2,mode:'PRIVATE_CONTENT'}]},'input.rows.0.mode','not-in-enum','string','string'],
+    [{rows:[{rank:3,PRIVATE_UNKNOWN:'PRIVATE_CONTENT'}]},'input.rows.0','unexpected-fields','object','object'],
+  ]){
+    assert.throws(()=>validateCapabilityInput(s,input),e=>{
+      assert.equal(e.message,'INVALID_TOOL_INPUT');
+      assert.deepEqual(e.validationDiagnostic,{field:path,reason,expectedType:expected,actualType:actual});
+      return true;
+    });
+  }
+});
 test('Optional null default is descriptive metadata and discovery supports the tool',()=>{const d=describeCustomMcpTool({name:'docs_search',inputSchema:schema});assert(d.supported);assert.equal(d.enabled,false);assert.equal(d.effect,'write');assert.equal(d.inputSchema.properties.query.default,null);});
 test('Missing optional value is not filled with the null annotation',()=>{assertCapabilitySchema(schema);assert.deepEqual(validateCapabilityInput(schema,{}),{});});
 test('An actual null input still fails its string constraint',()=>assert.throws(()=>validateCapabilityInput(schema,{query:null}),/INVALID_TOOL_INPUT/));

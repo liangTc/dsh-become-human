@@ -22,7 +22,7 @@ function fixture(){
   ledger.db.exec('CREATE TABLE instruction(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,kind TEXT,request_hash TEXT,data TEXT,previous TEXT,hash TEXT,phase TEXT)');ledger.reload();
   const policy={enabled:true,quotaEnabled:true,tokenQuotaEnabled:true,requestQuotaEnabled:true,roundQuotaEnabled:true,tokenLimit:1000000,requestLimit:20,roundLimit:10,budgetWindow:'utc-day'};
   const configure=patch=>{Object.assign(policy,patch);ledger.appendSync(randomUUID(),'autonomy-policy',{agent:id,settings:policy});};configure({});
-  const journal={db,assertAdmitted(){},value:(_id,key,fallback)=>metadata.has(key)?metadata.get(key):fallback,put:(_id,key,value)=>metadata.set(key,value),audit:(_id,kind,data)=>audit.push({kind,data}),reserve(_id,amount,_limit,attempt){const rid=randomUUID();if(!ledger.reserveBudget(rid,id,amount,{budgetClass:attempt.request.budgetClass,created:attempt.request.budgetTime,roundId:attempt.request.roundId}))return undefined;reservations.push({rid,amount,request:attempt.request});return rid;},dispatchAttempt:rid=>ledger.dispatchBudget(rid),settle:(rid,total)=>ledger.settleBudget(rid,total),release:rid=>ledger.releaseBudget(rid),endAttempt:(rid,outcome)=>ends.push({rid,...outcome})};
+  const journal={db,assertAdmitted(){},value:(_id,key,fallback)=>metadata.has(key)?metadata.get(key):fallback,put:(_id,key,value)=>metadata.set(key,value),audit:(_id,kind,data)=>audit.push({kind,data}),reserve(_id,amount,_limit,attempt){const rid=randomUUID();if(!ledger.reserveBudget(rid,id,amount,{budgetClass:attempt.request.budgetClass,created:attempt.request.budgetTime,roundId:attempt.request.roundId}))return undefined;reservations.push({rid,amount,request:attempt.request});return rid;},dispatchAttempt:rid=>ledger.dispatchBudget(rid),settle:(rid,total)=>ledger.settleBudget(rid,total),release:(rid,options)=>ledger.releaseBudget(rid,options),endAttempt:(rid,outcome)=>ends.push({rid,...outcome})};
   const domain=new DomainMemory(journal),controller=new AbortController(),desired={desired:'running',epoch:1};
   const config={provider:'fixture-provider',model:'fixture-model',maxTokens:64,requestTimeoutMs:1};
   let preparedConfig={provider:config.provider,model:config.model,maxTokens:32768},context={contextWindow:131072},reply='自然回复',onStream=null,prepareError=null,finishReason={kind:'stop'};
@@ -39,6 +39,28 @@ function streamFixture(f,frames){
   });
 }
 const stop={type:'finish',reason:{kind:'stop'}};
+for(const outcome of ['prepare-failed','budget-denied','preempted-at-ticket','sent'])await test('initiative cadence at model dispatch: '+outcome,async f=>{
+  const order=[];
+  if(outcome==='prepare-failed')f.prepareFailure(new Error('PREPARE_FAILED'));
+  if(outcome==='budget-denied')f.configure({tokenLimit:1});
+  if(outcome==='preempted-at-ticket')f.agent.factory.allowCall=async()=>f.controller.abort();
+  f.onStream(()=>order.push('stream'));
+  const call=modelRequest(f.agent,f.controller.signal,{turn:1,epoch:1,lane:'selection',taskId:'task-fixture',messages:f.messages,onDispatch:()=>order.push('considered')});
+  if(outcome==='sent'){
+    await call;
+    assert.deepEqual(order,['considered','stream']);
+  }else{
+    await assert.rejects(call,e=>e.code===({'prepare-failed':'PREPARE_FAILED','budget-denied':'AUTONOMOUS_BUDGET_EXHAUSTED','preempted-at-ticket':'USER_PREEMPTED'})[outcome]);
+    assert.deepEqual(order,[]);
+    assert.equal(f.stats.streams,0);
+    if(outcome==='preempted-at-ticket'){
+      assert.equal(f.ends.at(-1).usageConfidence,'not-dispatched');
+      f.ledger.reload();
+      assert.equal(f.agent.factory.autonomy.budget().requests,0);
+      assert.equal(f.agent.factory.autonomy.budget().reservedTokens,0);
+    }
+  }
+});
 const textEnd=(index,text)=>({type:'block-end',index,block:{type:'text',text}});
 await test('a terminal-only text block supplies the original selection exactly once',async f=>{
   const answer='{"decision":"wait","reason":"等待"}';
@@ -73,10 +95,39 @@ await test('reasoning and tools stay out of a delta-only answer; a finish signal
   assert.equal(end.failureFacts.reasoningChars,7);
   assert.equal(end.failureFacts.streamCounts.finish,0);
 });
-await test('empty terminal response remains failed but settles reported usage instead of full reservation',async f=>{
- f.setReply('');await assert.rejects(f.call('selection'),/EMPTY_MODEL_OUTPUT/);
+await test('two empty terminal responses settle both reported usages and exhaust one recovery',async f=>{
+ f.setReply('');await assert.rejects(f.call('selection'),e=>e.code==='EMPTY_MODEL_OUTPUT'&&e.emptyRecoveryExhausted);
  const end=f.ends.at(-1);assert.equal(end.state,'failed');assert.equal(end.usageConfidence,'reported');assert.equal(end.failureFacts.textChars,0);assert.equal(end.failureFacts.streamCounts.finish,1);
- assert.equal(f.agent.factory.autonomy.budget().reservedTokens,30);assert.equal(f.stats.streams,1);
+ assert.equal(f.agent.factory.autonomy.budget().reservedTokens,60);assert.equal(f.stats.streams,2);
+});
+for(const lane of ['foreground','selection','executor'])await test('empty first response is recovered in the same '+lane+' call',async f=>{
+ f.setReply('');
+ const notices=[];f.journal.publish=(...args)=>notices.push(args);
+ f.agent.factory.management.reasoningEfforts=()=>['off','low'];
+ f.onStream(()=>{if(f.stats.streams===2)f.setReply('实际结果');});
+ const result=await f.call(lane);
+ assert.equal(result.text,'实际结果');assert.equal(f.stats.streams,2);assert.equal(notices.length,0);
+ const [first,next]=f.reservations;
+ assert.equal(next.request.emptyRecoveryOf,first.rid);assert.equal(result.rid,next.rid);
+ assert.deepEqual(next.request.messages.slice(1),first.request.messages.slice(1));
+ assert.match(JSON.stringify(next.request.messages[0]),/最终正文/);
+ assert.equal(f.stats.prepared[0].reasoningEffort,undefined);assert.equal(f.stats.prepared[1].reasoningEffort,'off');
+});
+await test('an empty retry is subject to the real request limit',async f=>{
+ f.configure({requestLimit:1});f.setReply('');
+ await assert.rejects(f.call('selection'),/AUTONOMOUS_BUDGET_EXHAUSTED/);
+ assert.equal(f.stats.streams,1);assert.equal(f.agent.factory.autonomy.budget().requests,1);
+});
+for(const mode of ['empty-finish','empty-throw','partial-then-error'])await test('adapter empty response encoding: '+mode,async f=>{
+ let count=0;
+ f.agent.ctx.llm.prepareCall=async config=>({config:{...config,maxTokens:512},async *stream(){
+   if(++count===2){yield textEnd(0,'补答');yield stop;return;}
+   if(mode==='empty-finish'){yield {type:'finish',reason:{kind:'error',failure:{code:'EMPTY_RESPONSE'}}};return;}
+   if(mode==='partial-then-error')yield {type:'text-delta',text:'未完成'};
+   throw Object.assign(new Error('No response'),{code:'EMPTY_RESPONSE'});
+ }});
+ if(mode==='partial-then-error'){await assert.rejects(f.call());assert.equal(count,1);}
+ else{assert.equal((await f.call()).text,'补答');assert.equal(count,2);}
 });
 await test('reported settlement survives ledger replay and repeated settlement cannot refund twice',async f=>{
  await f.call('selection');const rid=f.reservations[0].rid;

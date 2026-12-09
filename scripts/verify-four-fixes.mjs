@@ -7,6 +7,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {DomainMemory} from '../plugins/become-human/domain.mjs';
 import {ActionStore} from '../plugins/become-human/actions.mjs';
 import {ToolExecutor} from '../plugins/become-human/tool-executor.mjs';
+import {EventLog} from '../plugins/become-human/event-log.mjs';
 import {registerBridgeCapabilities} from '../plugins/become-human/capability-bridge.mjs';
 import {ReminderStore} from '../plugins/become-human/reminders.mjs';
 import {GoalEngine} from '../plugins/become-human/goals.mjs';
@@ -166,6 +167,38 @@ await test('A signed chat creation is rechecked at dispatch and preserves unknow
       assert.equal(f.tools.list(f.agentId).items[0].status,scenario==='lost-response'?'unknown':'failed');
     }finally{f.close();}
   }
+});
+await test('Rejected foreground tool input reaches the existing editor and searchable audit while the consumed routing attempt stays completed',async()=>{
+ const ownerText='请在半小时后提醒我整理书架。',f=organizerFixture(ownerText);
+ const events=new EventLog(f.db),audit=f.journal.audit.bind(f.journal);
+ f.journal.audit=(agent,kind,data)=>{audit(agent,kind,data);events.append(agent,String(f.audits.length),kind,data);};
+ try{
+   const tool='change-human-reminder';
+   const input={action:'create',prompt:'整理书架',rule:{kind:'after',seconds:1800}};
+   const expected={field:'input.rule.seconds',reason:'invalid-field-type',expectedType:'integer',actualType:'string'};
+   const {result}=await f.dialogue([
+     call(tool,{...input,rule:{kind:'after',seconds:'PRIVATE_BAD_VALUE'}}),
+     packet=>{
+       const observed=packet.capabilityObservations.at(-1);
+       assert.equal(observed.code,'INVALID_TOOL_INPUT');
+       assert.equal(observed.executed,false);
+       assert.deepEqual(observed.validationDiagnostic,expected);
+       assert(!JSON.stringify(packet).includes('PRIVATE_BAD_VALUE'));
+       assert.equal(f.reminders.list(f.agentId).length,0);
+       return call(tool,input);
+     },
+     JSON.stringify({decision:'authorized',ownerSourceId:f.ownerId,quote:ownerText}),
+   ]);
+   assert(result.text.includes('整理书架'));
+   assert.equal(f.reminders.list(f.agentId).length,1);
+   const rows=events.query(f.agentId,{status:'failed',query:'input.rule.seconds'}).items;
+   assert.equal(rows.length,1);
+   assert.equal(rows[0].kind,'foreground-tool-input-rejected');
+   assert.equal(rows[0].data.tool,tool);
+   assert.deepEqual(rows[0].data.validationDiagnostic,expected);
+   assert(!JSON.stringify(rows).includes('PRIVATE_BAD_VALUE'));
+   assert.deepEqual(f.ends.filter(e=>e.rid===rows[0].requestId).map(e=>e.state),['completed']);
+ }finally{f.close();}
 });
 function organizerFixture(ownerText){
   const f=fixture({ownerText});
@@ -483,6 +516,18 @@ await test('An initial empty output, revoked source or unrelated provider failur
     await assert.rejects(f.dialogue([tool,()=>{throw Object.assign(new Error(code),{code,modelFailure:{code}});}]),/MODEL_EXECUTION_FAILED/);
     await assert.rejects(f.dialogue([tool,()=>{revoke();emptySourceOutput();}]),/STALE_PUBLIC_SOURCE/);
     assert(!f.audits.some(row=>row.kind==='foreground-source-empty-output'));
+  }finally{f.close();}
+});
+await test('A source answer exhausted by the gateway uses its existing read without a third model call',async()=>{
+  const f=fixture({ownerText:'请读取 '+page().url+' 。open 是什么？'});
+  try{
+    reader(f,'mcp-read-public-page');
+    const exhausted=()=>{try{emptySourceOutput();}catch(error){error.emptyRecoveryExhausted=true;throw error;}};
+    const run=await f.dialogue([call('mcp-read-public-page',{url:page().url}),exhausted]);
+    assert(run.result.localMessageId);
+    assert.equal(run.seen.length,2);
+    assert.equal(f.tools.list(f.agentId).items.length,1);
+    assert.deepEqual(f.audits.filter(row=>row.kind==='foreground-source-empty-output').map(row=>row.data.retry),[false]);
   }finally{f.close();}
 });
 await test('A source answer cannot exceed the existing turn repair budget after tool protocol corrections',async()=>{

@@ -130,6 +130,7 @@ export async function readSourceModelConfiguration(config){
     }
   }
   const defaultRow=findRow(entries,'agent-default-model'),configuredDefault=defaultRow&&!defaultRow.disabled?defaultRow.config:null;
-  const preferred=models.find(route=>route.credentialReady&&route.provider===(config.provider??configuredDefault?.provider)&&route.model===(config.model??configuredDefault?.model))??models.find(route=>route.credentialReady);
+  const eligible=models.filter(route=>route.credentialReady&&(!config.provider||route.provider===config.provider)&&(!config.model||route.model===config.model));
+  const preferred=eligible.find(route=>route.provider===(config.provider??configuredDefault?.provider)&&route.model===(config.model??configuredDefault?.model))??eligible[0];
   return {providers,readyProviders,nativeProviders,readyNativeProviders,models,defaultRoute:preferred?{provider:preferred.provider,model:preferred.model}:null,warnings};
 }

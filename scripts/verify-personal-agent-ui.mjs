@@ -12,9 +12,10 @@ const browserRequire=createRequire(process.env.BH_BROWSER_DEPENDENCY_ANCHOR??pat
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),'human-personal-agent-ui-')),cases=[],errors=[];
 const fixture=`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
 import PluginDevelopment from ${JSON.stringify(path.join(web,'native-plugin-development.tsx'))};
-import {HumanClient} from ${JSON.stringify(path.join(web,'native-client.tsx'))};
+import {HumanClient,apply as applyClient} from ${JSON.stringify(path.join(web,'native-client.tsx'))};
 import {ReviewStatus} from ${JSON.stringify(path.join(web,'native-development.tsx'))};
 import {GoalRevision} from ${JSON.stringify(path.join(web,'native-goals.tsx'))};
+import Onboarding from ${JSON.stringify(path.join(web,'native-onboarding.tsx'))};
 import theme from ${JSON.stringify(path.join(web,'native-theme.css'))};
 import styles from ${JSON.stringify(path.join(web,'native-management.css'))};
 const originalRequirement='逐行统计日志。\\n必须返回 {counts:{INFO:1,WARN:0,ERROR:0},ignored:0}，保留大写键名。';
@@ -37,7 +38,29 @@ const ui={Button,Check:({label,value,onChange})=><label><input type="checkbox" c
 Object.assign(ui,{Detail:({title,children})=><section role="dialog" aria-label={title}>{children}</section>,Field:({label,children})=><label><span>{label}</span>{children}</label>,Text:({onChange,...props})=><textarea {...props} onChange={e=>onChange(e.target.value)}/>,Input:({onChange,...props})=><input {...props} onChange={e=>onChange(e.target.value)}/>,Select:({options,onChange,...props})=><select {...props} onChange={e=>onChange(e.target.value)}>{options.map(([id,title])=><option key={id} value={id}>{title}</option>)}</select>});
 const goal={id:'goal-one',version:2,revisionCount:0,revisionLimit:3,priority:3,expectedValue:'找到错误原因',acceptance:{minNotes:0,minIndependentSources:0,requiredTerms:[],requiredQuestions:[],ownerReview:true},steps:[{id:'done',status:'completed',question:'取得样例日志'},{id:'pending',status:'pending',question:'旧方法分析'}]};
 function App(){const [sessionId,setSessionId]=useState('human-one'),[editing,setEditing]=useState(false);return <div className="human-native"><style>{theme+styles}</style><main className="hn-content"><h1>Personal Agent 验证</h1><Button onClick={()=>setSessionId('human-two')}>切换测试人物</Button><PluginDevelopment api={api} s={{sessionId}} ui={ui}/><ReviewStatus api={api} s={{desired:'running',agentBusy:false}} busy={false} ui={ui} runtime={{job:{id:'review',status:'retry-wait',retryAt:Date.now()+60000,updated:Date.now()}}}/><Button onClick={()=>setEditing(true)}>调整测试计划</Button>{editing&&<GoalRevision goal={goal} api={api} run={fn=>fn()} disabled={false} onClose={()=>setEditing(false)} ui={ui} s={{autonomy:{learningPack:{available:false},settings:{sources:[]}}}}/>}</main></div>;}
-createRoot(document.getElementById('root')).render(<App/>);`;
+function FirstRun(){
+ const [defaultModel,setDefaultModel]=useState('a'),modelIds=['a','b','c'];
+ const pending=location.search.includes('pending')?{requestId:'fixture-pending',provider:'fixture',model:'a',personaPreset:'zhiqiu',budgetPreset:'low',timeZone:'UTC',startAutonomy:false}:undefined;
+ const setup={phase:pending?'failed':'welcome',revision:1,models:modelIds.map(model=>({provider:'fixture',model,credentialReady:true})),pending};
+ if(!location.search.includes('legacy'))setup.defaultRoute=location.search.includes('unavailable')?null:{provider:'fixture',model:defaultModel};
+ return <Onboarding ui={ui} busy={false} s={{setup}} api={{run:fn=>fn(),control:command=>{window.actions.push(command);if(command.op==='setup-refresh')setDefaultModel(current=>current==='a'?'b':'a');}}}/>;
+}
+function settingsPanel(){
+ const state={sessionId:'quiet-hours-fixture',desired:'running',management:{revision:1,profile:{name:'测试人物'}},autonomy:{settings:{quietStart:22,quietEnd:8,enabled:true,proactiveEnabled:false,quotaEnabled:false,wakeIntervalMs:600000,timeZoneOffsetMinutes:0}}};
+ let Panel,client;
+ const connection={rpc:{call:async(_path,_name,{method,payload})=>{
+  if(method==='control'){
+   if(payload.op!=='configuration-save'||payload.command.op!=='autonomy-configure'||payload.command.expectedRevision!==state.management.revision)throw Error('UNEXPECTED_SETTING_WRITE');
+   window.actions.push(payload);state.autonomy.settings=payload.command.settings;state.management.revision++;
+  }
+  return {ok:true,value:structuredClone(state)};
+ }}};
+ applyClient({connection,effect:()=>{},inject:()=>{},slots:{inject:(_name,mount)=>mount(),register:(slot,component)=>{if(slot.key==='become-human'){Panel=component;client=slot.inject().api;}return ()=>{};}}});
+ client.publish({state:structuredClone(state)});
+ const useHuman=()=>React.useSyncExternalStore(client.subscribe,client.getSnapshot);
+ return <Panel api={client} useHuman={useHuman}/>;
+}
+createRoot(document.getElementById('root')).render(location.search.includes('humanSetting=autonomy')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
 const entry=path.join(dir,'fixture.tsx');await fs.writeFile(entry,fixture);
 const output=await require('esbuild').build({entryPoints:[entry],bundle:true,format:'iife',platform:'browser',write:false,loader:{'.css':'text','.png':'dataurl'},alias:{react:uiRequire.resolve('react'),'react-dom/client':uiRequire.resolve('react-dom/client'),'react-dom':uiRequire.resolve('react-dom')},logLevel:'silent'});
 const html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Personal Agent UI QA</title></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>';
@@ -47,6 +70,66 @@ let browser;const check=async(name,fn)=>{await fn();cases.push(name);};
 try{
  browser=await browserRequire('playwright').chromium.launch({headless:true,executablePath:process.env.BH_CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe'});
  const page=await browser.newPage({viewport:{width:1280,height:850}});page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+ await page.goto(url+'?setup');
+ await check('The wizard follows the hosted default until an explicit model choice, and starts with the neutral persona',async()=>{
+  const routes=page.getByRole('combobox',{name:'选择首次使用的模型'}),route=model=>JSON.stringify(['fixture',model]);
+  assert.equal(await routes.inputValue(),route('a'));
+  await page.getByRole('button',{name:'重新检查',exact:true}).click();
+  await page.waitForFunction(expected=>document.querySelector('select').value===expected,route('b'));
+  await routes.selectOption(route('c'));
+  await page.getByRole('button',{name:'重新检查',exact:true}).click();
+  await page.getByRole('button',{name:'下一步'}).click();
+  assert(await page.locator('input[value="human"]').isChecked());
+  assert.equal(await page.locator('input[value="zhiqiu"]').isChecked(),false);
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByText('fixture / c',{exact:true}).waitFor();
+  assert.equal(await page.getByText(/测试版本/).count(),0);
+ });
+ await page.goto(url+'?pending');
+ await check('A saved pre-upgrade wizard still displays its chosen persona',async()=>{
+  await page.getByText('御姐知秋',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'继续创建并启动'}).waitFor();
+ });
+ await page.goto(url+'?unavailable');
+ await check('An explicitly unavailable host default waits for the user to pick another route',async()=>{
+  const routes=page.getByRole('combobox',{name:'选择首次使用的模型'}),next=page.getByRole('button',{name:'下一步'});
+  assert.equal(await routes.inputValue(),'');
+  assert(await next.isDisabled());
+  await routes.selectOption(JSON.stringify(['fixture','b']));
+  await next.click();
+  assert(await page.locator('input[value="human"]').isChecked());
+ });
+ await page.goto(url+'?legacy');
+ await check('A host without default-route support still preselects a credential-ready model',async()=>{
+  const routes=page.getByRole('combobox',{name:'选择首次使用的模型'});
+  assert.equal(await routes.inputValue(),JSON.stringify(['fixture','a']));
+ });
+ await page.goto(url+'?setup');
+ await check('The onboarding summary and creation request both keep the all-day schedule',async()=>{
+  await page.getByRole('button',{name:'下一步'}).click();
+  const allDay=page.getByRole('button',{name:'全天开放'}),end=page.getByLabel('安静时段结束');
+  assert.equal(await end.inputValue(),'8');
+  await allDay.click();
+  assert.equal(await end.inputValue(),'22');
+  assert(await allDay.isDisabled());
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByText('全天开放',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'创建并启动'}).click();
+  const saved=await page.evaluate(()=>window.actions.find(action=>action.op==='setup-complete'));
+  assert.deepEqual([saved.quietStart,saved.quietEnd],[22,22]);
+ });
+ await page.goto(url+'?humanView=settings&humanSetting=autonomy');
+ await check('The registered autonomy settings save all-day hours and can restore the previous interval',async()=>{
+  const allDay=page.getByRole('button',{name:'全天开放'}),save=page.getByRole('button',{name:'保存设置',exact:true});
+  await allDay.click();await save.click();
+  await page.waitForFunction(()=>window.actions.length===1);
+  assert(await allDay.isDisabled());
+  await allDay.scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(dir,'all-day-settings.png')});
+  await page.getByLabel('安静时段结束').selectOption('8');await save.click();
+  await page.waitForFunction(()=>window.actions.length===2);
+  assert.deepEqual(await page.evaluate(()=>window.actions.map(({command})=>[command.settings.quietStart,command.settings.quietEnd])),[[22,22],[22,8]]);
+ });
  await page.goto(url);
  await check('correct nonblank page without framework overlay',async()=>{assert.equal(await page.title(),'Personal Agent UI QA');await page.getByRole('heading',{name:'能力开发',exact:true}).waitFor();await page.getByText('需要解析设备日志',{exact:true}).waitFor();assert.equal(await page.locator('vite-error-overlay,nextjs-portal').count(),0);});
  const primary=page.locator('article').filter({hasText:'human-log-parser'}),feedbackProposal=page.locator('article').filter({hasText:'human-feedback-tool'});

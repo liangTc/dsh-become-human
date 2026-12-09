@@ -1,4 +1,5 @@
 import {sourceProjection,sourceText,pageMetadata} from './public-text.mjs';
+import {safeToolInputDiagnostic} from './capability-schema.mjs';
 export {sourceText} from './public-text.mjs';
 import {createHash} from 'node:crypto';
 import {lexicalCoverage,sourceSignals,retrievalTerms,questionSignals} from './knowledge-signals.mjs';
@@ -71,6 +72,7 @@ export function outputDiagnostic(error,{phase='unknown',text='',source=null}={})
   for(const field of ['field','reason','actualType','expectedType'])if(typeof d[field]==='string'&&/^[a-zA-Z0-9_.:-]{1,100}$/u.test(d[field]))safe[field]=d[field];
   for(const field of numeric)if(Number.isFinite(d[field])&&d[field]>=0)safe[field]=d[field];
   const output={version:1,phase:knownPhases.has(phase)?phase:'unknown',code:/^[A-Z_]{3,64}$/u.test(error?.message??'')?error.message:'OUTPUT_VALIDATION_FAILED',textChars:typeof text==='string'?text.length:0,...safe};
+  if(output.code==='INVALID_TOOL_INPUT')return {version:1,phase:output.phase,code:output.code,textChars:output.textChars,...(safeToolInputDiagnostic(d)??{reason:'invalid-tool-input'}),nextAction:'inspect-output-contract'};
   if(typeof d.present==='boolean')output.fieldPresent=d.present;
   if(['implied-first-person-physical','first-person-physical','habitual-first-person-physical','inverted-first-person-physical','first-person-physical-location','unattributed-recovery','english-first-person-physical'].includes(d.rule))output.rule=d.rule;
   if(Number.isSafeInteger(d.start)&&d.start>=0&&d.start<=8192)output.start=d.start;

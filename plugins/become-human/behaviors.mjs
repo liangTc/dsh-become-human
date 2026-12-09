@@ -41,7 +41,16 @@ export class BehaviorRegistry {
     }
   }
   definition(agent,id){const p=this.providers.get(id);return this.available(agent,id)?{...structuredClone(p.definition),fingerprint:p.fingerprint}:null;}
-  validate(agent,id,input,fingerprint){const p=this.providers.get(id);if(!this.available(agent,id))fail('BEHAVIOR_UNAVAILABLE');if(fingerprint&&p.fingerprint!==fingerprint)fail('BEHAVIOR_DEFINITION_CHANGED');return validateCapabilityInput(p.definition.inputSchema,input);}
+  validate(agent,id,input,fingerprint){
+    const p=this.providers.get(id);
+    if(!this.available(agent,id))fail('BEHAVIOR_UNAVAILABLE');
+    if(fingerprint&&p.fingerprint!==fingerprint)fail('BEHAVIOR_DEFINITION_CHANGED');
+    try{return validateCapabilityInput(p.definition.inputSchema,input);}
+    catch(error){
+      if(error.message==='INVALID_TOOL_INPUT'&&error.validationDiagnostic)error.validationDiagnostic.behaviorId=p.definition.id;
+      throw error;
+    }
+  }
   eventReferences(agent,id,input){
     const p=this.providers.get(id);this.validate(agent,id,input);
     const ids=p.eventsForInput?.(input)??[];

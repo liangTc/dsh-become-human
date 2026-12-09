@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {learningOfferFeedback} from './learning-engagement.mjs';
 import {assertCurrentWorkMemories} from './work-observation.mjs';
 import {contextMessages,baseContextSystem} from './context.mjs';
-import {plain,validateCapabilityInput} from './capability-schema.mjs';
+import {plain,safeToolInputDiagnostic,validateCapabilityInput} from './capability-schema.mjs';
 import {dialogueCapabilityView} from './capability-discovery.mjs';
 import {boardDialogueAvailable,boardDialoguePolicy,requestedBoard,boardOperationKey,runBoardRequest,dialogueMutationRequestId} from './cognition-dialogue.mjs';
 import {reviewReportMaterials} from './report-materials.mjs';
@@ -241,7 +241,7 @@ export async function capabilityDialogue(agent,signal,{turn,epoch,lane='foregrou
     }catch(error){
       if(!sourceCatalog?.model.sources.length||error.modelFailure?.code!=='EMPTY_MODEL_OUTPUT')throw error;
       valid();
-      const retry=!retriedSourceOutput&&protocolRepairs<maximumProtocolRepairs;
+      const retry=!error.emptyRecoveryExhausted&&!retriedSourceOutput&&protocolRepairs<maximumProtocolRepairs;
       journal.audit(id,'foreground-source-empty-output',{turn,attemptId:error.attemptId,ownerMessageIds:admittedIds,catalogHash:sourceCatalog.catalogHash,retry,lane:'foreground'});
       if(!retry)return localSourceReply('手头有这页的摘录，不过这次没能整理出答案。');
       retriedSourceOutput=true;
@@ -492,7 +492,13 @@ export async function capabilityDialogue(agent,signal,{turn,epoch,lane='foregrou
         calls--;protocolRepairs++;
         organizerRepair={id:entry.id,inputSchema:entry.inputSchema};
       }
-      observations.push({step,tool:call.tool,status:'rejected',code,...(organizer?{executed:false}:{}),untrusted:true});
+      const diagnostic=code==='INVALID_TOOL_INPUT'?safeToolInputDiagnostic(error.validationDiagnostic):undefined;
+      if(diagnostic){
+        // The routing attempt is already completed. Record the rejected tool
+        // input separately without reopening it or changing the retry budget.
+        journal.audit(id,'foreground-tool-input-rejected',{turn,step,attemptId:response.rid,tool:entry.id,code,validationDiagnostic:diagnostic,lane:'foreground',origin:'owner'});
+      }
+      observations.push({step,tool:entry.id,status:'rejected',code,...(diagnostic?{validationDiagnostic:diagnostic}:{}),...(organizer?{executed:false}:{}),untrusted:true});
     }
   }
 }

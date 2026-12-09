@@ -1,6 +1,6 @@
 {
   "name": "dsh-become-human",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
   "description": "Bounded autonomous Agent Web integration for DSH 0.2.0-rc.2",
   "main": "index.mjs",
@@ -141,6 +141,7 @@
     "experience-strategy.mjs",
     "source-items.mjs",
     "model-gateway.mjs",
+    "model-empty-recovery.mjs",
     "model-stream.mjs",
     "task-prompts.mjs",
     "task-executor.mjs",

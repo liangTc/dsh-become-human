@@ -50,6 +50,7 @@ import {nextActionWork,runActionTurn} from './action-loop.mjs';
 import {ownerTurnPlan,beginOwnerBatch,bindOwnerResponse,restoreOwnerBatch,finishOwnerBatch,recoverOwnerBatch,isForegroundPriority} from './owner-turns.mjs';
 import {DialogueState} from './dialogue-frame.mjs';
 import {modelCallOptions,estimateModelCost} from './model-policy.mjs';
+import {emptyRecoveryMessages,emptyRecoveryOptions,isEmptyModelOutput} from './model-empty-recovery.mjs';
 
 export class ControlJournal {
   constructor(file) {
@@ -137,8 +138,8 @@ export class ControlJournal {
       this.db.prepare("UPDATE reservation SET status='settled',amount=? WHERE id=?").run(amount,rid);
     });
   }
-  release(rid){
-    this.safety?.releaseBudget(rid);
+  release(rid,options){
+    this.safety?.releaseBudget(rid,options);
     const row=this.db.prepare('SELECT * FROM reservation WHERE id=?').get(rid);
     if(!row||row.status!=='pending')return;
     this.transaction(()=>{
@@ -542,7 +543,7 @@ export class HumanAgent {
     if(remaining!==null&&remaining<=0){journal.set(this.id,'paused');return;}
     const turn=(this.ctx.sessionProjections.stateOf(this.session,'turnBoundary')?.lastTurn??0)+1;
     let entered=false,rid,usage,finish,dispatched=false,staged=false,countedCycle=false,admitted=[],ownerBatch,text='',reasoningChars=0,requestSignal,outcome='failed',errorCode,failureFacts,reason={kind:'completed'};
-    const output=new ModelStreamOutput();
+    let output=new ModelStreamOutput();
     let readingModel=false;
     this.session.append('turn/start',{turn});
     try{
@@ -561,45 +562,65 @@ export class HumanAgent {
       const system='当前身份和关系以 persona.core 和 persona.profile 为基础；persona.development 中有效且已开启的经历成长可影响兴趣、习惯和行为倾向。记忆、反馈和目标用于判断现状，不扩大权限或替换身份。用最多两句中文回应本轮输入；历史仅作背景，不再次当成待回答指令。自主唤醒时只表达新的简短想法，没有新内容时只输出 [WAIT]。不要解释规则或输出推理过程，不调用工具或执行动作。';
       const domain=config.domainEnabled?this.factory.domain.context(this.id,{includePersona:false}):undefined;
       const prompt=JSON.stringify({persona,trigger:inputs.length?'new-input':'autonomous-tick',time:new Date().toISOString(),currentInput:inputs,recentContext:recent.map(m=>({id:m.id,text:textOf(m).slice(-160)})),lastExpression:memory,...(domain?{domain}: {})});
-      const messages=[{role:'system',content:[{type:'text',text:system}]},{role:'user',content:[{type:'text',text:prompt}]}];
+      let messages=[{role:'system',content:[{type:'text',text:system}]},{role:'user',content:[{type:'text',text:prompt}]}];
       requestSignal=signal;
-      const prepared=await this.ctx.llm.prepareCall(modelCallOptions(config),requestSignal);
-      const amount=estimateModelCost(messages,prepared.config,prepared.context);
-      const budgetLimit=Number.POSITIVE_INFINITY;
-      rid=journal.reserve(this.id,amount,budgetLimit,{turn,epoch,request:{messages,budgetClass:'foreground',lane:'foreground',ownerInputRevision:pending.reduce((n,m)=>Math.max(n,journal.db.prepare('SELECT rowid AS n FROM user_request WHERE agent=? AND message_id=?').get(this.id,m.id)?.n??0),0),pauseRevision:journal.value(this.id,'pauseRevision',0),admittedIds:pending.map(m=>m.id),historicalIds:recent.map(m=>m.id)}});
-      if(!rid){journal.set(this.id,'paused');journal.put(this.id,'stopReason','budget');reason={kind:'blocked'};return;}
-      if(remaining!==null){journal.put(this.id,'remaining',remaining-1);countedCycle=true;}
-      admitted=pending.length?this.inbox.splice(target,0,pending.length,[]):[];
-      this.session.append('step/start',{turn,step:1});entered=true;
-      for(const m of admitted){
-        if(!this.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.id===m.id))this.session.append('user/message',m,{surfaceOp:'append'});
-        if(config.domainEnabled)this.factory.domain.observe(this.id,m);
-        this.events.emit('agent/inbox/claimed',{message:m,turn});
+      const requestMeta={budgetClass:'foreground',lane:'foreground',ownerInputRevision:pending.reduce((n,m)=>Math.max(n,journal.db.prepare('SELECT rowid AS n FROM user_request WHERE agent=? AND message_id=?').get(this.id,m.id)?.n??0),0),pauseRevision:journal.value(this.id,'pauseRevision',0),admittedIds:pending.map(m=>m.id),historicalIds:recent.map(m=>m.id)};
+      let recoveryOf,prepared;
+      for(;;){
+        const options=recoveryOf?await emptyRecoveryOptions(this,config,requestSignal):modelCallOptions(config);
+        prepared=await this.ctx.llm.prepareCall(options,requestSignal);
+        const amount=estimateModelCost(messages,prepared.config,prepared.context);
+        rid=journal.reserve(this.id,amount,Infinity,{turn,epoch,request:{...requestMeta,messages,...(recoveryOf?{emptyRecoveryOf:recoveryOf}:{})}});
+        if(!rid){journal.set(this.id,'paused');journal.put(this.id,'stopReason','budget');reason={kind:'blocked'};return;}
+        if(!recoveryOf){
+          if(remaining!==null){journal.put(this.id,'remaining',remaining-1);countedCycle=true;}
+          admitted=pending.length?this.inbox.splice(target,0,pending.length,[]):[];
+          this.session.append('step/start',{turn,step:1});entered=true;
+          for(const m of admitted){
+            if(!this.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.id===m.id))this.session.append('user/message',m,{surfaceOp:'append'});
+            if(config.domainEnabled)this.factory.domain.observe(this.id,m);
+            this.events.emit('agent/inbox/claimed',{message:m,turn});
+          }
+          await this.flush();signal.throwIfAborted();
+        }
+        if(this.desired().epoch!==epoch)throw new Error('STALE_EPOCH');
+        requestSignal.throwIfAborted();signal.throwIfAborted();
+        journal.dispatchAttempt(rid,prepared.config);
+        await this.factory.allowCall(requestSignal,{agent:this.id,rid,epoch,config:prepared.config,messages});
+        requestSignal.throwIfAborted();if(this.desired().epoch!==epoch)throw new Error('STALE_EPOCH');
+        if(this.factory.domain.persona(this.id).version!==persona.version)throw new Error('STALE_PERSONA');
+        journal.audit(this.id,'dispatch',{attemptId:rid,turn,epoch,provider:prepared.config.provider,model:prepared.config.model,maxTokens:prepared.config.maxTokens,reasoningEffort:prepared.config.reasoningEffort,reserved:amount,promptBytes:Buffer.byteLength(JSON.stringify(messages),'utf8'),admittedIds:admitted.map(m=>m.id)});
+        dispatched=true;readingModel=true;
+        try{
+          for await(const chunk of prepared.stream({...prepared.config,messages,signal:requestSignal})){
+            output.push(chunk);
+            if(chunk.type==='usage')usage=chunk.usage;
+            if(chunk.type==='finish')finish=chunk.reason;
+          }
+          signal.throwIfAborted();requestSignal.throwIfAborted();
+          if(!finish)throw Object.assign(new Error('Stream ended without finish_reason'),{code:'MODEL_EXECUTION_FAILED'});
+          if(finish?.kind!=='stop'){
+            const f=finish?.failure,description=String(f?.message??'').toLowerCase();
+            failureFacts=f?{code:f.code,status:f.status,mentionsThinking:/thinking|reasoning/.test(description),mentionsAuth:/credential|api.?key|unauthorized/.test(description),mentionsQuota:/quota|balance|credit|insufficient/.test(description),mentionsMessages:/message|system|role/.test(description),mentionsNetwork:/fetch|connect|network|socket|certificate|proxy/.test(description)}:undefined;
+            const e=new Error('MODEL_FINISH');e.code=['length','max-tokens'].includes(finish?.kind)?'OUTPUT_LIMIT':f?.code??'MODEL_FINISH_'+finish?.kind;throw e;
+          }
+        }catch(error){
+          if(signal.aborted||!isEmptyModelOutput(error,finish,output))throw error;
+        }
+        if(this.desired().desired!=='running'||this.desired().epoch!==epoch)throw new Error('STALE_RESULT');
+        if(this.factory.domain.persona(this.id).version!==persona.version)throw new Error('STALE_PERSONA');
+        ({text,reasoningChars}=output);
+        if(text.trim())break;
+        if(recoveryOf)throw Object.assign(new Error('EMPTY_MODEL_OUTPUT'),{code:'EMPTY_MODEL_OUTPUT'});
+        const facts=output.facts(text);
+        const diagnostic=modelFailureDiagnostic(finish?.failure,'EMPTY_MODEL_OUTPUT',facts);
+        const reported=usage&&finish?.kind==='stop';
+        journal.settle(rid,reported?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);
+        journal.endAttempt(rid,{state:'failed',usage,usageConfidence:reported?'reported':'unknown',error:'EMPTY_MODEL_OUTPUT',failureFacts:{phase:'stream',streamFinish:finish?.kind??null,...facts,diagnostic},textChars:text.length,reasoningChars,responseText:text});
+        recoveryOf=rid;
+        rid=undefined;usage=undefined;finish=undefined;failureFacts=undefined;dispatched=false;output=new ModelStreamOutput();
+        messages=emptyRecoveryMessages(messages);
       }
-      await this.flush();signal.throwIfAborted();
-      journal.beginAttempt(this.id,rid,turn,epoch,{messages,admittedIds:admitted.map(m=>m.id),historicalIds:recent.map(m=>m.id)});
-      if(this.desired().epoch!==epoch)throw new Error('STALE_EPOCH');
-      requestSignal.throwIfAborted();signal.throwIfAborted();
-      journal.dispatchAttempt(rid,prepared.config);dispatched=true;
-      await this.factory.allowCall(requestSignal,{agent:this.id,rid,epoch,config:prepared.config,messages});
-      journal.audit(this.id,'dispatch',{attemptId:rid,turn,epoch,provider:prepared.config.provider,model:prepared.config.model,maxTokens:prepared.config.maxTokens,reasoningEffort:prepared.config.reasoningEffort,reserved:amount,promptBytes:Buffer.byteLength(JSON.stringify(messages),'utf8'),admittedIds:admitted.map(m=>m.id)});
-      readingModel=true;
-      for await(const chunk of prepared.stream({...prepared.config,messages,signal:requestSignal})){
-        output.push(chunk);
-        if(chunk.type==='usage')usage=chunk.usage;
-        if(chunk.type==='finish')finish=chunk.reason;
-      }
-      signal.throwIfAborted();requestSignal.throwIfAborted();
-      if(!finish)throw Object.assign(new Error('Stream ended without finish_reason'),{code:'MODEL_EXECUTION_FAILED'});
-      if(finish?.kind!=='stop'){
-        const f=finish?.failure,description=String(f?.message??'').toLowerCase();
-        failureFacts=f?{code:f.code,status:f.status,mentionsThinking:/thinking|reasoning/.test(description),mentionsAuth:/credential|api.?key|unauthorized/.test(description),mentionsQuota:/quota|balance|credit|insufficient/.test(description),mentionsMessages:/message|system|role/.test(description),mentionsNetwork:/fetch|connect|network|socket|certificate|proxy/.test(description)}:undefined;
-        const e=new Error('MODEL_FINISH');e.code=['length','max-tokens'].includes(finish?.kind)?'OUTPUT_LIMIT':f?.code??'MODEL_FINISH_'+finish?.kind;throw e;
-      }
-      if(this.desired().desired!=='running'||this.desired().epoch!==epoch)throw new Error('STALE_RESULT');
-      if(this.factory.domain.persona(this.id).version!==persona.version)throw new Error('STALE_PERSONA');
-      ({text,reasoningChars}=output);
-      if(!text.trim())throw Object.assign(new Error('EMPTY_MODEL_OUTPUT'),{code:'EMPTY_MODEL_OUTPUT'});
       readingModel=false;
       const kind=text.trim()==='[WAIT]'?'WAIT':'MESSAGE';
       journal.audit(this.id,'decision',{epoch,kind});
@@ -643,7 +664,7 @@ export class HumanAgent {
       }
     }finally{
       const usageConfidence=!signal.aborted&&usage&&['stop','length','max-tokens'].includes(finish?.kind)?'reported':dispatched?'unknown':'not-dispatched';
-      if(rid&&!staged){if(dispatched)journal.settle(rid,usageConfidence==='reported'?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);else journal.release(rid);
+      if(rid&&!staged){if(dispatched)journal.settle(rid,usageConfidence==='reported'?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);else journal.release(rid,{streamNotStarted:true});
         journal.endAttempt(rid,{state:outcome,usage,usageConfidence,error:errorCode,textChars:text.length,reasoningChars,failureFacts,responseText:text});}
       if(staged&&outcome!=='completed'&&outcome!=='wait'){
         // Keep a native-committed expression; otherwise an explicit cancellation fences it.

@@ -6,28 +6,41 @@ import {recordContext} from './context.mjs';
 import {modelCallOptions,modelOutputReservation,estimateModelCost} from './model-policy.mjs';
 import {ModelStreamOutput} from './model-stream.mjs';
 import {assertCurrentWorkMemories} from './work-observation.mjs';
+import {emptyRecoveryMessages,emptyRecoveryOptions,isEmptyModelOutput} from './model-empty-recovery.mjs';
 const failure=code=>Object.assign(new Error(code),{code});
 export function requestCost(input,config={},context){return estimateModelCost(input,config,context)+(Array.isArray(input)?estimateImageRequestCost(input):0);}
 
 // All model work stays under the parent driver's single active interval and ticket gate.
-export async function modelRequest(agent,signal,{turn,epoch,lane,messages,admittedIds=[],taskId,purpose,assertMaterialsCurrent,onDispatch}){
+export async function modelRequest(agent,signal,options){
+  const config=agent.factory.management?.options(agent.id,options.lane)??agent.factory.config;
+  let recoveryOf;
+  try{return await modelAttempt(agent,signal,options,config);}
+  catch(error){
+    if(!error.retryableEmpty)throw error;
+    recoveryOf=error.attemptId;
+  }
+  return modelAttempt(agent,signal,options,config,recoveryOf);
+}
+
+async function modelAttempt(agent,signal,{turn,epoch,lane,messages,admittedIds=[],taskId,purpose,assertMaterialsCurrent,onDispatch},config,recoveryOf){
   const compacting=purpose==='conversation-summary';
   const reviewing=purpose==='conversation-review',styleRepair=purpose==='conversation-style-repair',learningReview=purpose==='learning-selection-review',contactReview=purpose==='contact-grounding',internal=compacting||reviewing||styleRepair||learningReview||contactReview;
   if(lane==='foreground'&&!internal)messages=attachCurrentImages(nativeDialogueMessages(messages),agent,{admittedIds,requireCapability:false});
-  const f=agent.factory,j=f.journal,config=f.management?.options(agent.id,lane)??f.config,store=f.autonomy,budgetClass=lane==='foreground'?'foreground':'autonomous';
+  const f=agent.factory,j=f.journal,store=f.autonomy,budgetClass=lane==='foreground'?'foreground':'autonomous';
   signal.throwIfAborted();if(agent.desired().epoch!==epoch)throw failure('STALE_EPOCH');
   const strategyTask=lane==='executor'&&taskId&&!contactReview?store.getTask(taskId):null;
   const strategyUses=strategyTask?f.experience?.strategies.forTask(agent.id,strategyTask)??[]:[];
   messages=strategyRequest(messages,strategyUses);
+  if(recoveryOf)messages=emptyRecoveryMessages(messages);
   recordContext(agent,messages,{taskId,turn,lane:compacting?'conversation-summary':reviewing?'conversation-review':styleRepair?'conversation-style-repair':learningReview?'learning-selection-review':lane});
   const ownerInputRevision=admittedIds.length?admittedIds.reduce((n,id)=>Math.max(n,j.db.prepare('SELECT rowid AS n FROM user_request WHERE agent=? AND message_id=?').get(agent.id,id)?.n??0),0):j.db.prepare('SELECT COALESCE(max(rowid),0) AS n FROM user_request WHERE agent=?').get(agent.id).n;
   let rid,amount,usage,finish,dispatched=false,settled=false,route=config,callingModel=false;
   const output=new ModelStreamOutput();
   const requestSignal=signal;
   try{
-    onDispatch?.();
     callingModel=true;
-    const prepared=await agent.ctx.llm.prepareCall(modelCallOptions(config),requestSignal);
+    const options=recoveryOf?await emptyRecoveryOptions(agent,config,requestSignal):modelCallOptions(config);
+    const prepared=await agent.ctx.llm.prepareCall(options,requestSignal);
     callingModel=false;
     assertCurrentWorkMemories(agent,messages.contextReport?.workMemoryRefs??[]);assertMaterialsCurrent?.();
     route=prepared.config;
@@ -36,13 +49,15 @@ export async function modelRequest(agent,signal,{turn,epoch,lane,messages,admitt
     const b=store.budget(agent.id),outputReservation=modelOutputReservation(prepared.config,prepared.context);
     if(budgetClass==='autonomous'&&b.tokenLimit!=null&&outputReservation===null)throw failure('MODEL_BUDGET_ESTIMATE_UNAVAILABLE');
     amount=requestCost(messages,prepared.config,prepared.context);
-    rid=j.reserve(agent.id,amount,Infinity,{turn,epoch,request:{messages,context:messages.contextReport??null,...(purpose?{purpose}:{}),admittedIds,ownerInputRevision,pauseRevision:j.value(agent.id,'pauseRevision',0),taskId,roundId:lane==='foreground'?undefined:agent.activeRoundId??taskId,lane,budgetClass,budgetTime:b.now,modelLimitPolicy:'host-provider-defaults',outputReservation}});
+    rid=j.reserve(agent.id,amount,Infinity,{turn,epoch,request:{messages,context:messages.contextReport??null,...(purpose?{purpose}:{}),...(recoveryOf?{emptyRecoveryOf:recoveryOf}:{}),admittedIds,ownerInputRevision,pauseRevision:j.value(agent.id,'pauseRevision',0),taskId,roundId:lane==='foreground'?undefined:agent.activeRoundId??taskId,lane,budgetClass,budgetTime:b.now,modelLimitPolicy:'host-provider-defaults',outputReservation}});
     if(!rid){j.put(agent.id,'autonomyNeededTokens',amount);throw Object.assign(failure('AUTONOMOUS_BUDGET_EXHAUSTED'),{neededTokens:amount});}
-    j.dispatchAttempt(rid,prepared.config);dispatched=true;await f.allowCall(requestSignal,{agent:agent.id,rid,epoch,config:prepared.config,messages});
+    j.dispatchAttempt(rid,prepared.config);await f.allowCall(requestSignal,{agent:agent.id,rid,epoch,config:prepared.config,messages});
+    requestSignal.throwIfAborted();if(agent.desired().epoch!==epoch)throw failure('STALE_EPOCH');
     assertCurrentWorkMemories(agent,messages.contextReport?.workMemoryRefs??[]);assertMaterialsCurrent?.();
     if(strategyUses.length)f.experience.strategies.delivered(agent.id,strategyTask,rid);
     j.audit(agent.id,'dispatch',{attemptId:rid,turn,epoch,lane,budgetClass,taskId,provider:prepared.config.provider,model:prepared.config.model,reserved:amount,admittedIds});
-    callingModel=true;
+    if(!recoveryOf)onDispatch?.();
+    dispatched=true;callingModel=true;
     for await(const chunk of prepared.stream({...prepared.config,messages,signal:requestSignal})){
       output.push(chunk);
       if(chunk.type==='usage'){const u=chunk.usage;usage=u&&['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens'].every(k=>k.endsWith('Tokens')&&u[k]===undefined&&k.startsWith('cache')||Number.isFinite(u[k])&&u[k]>=0)?u:undefined;}
@@ -62,27 +77,31 @@ export async function modelRequest(agent,signal,{turn,epoch,lane,messages,admitt
     if(lane!=='foreground'&&j.value(agent.id,'autonomyModelBackoff',null)?.lane===lane)j.put(agent.id,'autonomyModelBackoff',null);
     return {rid,text:text.trim()==='[WAIT]'?'[WAIT]':text,usage,reasoningChars,provider:prepared.config.provider,model:prepared.config.model,workMemoryRefs:messages.contextReport?.workMemoryRefs??[]};
   }catch(error){
-    if(error.foregroundMaterialsChanged){
+    if(!dispatched&&error.foregroundMaterialsChanged){
       // Permission or source changed while awaiting preparation or a local
       // ticket. The provider stream has not started.
-      if(rid){j.settle(rid,0);j.endAttempt(rid,{state:'validation-rejected',usageConfidence:'not-dispatched',error:error.code??error.message,textChars:0,reasoningChars:0});}
+      if(rid){j.release(rid,{streamNotStarted:true});j.endAttempt(rid,{state:'validation-rejected',usageConfidence:'not-dispatched',error:error.code??error.message,textChars:0,reasoningChars:0});}
       throw error;
     }
     const {text,reasoningChars}=output;
-    const code=signal.aborted?'USER_PREEMPTED':requestSignal.aborted?'REQUEST_TIMEOUT':error.code??error.message;
+    const empty=callingModel&&dispatched&&isEmptyModelOutput(error,finish,output);
+    const code=signal.aborted?'USER_PREEMPTED':requestSignal.aborted?'REQUEST_TIMEOUT':empty?'EMPTY_MODEL_OUTPUT':error.code??error.message;
     const reportedTerminal=!!usage&&['stop','length','max-tokens'].includes(finish?.kind)&&!signal.aborted;
-    if(rid&&!settled){if(dispatched)j.settle(rid,reportedTerminal?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);else j.release(rid);}
+    if(rid&&!settled){if(dispatched)j.settle(rid,reportedTerminal?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);else j.release(rid,{streamNotStarted:true});}
     const failureFacts={phase:dispatched?'stream':'prepare',...(finish?{streamFinish:['stop','length','max-tokens','error','aborted'].includes(finish.kind)?finish.kind:'other'}:{}),exceptionType:['TypeError','RangeError','SyntaxError','Error'].includes(error.name)?error.name:'ProviderError',missingAssistantSource:messages.filter(message=>message.role==='assistant'&&!message.source).length,...(Number.isInteger(error.status)&&error.status>=400&&error.status<=599?{httpStatus:error.status}:{})};
     const streamFacts=output.facts(text);
     Object.assign(failureFacts,streamFacts);
+    const retryableEmpty=empty&&!signal.aborted&&!recoveryOf;
     if(!signal.aborted&&code!=='AUTONOMOUS_BUDGET_EXHAUSTED'){
       failureFacts.diagnostic=modelFailureDiagnostic(finish?.failure??error,code,streamFacts);
-      saveModelFailure(j,agent.id,{at:Date.now(),attemptId:rid??null,lane,purpose:purpose??null,taskId:taskId??null,provider:route.provider,model:route.model,code:/^[A-Z_]{3,64}$/.test(code)?code:'MODEL_EXECUTION_FAILED',...failureFacts.diagnostic,streamFinish:failureFacts.streamFinish??null,...streamFacts},{notify:!reviewing});
+      if(!retryableEmpty)saveModelFailure(j,agent.id,{at:Date.now(),attemptId:rid??null,lane,purpose:purpose??null,taskId:taskId??null,provider:route.provider,model:route.model,code:/^[A-Z_]{3,64}$/.test(code)?code:'MODEL_EXECUTION_FAILED',...failureFacts.diagnostic,streamFinish:failureFacts.streamFinish??null,...streamFacts},{notify:!reviewing});
     }
     if(rid)j.endAttempt(rid,{state:signal.aborted?'cancelled':'failed',usage,usageConfidence:reportedTerminal?'reported':dispatched?'unknown':'not-dispatched',error:/^[A-Z_]{3,64}$/.test(code)?code:'MODEL_EXECUTION_FAILED',textChars:text.length,reasoningChars,failureFacts,responseText:text});
     else j.audit(agent.id,'model-preparation-rejected',{lane,taskId,code:/^[A-Z_]{3,64}$/.test(code)?code:'MODEL_EXECUTION_FAILED',failureFacts});
     const result=failure(/^[A-Z_]{3,64}$/.test(code)?code:'MODEL_EXECUTION_FAILED');
     result.attemptId=rid??null;
+    if(retryableEmpty)result.retryableEmpty=true;
+    if(recoveryOf)result.emptyRecoveryExhausted=true;
     if(callingModel&&failureFacts.diagnostic)result.modelFailure={code:result.code,category:failureFacts.diagnostic.category,httpStatus:failureFacts.diagnostic.httpStatus,lane,attemptId:result.attemptId};
     if(code==='AUTONOMOUS_BUDGET_EXHAUSTED'&&Number.isSafeInteger(error.neededTokens))result.neededTokens=error.neededTokens;
     throw result;

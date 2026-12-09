@@ -1,5 +1,5 @@
 import {retrievalTerms,developmentInput} from './knowledge-signals.mjs';
-import {validateCapabilityInput} from './capability-schema.mjs';
+import {invalidToolInput,validateCapabilityInput} from './capability-schema.mjs';
 
 export const conversationRecallTool='search-conversation-memory';
 export const conversationRecallSchema={type:'object',additionalProperties:false,properties:{queries:{type:'array',minItems:1,maxItems:4,items:{type:'string',minLength:1,maxLength:120}},limit:{type:'integer',minimum:1,maximum:8}},required:['queries']};
@@ -36,7 +36,7 @@ function canonical(agent,state,id){
 // Query alternatives only widen lookup. They never become owner facts.
 export function searchConversationMemory(agent,input){
   const validated=validateCapabilityInput(conversationRecallSchema,input),queries=[...new Set(validated.queries.map(q=>q.trim()).filter(Boolean))];
-  if(!queries.length)fail('INVALID_TOOL_INPUT');
+  if(!queries.length)throw invalidToolInput('input.queries','empty-after-trim');
   const state=frame(agent),terms=[...new Set(queries.flatMap(q=>retrievalTerms(q,{expand:false,limit:12})).map(normalize))].slice(0,48),matches=[],limit=validated.limit??6;
   const db=agent.factory.journal.db;if(!registeredDatabases.has(db)){db.function('human_recall_normalize',{deterministic:true},normalize);registeredDatabases.add(db);}
   let candidates=[];

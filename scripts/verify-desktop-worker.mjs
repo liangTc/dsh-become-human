@@ -31,12 +31,12 @@ try{
   await fs.writeFile(path.join(probe,'cordis.patch.yml'),'- insert:\n    - id: human-worker-probe\n      name: human-worker-probe\n');
   await fs.writeFile(path.join(probe,'index.mjs'),`export const inject=['connection','webServer'];
 export function apply(ctx){
-  ctx.connection.fetch.register({path:'/api/human-worker-probe',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json({ready:true})});
+  ctx.connection.fetch.register({path:'/api/human-worker-probe',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json({ready:true,proxyPreserved:process.env.HTTPS_PROXY==='http://127.0.0.1:9876'})});
   const url=ctx.connection.authenticatedUrl('http://127.0.0.1:'+ctx.webServer.port+'/');
   process.send({url});
 }`);
   await fs.writeFile(path.join(home,'runtime-selection.json'),JSON.stringify({apiKeyEnv:'HUMAN_SMOKE_KEY',apiKeyEnvs:['HUMAN_SMOKE_KEY']}));
-  const launch=nodeChild(worker,[],{...process.env,BH_RUNTIME_HOME:home,BH_RUNTIME_PROFILE:profile,BH_RUNTIME_PORT:String(port),BH_DSH_ENTRY:resolveDshEntry(),HUMAN_SMOKE_KEY:'fixture-only'});
+  const launch=nodeChild(worker,[],{...process.env,HTTPS_PROXY:'http://127.0.0.1:9876',NO_PROXY:'127.0.0.1,localhost',BH_RUNTIME_HOME:home,BH_RUNTIME_PROFILE:profile,BH_RUNTIME_PORT:String(port),BH_DSH_ENTRY:resolveDshEntry(),HUMAN_SMOKE_KEY:'fixture-only'});
   child=spawn(process.execPath,launch.args,{env:launch.env,stdio:['ignore','pipe','pipe','ipc'],windowsHide:true});
   let output='';
   for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{output=(output+chunk).slice(-6000);});
@@ -57,7 +57,7 @@ export function apply(ctx){
     await delay(100);
   }
   assert.equal(reply.status,200);
-  assert.deepEqual(await reply.json(),{ready:true});
+  assert.deepEqual(await reply.json(),{ready:true,proxyPreserved:true});
   console.log('Verified private worker, IPC and authenticated HTTP on DSH '+manifest.version+' / '+(process.versions.electron?'Electron '+process.versions.electron:'Node '+process.versions.node));
 }finally{
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill();await ended;}

@@ -11,7 +11,7 @@ import {RollingDialogueSummary} from '../plugins/become-human/dialogue-summary.m
 import {ownerCommand} from '../plugins/become-human/owner-commands.mjs';
 import {ownerTurnPlan} from '../plugins/become-human/owner-turns.mjs';
 import {adjacentDialogue} from '../plugins/become-human/dialogue-history.mjs';
-import {expressionSkills} from '../plugins/become-human/expression.mjs';
+import {expressionSkills,expressionStatus} from '../plugins/become-human/expression.mjs';
 import {SkillStore} from '../plugins/become-human/skill-store.mjs';
 import {Context} from '@deepseek-ai/cordis';
 import SkillRegistry from '@deepseek-ai/dsh-skill';
@@ -975,9 +975,57 @@ await test('Image follow-up availability is explicit without replaying old attac
 await test('One built-in foreground voice guide preserves custom skills and legacy fallback',async f=>{
  f.journal.transaction=fn=>fn();const skills=new SkillStore(f.journal);
  await skills.save(f.id,{name:'custom-voice',content:'用户自己的表达约定',sourceType:'manual',loadMode:'compact',scopes:['foreground']});
+ assert.equal(skills.prompt(f.id,'behavior:unconfigured',''), '');
+ assert(skills.prompt(f.id,'foreground','你好').includes('不授予权限'));
  let prompt=skills.prompt(f.id,'foreground','你好');assert(prompt.includes('<skill name="human-dialogue"'));assert(!prompt.includes('<skill name="zhiqiu-expression"'));assert(prompt.includes('用户自己的表达约定'));assert(!prompt.includes('<skill name="humanizer"'));
  assert(skills.prompt(f.id,'foreground','humanizer').includes('<skill name="humanizer"'));assert(skills.prompt(f.id,'chat').includes('<skill name="zhiqiu-expression"'));
  skills.toggle(f.id,'human-dialogue',false,skills.get(f.id,'human-dialogue').version);prompt=skills.prompt(f.id,'foreground');assert(!prompt.includes('<skill name="human-dialogue"'));assert(prompt.includes('<skill name="zhiqiu-expression"'));assert(prompt.includes('用户自己的表达约定'));
+});
+await test('Expression status reports the enabled scopes and ordinary foreground injection size',async f=>{
+ f.journal.transaction=fn=>fn();
+ const store=new SkillStore(f.journal);
+ const status=()=>expressionStatus(store,f.id);
+ const disable=name=>store.toggle(f.id,name,false,store.get(f.id,name).version);
+ assert.equal(status().promptUtf8Bytes,Buffer.byteLength(store.prompt(f.id,'foreground','你好')));
+ disable('human-dialogue');disable('zhiqiu-expression');
+ assert.equal(status().activeMode,'on-demand');assert.equal(status().promptUtf8Bytes,0);
+ assert.deepEqual(status().phases,store.get(f.id,'humanizer').scopes);
+ disable('humanizer');
+ assert.equal(status().enabled,false);assert.equal(status().activeMode,'disabled');
+ assert.deepEqual(status().phases,[]);
+});
+await test('Humanizer loads for editing requests and returns the requested deliverable',async f=>{
+ f.journal.transaction=fn=>fn();const skills=new SkillStore(f.journal);
+ const prompt=input=>skills.prompt(f.id,'foreground',input);
+ for(const input of ['老师说历史会被改写。','不要润色，原样发。','“帮我润色下面这段”是什么意思？','润色这段是什么意思？','这个 humanizer 是做什么的？','请把“润色”翻译成英语','把这段原文不要改写','/humanizer-custom 文章',['帮我润色下面这段','还是不要润色，原样发']]){
+   assert(!prompt(input).includes('<skill name="humanizer"'),input);
+ }
+ for(const input of ['帮我润色下面这段','请把这段改写得更自然','帮我润色一下。','能帮我润色一下吗？','可以帮我改写这段话吗？','帮我润色邮件','帮我润色这句话：“这是什么意思？”','改写：示例','润色\n这是原文','/humanizer','请用 Humanizer 处理这封信',['在吗','帮我润色下面这段','明天开会']]){
+   const actual=prompt(input);assert(actual.includes('<skill name="humanizer"'),input);
+   assert(actual.includes('Return the final edited text.'));
+   assert(!actual.includes('Return the draft, a short list of remaining patterns'));
+ }
+ assert(skills.get(f.id,'humanizer').content.includes('Return the draft, a short list of remaining patterns'));
+ const registered=new Map();
+ const detach=skills.attachRegistry({register(def){registered.set(def.name,def);return ()=>registered.delete(def.name);}},f.id);
+ assert(registered.get('humanizer').content.includes('Return the final edited text.'));
+ detach();
+ await skills.save(f.id,{name:'personal-method',content:'自定义方法',triggers:['改写']});
+ assert(prompt('老师说历史会被改写。').includes('<skill name="personal-method"'));
+ skills.toggle(f.id,'humanizer',false,skills.get(f.id,'humanizer').version);
+ assert(!prompt('帮我润色下面这段').includes('<skill name="humanizer"'));
+});
+await test('skill budget skips the oversized item and still admits a later complete method',async f=>{
+ const skills=new SkillStore(f.journal);
+ const definition=(name,content)=>({name,content,enabled:true,loadMode:'compact',scopes:['foreground'],version:1});
+ const methods=[definition('first','a'.repeat(90000)),definition('large','b'.repeat(50000)),definition('last','小提示')];
+ const prompt=skills.prompt(f.id,'foreground','',methods);
+ assert(prompt.includes('<skill name="first"'));assert(!prompt.includes('<skill name="large"'));assert(prompt.includes('<skill name="last"'));
+ const room=131072-Buffer.byteLength(prompt);
+ methods[2].content+='c'.repeat(room);
+ assert.equal(Buffer.byteLength(skills.prompt(f.id,'foreground','',methods)),131072);
+ methods[2].content+='!';
+ assert(!skills.prompt(f.id,'foreground','',methods).includes('<skill name="last"'));
 });
 await test('DSH registry follows persisted built-in skill switches across detach, reattach and local name collisions',async f=>{
  const ctx=new Context(),fibers=[];

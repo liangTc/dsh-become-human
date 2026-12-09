@@ -69,6 +69,32 @@ try{
   assert.deepEqual(brainTimeline(management,agent,{...range,itemIds:selected,exportScope:'page'}).items.map(item=>item.id),selected);
   assert.deepEqual(brainTimeline(management,agent,{...range,itemIds:[chat.id],exportScope:'item'}).items,[chat]);
   assert.equal(brainTimeline(management,agent,{...range,exportScope:'range',query:'unsupported-tool-progress'}).total,1);
+  const toolError='INVALID_TOOL_INPUT';
+  for(const diagnostic of [{field:'input.name',reason:'required-field-missing',actualType:'undefined',expectedType:'string'},{field:'input',reason:'unexpected-fields'},null]){
+    tag('attempt-validation-rejected',{error:toolError,failureFacts:{validationDiagnostic:diagnostic}});
+  }
+  const historical=brainTimeline(management,agent,{...range,status:'failed',query:'缺少必填字段',exportScope:'range'}).items[0];
+  const details=historical.actions.filter(a=>a.code===toolError).map(a=>a.detail);
+  assert.deepEqual(details,['input.name 缺少必填字段（需要文本，实际为未提供）。','input 含未声明的字段。','行为参数未通过校验，记录中没有具体字段。']);
+  tag('foreground-tool-input-rejected',{tool:'change-human-reminder',code:toolError,lane:'foreground',validationDiagnostic:{field:'input.rule.seconds',reason:'invalid-field-type',expectedType:'integer',actualType:'string'}});
+  const foreground=brainTimeline(management,agent,{...range,category:'chat',query:'input.rule.seconds'}).items[0];
+  assert.equal(foreground.actions.at(-1).label,'工具参数未通过校验');
+  assert.equal(foreground.actions.at(-1).detail,'工具 change-human-reminder，input.rule.seconds 类型不符（需要整数，实际为文本）。');
+  const streamFacts={streamFinish:'stop',textChars:0,reasoningChars:150,textDeltaChars:0,finalTextChars:0,streamCounts:{text:0,reasoning:15}};
+  tag('attempt-failed',{error:'EMPTY_MODEL_OUTPUT',failureFacts:{phase:'stream',...streamFacts,reasoning:'PRIVATE_UNEXPORTED',upstreamMessage:'PRIVATE_UNEXPORTED'}});
+  for(const options of [{},{exportScope:'range'}]){
+    const group=brainTimeline(management,agent,{...range,...options,query:'正文为 0 个字符'}).items[0];
+    const action=group.actions.at(-1);
+    assert.equal(group.requests,1);
+    assert.equal(action.requestId,'req-1');assert.equal(action.stage,'stream');
+    assert.deepEqual(action.failureFacts,streamFacts);
+    assert(!JSON.stringify(action).includes('PRIVATE_UNEXPORTED'));
+  }
+  tag('attempt-failed',{error:'EMPTY_MODEL_OUTPUT',textChars:0,reasoningChars:41});
+  tag('attempt-failed',{error:'EMPTY_MODEL_OUTPUT'});
+  const legacy=brainTimeline(management,agent,{...range,query:'正文为 0 个字符'}).items[0].actions.slice(-2);
+  assert.deepEqual(legacy[0].failureFacts,{textChars:0,reasoningChars:41});
+  assert.equal(legacy[1].failureFacts,undefined);
   console.log('PASS: full range beyond preview caps, selected page, one complete activity, rejection diagnostics, publication and preemption states.');
   console.log('PASS: profile without DSH_HOME, explicit directory, legacy compatibility, HTTP diagnostics, cancellation, and independent maintenance batch states.');
 }finally{db.close();}

@@ -78,6 +78,24 @@ await test('The defer behavior requires an offered exact matter version and carr
   await assert.rejects(()=>f.behaviors.providers.get(initiativeWaitId).execute(f.agent,input,{task:f.task(initiativeWaitId),valid(){}}),/STALE_INITIATIVE_INTENT/);
 });
 function goal(f){const source=randomUUID();f.domain.source(f.id,{id:source,kind:'user',body:'核对两个独立目录，保存结果。'});let g=f.factory.goals.propose(f.id,{description:'核对两个目录',refs:[source],expires:Date.now()+86400000,milestones:[{kind:'behavior',behaviorId:'read-a',question:'核对第一目录',input:{value:'first'}},{kind:'behavior',behaviorId:'read-a',question:'核对第二目录',input:{value:'second'}}]});return f.factory.goals.transition(f.id,g.id,'activate',{expectedVersion:g.version});}
+await test('A deferred goal leaves another active goal selectable on the next scheduler scan',async f=>{
+  const {candidate}=await import('../plugins/become-human/autonomy-opportunities.mjs');
+  f.register();goal(f);
+  const source=randomUUID();
+  f.domain.source(f.id,{id:source,kind:'user',body:'Inspect a different directory.'});
+  const second=f.factory.goals.propose(f.id,{description:'Other directory',refs:[source],expires:Date.now()+86400000,milestones:[{kind:'behavior',behaviorId:'read-a',question:'Inspect other directory',input:{value:'other'}}]});
+  f.factory.goals.transition(f.id,second.id,'activate',{expectedVersion:second.version});
+  f.agent.session={snapshotEvents:()=>[]};
+  const now=Date.now(),settings=f.autonomy.settings(f.id);
+  const scan=()=>candidate(f.agent,new AbortController().signal,settings,now);
+  const first=(await scan()).opportunities.find(op=>op.goal);
+  assert(first);
+  f.autonomy.defer(f.id,{id:'isolated-selection',kind:first.kind,checkpoint:checkpointForOpportunity(first)},'INVALID_TOOL_INPUT',60000,now);
+  const next=(await scan()).opportunities.find(op=>op.goal);
+  assert(next);
+  assert.notEqual(next.goal.id,first.goal.id);
+  assert.equal(f.factory.goals.get(f.id,first.goal.id).steps[0].taskId,null);
+});
 function completeFirst(f,g){const step=g.steps[0],ref={id:g.id,stepId:step.id,version:g.version},t=f.task('read-a',{goal:ref,candidate:{question:step.question},plan:{input:step.input}});f.factory.goals.attachTask(f.id,ref,t.id);f.autonomy.update(t.id,'completed',{...t.checkpoint,behaviorResult:{status:'completed',summary:'已核对第一目录'}});return f.factory.goals.reconcile(f.id,g.id);}
 await test('Replanning preserves completed execution receipts and replaces only never-started steps with auditable versions',f=>{
   f.register();f.register('read-b');let g=completeFirst(f,goal(f)),first=structuredClone(g.steps[0]),oldPending=g.steps[1];

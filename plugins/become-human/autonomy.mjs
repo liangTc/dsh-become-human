@@ -64,7 +64,7 @@ function deferAutonomousModel(journal,id,modelFailure,wakeIntervalMs){
 }
 
 function foregroundSystem(agent,admitted){
-  const skill=agent.factory.management?.skills.prompt(agent.id,'foreground',admitted.map(m=>m.content.filter(c=>c.type==='text').map(c=>c.text).join('')).join(' '))??expressionPrompt('foreground');
+  const skill=agent.factory.management?.skills.prompt(agent.id,'foreground',admitted.map(m=>m.content.filter(c=>c.type==='text').map(c=>c.text).join('')))??expressionPrompt('foreground');
   return conversationPolicy+foregroundConversationPolicy+skill;
 }
 function recentMessages(agent,options={}){return recentDialogue(agent,options);}
@@ -141,14 +141,16 @@ export async function runAutonomyTurn(agent,signal){
       if(!task){
         const checkpoint={...checkpointForOpportunity(next),eventIds:[...store.events(id).filter(event=>event.kind!=='plugin').map(event=>event.id),...next.eventIds??[]]};
         const cooldown=next.kind==='behavior-choice'&&store.deferred(id,checkpoint);
-        if(cooldown&&selectionRejections.has(cooldown.reason)){j.put(id,'autonomyWait',cooldown.reason);phase('waiting');return;}
-        task=store.task(id,next.kind,{...checkpoint,memoryKey:selectionMemoryKey(agent,next.kind)},persona.version);
+        if(cooldown){j.put(id,'autonomyWait',cooldown.reason);phase('waiting');return;}
+        checkpoint.memoryKey=selectionMemoryKey(agent,next.kind);
+        task=next.waitingSelection?{...next.waitingSelection,checkpoint}:store.task(id,next.kind,checkpoint,persona.version);
       }
       if(next.goal&&!next.task)f.goals.attachTask(id,next.goal,task.id);
       if(task.checkpoint.matterId){task=linkMatterTask(agent,task);store.update(task.id,task.status,{...task.checkpoint,memoryKey:selectionMemoryKey(agent,task.kind)});task=store.getTask(task.id);}
       if(task.checkpoint.goal)agent.activeGoalTask=task;agent.activeCognitionTask=task;
       const budget=store.budget(id),estimate=estimateTaskBudget(agent,task);
-      if(!quotaAllows(budget,{tokens:estimate.tokens,requests:estimate.requests,roundId:task.checkpoint.roundId??task.id})){store.update(task.id,'waiting-budget');store.requestBudget(id,task.id,estimate);j.put(id,'autonomyWait','autonomous-budget');phase('waiting-budget');return;}
+      if(!quotaAllows(budget,{tokens:estimate.tokens,requests:estimate.requests,roundId:task.checkpoint.roundId??task.id})){store.update(task.id,'waiting-budget',task.checkpoint);store.requestBudget(id,task.id,estimate);j.put(id,'autonomyWait','autonomous-budget');phase('waiting-budget');return;}
+      if(next.waitingSelection){store.update(task.id,'ready',task.checkpoint);task=store.getTask(task.id);}
       agent.activeRoundId=task.checkpoint.roundId??task.id;
       const elapsed=roundDuration(j.safety,id,agent.activeRoundId),maxMs=settings.roundTimeoutMs-elapsed;
       if(maxMs<=0){store.update(task.id,'failed',{...task.checkpoint,reason:'AUTONOMOUS_ROUND_TIMEOUT'});store.defer(id,task,'AUTONOMOUS_ROUND_TIMEOUT',settings.sourceIntervalMs);phase('waiting');return;}
@@ -174,13 +176,20 @@ export async function runAutonomyTurn(agent,signal){
           }
           // WAIT is a decision to do no work; it needs no invented question or
           // external search query. Keep the older question/value form readable.
-          if(plan.decision==='wait'&&typeof plan.reason==='string'&&plan.reason.trim()&&plan.reason.length<=400&&Object.keys(plan).every(k=>['decision','reason'].includes(k)))plan={decision:'wait',question:'',value:plan.reason};
+          if(plan.decision==='wait'&&(Object.hasOwn(plan,'reason')||!Object.hasOwn(plan,'question')&&!Object.hasOwn(plan,'value'))){
+            if(Object.keys(plan).some(field=>!['decision','reason'].includes(field)))throw contractFailure('output','unexpected-fields');
+            plan={decision:'wait',question:'',value:requireOutputText(plan,'reason',400)};
+          }
           if(!['execute','wait'].includes(plan.decision))throw contractFailure('decision','invalid-enum-value');
           const unexpected=Object.keys(plan).filter(k=>!['decision','question','value',...learningPlanFields(task.kind),...(task.kind==='chat'?['topicKey']:[]),...(task.kind==='behavior'?['input']:[])].includes(k));if(unexpected.length)throw contractFailure('output','unexpected-fields',{unexpectedFieldCount:unexpected.length,knownUnexpectedFields:unexpected.filter(k=>['searchQuery','sourceUrl','source','learningIntent','learning_intent','learningPurpose','reason','kind','topicKey','plan','rationale','version','origin'].includes(k))});
           for(const [field,max] of [['question',240],['value',400]]){if(typeof plan[field]!=='string')throw contractFailure(field,plan[field]===undefined?'required-field-missing':'invalid-field-type',{expectedType:'string'});if(plan[field].length>max)throw contractFailure(field,'field-too-long',{length:plan[field].length,maximum:max});}
           if(plan.decision==='execute'){requireOutputText(plan,'question',240);requireOutputText(plan,'value',400);}
           if((task.checkpoint.goal||task.checkpoint.matterId)&&plan.decision==='execute'&&plan.question.trim()!==task.checkpoint.candidate.question.trim())throw failure(task.checkpoint.goal?'GOAL_DIRECTION_CHANGED':'MATTER_DIRECTION_CHANGED');
-          if(task.kind==='behavior'&&plan.decision==='execute'){f.behaviors.validate(agent,task.checkpoint.behaviorId,plan.input,task.checkpoint.behaviorFingerprint);if(task.checkpoint.behaviorInput!==undefined&&!isDeepStrictEqual(plan.input,task.checkpoint.behaviorInput))throw failure('BEHAVIOR_INPUT_CHANGED');}
+          if(task.kind==='behavior'&&plan.decision==='execute'){
+            if(task.checkpoint.behaviorInput!==undefined&&plan.question!==task.checkpoint.candidate.question)throw contractFailure('question','fixed-direction-changed');
+            f.behaviors.validate(agent,task.checkpoint.behaviorId,plan.input,task.checkpoint.behaviorFingerprint);
+            if(task.checkpoint.behaviorInput!==undefined&&!isDeepStrictEqual(plan.input,task.checkpoint.behaviorInput))throw failure('BEHAVIOR_INPUT_CHANGED');
+          }
           if(task.kind==='chat'&&plan.topicKey!==undefined)requireOutputText(plan,'topicKey',64);
           if(task.kind==='chat'&&plan.decision==='execute')assertSocialNovelty(j,id,plan.question,'',Date.now(),settings.socialTopicCooldownMs,{domain:f.domain});
           validateLearningPlan(task,plan);
@@ -194,7 +203,7 @@ export async function runAutonomyTurn(agent,signal){
           task=selectionTask;
           const diagnostic=outputDiagnostic(error,{phase:'selection',text:selection.text});
           j.audit(id,'autonomy-output-rejected',{taskId:task.id,attemptId:selection.rid,phase:'selection',code:error.message,responseHash:key(selection.text),textChars:selection.text.length,validationDiagnostic:diagnostic});
-          j.endAttempt(selection.rid,{state:'validation-rejected',usage:selection.usage,usageConfidence:selection.usage?'reported':'unknown',error:error.message,textChars:selection.text.length,reasoningChars:selection.reasoningChars});
+          j.endAttempt(selection.rid,{state:'validation-rejected',usage:selection.usage,usageConfidence:selection.usage?'reported':'unknown',error:error.message,textChars:selection.text.length,reasoningChars:selection.reasoningChars,failureFacts:{validationDiagnostic:diagnostic}});
           if(!selectionRejections.has(error.message))throw error;
           const contactVeto=['REPEATED_SOCIAL_TOPIC','SOCIAL_REPLY_PRESSURE','SOCIAL_TASK_ROLE_MISMATCH'].includes(error.message);
           store.defer(id,rejectedTask,error.message,contactVeto?socialDelay(settings,rejectedTask):settings.wakeIntervalMs);

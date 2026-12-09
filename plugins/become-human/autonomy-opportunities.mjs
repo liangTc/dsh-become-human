@@ -37,6 +37,9 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   const personaVersion=rows.length?store.persona(id,'selection').version:null;
   for(const row of rows){
     let task=store.getTask(row.id);
+    // An unselected batch has no executable checkpoint. Refresh its offers
+    // below while preserving the task to which its quota request belongs.
+    if(task.kind==='behavior-choice'&&task.status==='waiting-budget')continue;
     if(holdUnavailableBehavior(agent,task)||pack.hold(agent,task,settings))continue;
     if(task.checkpoint.learningHold||task.checkpoint.behaviorHold)task=store.getTask(row.id);
     const cp=task.checkpoint,policy=learningCheckpointPolicy(agent,task,{settings,now,contactReady});
@@ -69,9 +72,10 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   if(rows.length===32)j.put(id,'pendingTaskCursor',rows.at(-1));
   agent.factory.plugins?.selection({id:'selection:'+now,phase:'selection',now});
   const opportunities=[];
-  const offer=next=>{if(next&&(next.kind!=='write-report'||pack.provider)&&(!isLearningActivity(next.kind)||pack.available(settings))&&!store.deferred(id,checkpointForOpportunity(next),now))opportunities.push(next);};
+  const eligible=next=>next&&(next.kind!=='write-report'||pack.provider)&&(!isLearningActivity(next.kind)||pack.available(settings))&&!store.deferred(id,checkpointForOpportunity(next),now);
+  const offer=next=>{if(eligible(next))opportunities.push(next);};
   const board=boardOptions(agent,settings,{chat,now});
-  offer(chat);offer(agent.factory.goals?.candidate(id,settings,now));board.candidates.forEach(offer);
+  offer(chat);offer(agent.factory.goals?.candidate(id,settings,now,eligible));board.candidates.forEach(offer);
   // Build opportunities without network access. Only the chosen source is
   // fetched, after a model decision and current budget/permission checks.
   pack.collect(agent,{settings,now,offer,contactReady});
@@ -80,5 +84,11 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   // useful action. Read-only status queries never change this cursor.
   for(const next of agent.factory.behaviors?.opportunities(agent,{now,settings,events:store.events(id,{advance:true})})??[])offer(next);
   const profile=store.persona(id,'selection').profile;
-  return choiceOpportunity(opportunities,{journal:j,agentId:id,toolIntents:board.toolIntents,toolIntent:board.toolIntent,toolFocus:[profile?.goals,profile?.interests,...board.toolIntents.map(row=>row.question)].flat().filter(Boolean).join('\n')});
+  const choice=choiceOpportunity(opportunities,{journal:j,agentId:id,toolIntents:board.toolIntents,toolIntent:board.toolIntent,toolFocus:[profile?.goals,profile?.interests,...board.toolIntents.map(row=>row.question)].flat().filter(Boolean).join('\n')});
+  const waiting=store.waitingSelection?.(id);
+  if(waiting){
+    if(choice&&waiting.persona_version===store.persona(id).version)return {...choice,waitingSelection:waiting};
+    store.update(waiting.id,'cancelled',{...waiting.checkpoint,reason:'context-or-behavior-changed'});
+  }
+  return choice;
 }

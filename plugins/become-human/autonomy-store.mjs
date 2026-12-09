@@ -133,6 +133,10 @@ export class AutonomyStore {
     return rows;
   }
   pending(id){return this.pendingTasks(id,{limit:1})[0];}
+  waitingSelection(id){
+    const row=this.db.prepare("SELECT id FROM autonomy_task WHERE agent=? AND kind='behavior-choice' AND status='waiting-budget' ORDER BY created,id LIMIT 1").get(id);
+    return row?this.getTask(row.id):null;
+  }
   update(tid,status,checkpoint){return this.journal.transaction(()=>{const task=this.getTask(tid);if(!task)return;this.db.prepare('UPDATE autonomy_task SET status=?,checkpoint=?,updated=? WHERE id=?').run(status,JSON.stringify(checkpoint??task.checkpoint),Date.now(),tid);this.journal.audit(task.agent,'task-'+status,{taskId:tid,roundId:checkpoint?.roundId??task.checkpoint.roundId??tid,kind:task.kind,priorStatus:task.status,noteId:checkpoint?.noteId??task.checkpoint.noteId,reason:checkpoint?.reason,checkpoint:checkpoint?{plan:checkpoint.plan??null,source:checkpoint.source?{url:checkpoint.source.url,digest:checkpoint.source.digest}:null,noteId:checkpoint.noteId??null,researchReads:checkpoint.researchReads??null}:null});if(['completed','cancelled','failed'].includes(status)&&this.journal.value(task.agent,'autonomyBudgetRequest',null)?.taskId===tid)this.journal.put(task.agent,'autonomyBudgetRequest',null);if(['completed','cancelled','failed'].includes(status)&&task.kind!=='behavior-choice')this.db.prepare('INSERT INTO human_activity_feedback(task,agent,created) VALUES(?,?,?) ON CONFLICT(task) DO NOTHING').run(tid,task.agent,Date.now());});}
   correction(id,url){return this.journal.value(id,'learning-correction:'+hash(url),null);}
   correctionSources(id){return this.db.prepare("SELECT data FROM learning_note WHERE agent=? AND status='corrected' ORDER BY created DESC LIMIT 20").all(id).map(r=>JSON.parse(r.data)).filter(n=>n&&this.correction(id,n.source.requestedUrl??n.source.url)).map(n=>({url:n.source.requestedUrl??n.source.url,title:n.title,topic:('根据纠正反馈重新核对原学习问题：'+(n.researchQuestion||n.title)).slice(0,240),discovery:n.source.discovery??null}));}

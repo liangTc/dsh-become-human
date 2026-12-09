@@ -4,6 +4,7 @@ import budgetCatalog from './runtime/presets/autonomy-budgets.json';
 import css from './native-onboarding.css';
 import {QuietHours,quietRange} from './native-quiet-hours';
 import {defaultQuietHours} from './runtime/quiet-hours.mjs';
+import {DEFAULT_PERSONA_PRESET_ID} from './runtime/preset-config.mjs';
 
 type Route={provider:string;model:string;providerLabel?:string;modelLabel?:string;adapter?:'deepseek-native'|'pi-ai';credentialReady:boolean};
 type Choices={provider:string;model:string;personaPreset:string;budgetPreset:string;ownerName:string;timeZone:string;startAutonomy:boolean;quietStart:number;quietEnd:number};
@@ -13,15 +14,17 @@ const routeKey=(value:{provider:string;model:string})=>JSON.stringify([value.pro
 const routeSource=(route:Route)=>route.adapter==='deepseek-native'?'DSH 原生 DeepSeek':route.adapter==='pi-ai'?'第三方 / 自定义 API':'DSH 模型';
 const browserTimeZone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'Asia/Shanghai';}catch{return 'Asia/Shanghai';}};
 const validTimeZone=(value:string)=>{try{new Intl.DateTimeFormat('zh-CN',{timeZone:value}).format();return !!value.trim();}catch{return false;}};
+const preferredSetupRoute=(setup:any)=>setup.defaultRoute===undefined?setup.models?.find((route:Route)=>route.credentialReady):setup.defaultRoute;
 const initialChoices=(setup:any):Choices=>{
- const selected=setup.pending??setup.defaultRoute??setup.models?.find((route:Route)=>route.credentialReady)??{};
- return {provider:selected.provider??'',model:selected.model??'',personaPreset:setup.pending?.personaPreset??'zhiqiu',budgetPreset:setup.pending?.budgetPreset??'low',ownerName:setup.pending?.ownerName??'',timeZone:setup.pending?.timeZone??browserTimeZone(),quietStart:setup.pending?.quietStart??defaultQuietHours.quietStart,quietEnd:setup.pending?.quietEnd??defaultQuietHours.quietEnd,startAutonomy:setup.pending?.startAutonomy===true};
+ const selected=setup.pending??preferredSetupRoute(setup)??{};
+ return {provider:selected.provider??'',model:selected.model??'',personaPreset:setup.pending?.personaPreset??DEFAULT_PERSONA_PRESET_ID,budgetPreset:setup.pending?.budgetPreset??'low',ownerName:setup.pending?.ownerName??'',timeZone:setup.pending?.timeZone??browserTimeZone(),quietStart:setup.pending?.quietStart??defaultQuietHours.quietStart,quietEnd:setup.pending?.quietEnd??defaultQuietHours.quietEnd,startAutonomy:setup.pending?.startAutonomy===true};
 };
 const number=(value:number)=>value.toLocaleString('zh-CN');
 
 export default function Onboarding({api,s,busy,ui,error='',transportError=''}:any){
  const {Button,Field,Input,Select,Check,Band}=ui,setup=s.setup;
  const [choices,setChoices]=useState<Choices>(()=>initialChoices(setup));
+ const manualRoute=useRef(false);
  const [step,setStep]=useState(()=>setup.pending?2:0),[validation,setValidation]=useState(''),[reviewRevision,setReviewRevision]=useState(setup.revision);
  const request=useRef<{signature:string;requestId:string}|null>(null),heading=useRef<HTMLHeadingElement>(null);
  const pendingKey=setup.pending?.requestId??'',previousPendingKey=useRef(pendingKey),locked=!!setup.pending,creating=setup.phase==='creating';
@@ -32,15 +35,16 @@ export default function Onboarding({api,s,busy,ui,error='',transportError=''}:an
  useEffect(()=>{heading.current?.focus();},[step]);
  useEffect(()=>{
   const previous=previousPendingKey.current;previousPendingKey.current=pendingKey;
-  if(!pendingKey){if(previous){request.current=null;setChoices(initialChoices(setup));setStep(0);setReviewRevision(setup.revision);setValidation('');}return;}
+  if(!pendingKey){if(previous){request.current=null;manualRoute.current=false;setChoices(initialChoices(setup));setStep(0);setReviewRevision(setup.revision);setValidation('');}return;}
   setChoices(initialChoices(setup));setStep(2);setReviewRevision(setup.revision);setValidation('');
   request.current={signature:JSON.stringify(setup.pending),requestId:pendingKey};
  },[pendingKey]);
+ const preferredRoute=preferredSetupRoute(setup);
  useEffect(()=>{
-  if(locked||choices.provider||choices.model)return;
-  const candidate=setup.defaultRoute??models.find(item=>item.credentialReady);
-  if(candidate)setChoices(current=>current.provider||current.model?current:{...current,provider:candidate.provider,model:candidate.model});
- },[setup.defaultRoute?.provider,setup.defaultRoute?.model,models.length,locked,choices.provider,choices.model]);
+  if(locked||step!==0||manualRoute.current)return;
+  const provider=preferredRoute?.provider??'',model=preferredRoute?.model??'';
+  setChoices(current=>current.provider===provider&&current.model===model?current:{...current,provider,model});
+ },[preferredRoute?.provider,preferredRoute?.model,step,locked]);
  function patch<K extends keyof Choices>(key:K,value:Choices[K]){setChoices(current=>({...current,[key]:value}));setValidation('');}
  function go(next:number){
   if(disabled||locked)return;
@@ -62,7 +66,7 @@ export default function Onboarding({api,s,busy,ui,error='',transportError=''}:an
   void api.run(()=>api.control({op:'setup-complete',...payload,requestId,expectedRevision:setup.revision}),'首次设置已保存，请查看运行状态');
  }
  return <><style>{css}</style><div className="hn-onboarding">
-  <header className="hn-onboarding-header"><span className="hn-onboarding-mark" aria-hidden="true">H</span><div><h1>欢迎使用 Become Human</h1><p>选好模型与相处方式，创建你的唯一 Human 会话。</p></div><span className="hn-onboarding-beta">测试版本</span></header>
+  <header className="hn-onboarding-header"><span className="hn-onboarding-mark" aria-hidden="true">H</span><div><h1>欢迎使用 Become Human</h1><p>选好模型与相处方式，创建你的唯一 Human 会话。</p></div></header>
   <div className="hn-onboarding-scroll"><div className="hn-onboarding-workspace">
    <nav aria-label="首次设置步骤" className="hn-onboarding-steps"><ol>{steps.map((label,index)=><li key={label}><button type="button" aria-current={index===step?'step':undefined} disabled={disabled||locked||index>step} onClick={()=>go(index)}><span aria-hidden="true">{index<step?'✓':index+1}</span>{label}</button></li>)}</ol></nav>
    <main className="hn-onboarding-card" aria-busy={busy||creating}>
@@ -72,7 +76,7 @@ export default function Onboarding({api,s,busy,ui,error='',transportError=''}:an
     {locked&&setup.phase==='failed'&&<Band>已保留本次初始化进度。继续后会使用同一个会话完成剩余步骤。</Band>}
     {step===0&&<>
      <section aria-label="环境检查" className="hn-onboarding-environment"><div className="hn-row hn-between"><strong>{supported?'运行环境已识别':'运行环境需要处理'}</strong><Button disabled={disabled} onClick={refresh}>重新检查</Button></div><dl><div><dt>Node.js</dt><dd>{setup.environment?.node||'正在读取'}</dd></div><div><dt>DSH</dt><dd>{setup.environment?.dsh||'正在读取'}</dd></div><div><dt>当前配置</dt><dd>{setup.environment?.sourceProfile||'正在读取'}</dd></div></dl>{setup.environment?.issues?.length>0&&<ul className="hn-onboarding-issues">{setup.environment.issues.map((issue:any,index:number)=><li key={issue.code+':'+index}>{issue.message||ui.errorText(issue.code)}</li>)}</ul>}</section>
-     <div className="hn-fields"><Field label="使用哪个模型" wide hint="支持 DSH 原生 DeepSeek 和兼容的第三方模型。选择与初始化过程不会额外发起模型测试调用。"><Select aria-label="选择首次使用的模型" value={choices.provider&&choices.model?routeKey(choices):''} disabled={disabled||!models.length} onChange={(key:string)=>{const selected=models.find(item=>routeKey(item)===key);if(selected){setChoices(current=>({...current,provider:selected.provider,model:selected.model}));setValidation('');}}} options={[["","请选择模型"],...models.map(item=>[routeKey(item),(item.providerLabel||item.provider)+' / '+(item.modelLabel||item.model)+' · '+routeSource(item)+(item.credentialReady?'':' · 凭据待配置')])]}/></Field></div>
+     <div className="hn-fields"><Field label="使用哪个模型" wide hint="支持 DSH 原生 DeepSeek 和兼容的第三方模型。选择与初始化过程不会额外发起模型测试调用。"><Select aria-label="选择首次使用的模型" value={choices.provider&&choices.model?routeKey(choices):''} disabled={disabled||!models.length} onChange={(key:string)=>{const selected=models.find(item=>routeKey(item)===key);if(selected){manualRoute.current=true;setChoices(current=>({...current,provider:selected.provider,model:selected.model}));setValidation('');}}} options={[["","请选择模型"],...models.map(item=>[routeKey(item),(item.providerLabel||item.provider)+' / '+(item.modelLabel||item.model)+' · '+routeSource(item)+(item.credentialReady?'':' · 凭据待配置')])]}/></Field></div>
      {route&&<p className="hn-note">配置来源：{routeSource(route)}。密钥由后台读取，不会显示或保存到本页。</p>}
      {!models.length?<Band>还没有找到可用的兼容模型。请在 DSH 的模型设置中配置原生 DeepSeek API 或第三方模型，保存后回到这里点击“重新检查”。</Band>:route&&!route.credentialReady?<Band>该模型尚未取得可用凭据。请先在 DSH 模型设置中补全 API 密钥，再重新检查。</Band>:null}
      <p className="hn-help">插件会自动选择数据目录与内部端口。手机渠道可以在创建后从“设置 → 手机连接”中绑定。</p>
@@ -80,7 +84,7 @@ export default function Onboarding({api,s,busy,ui,error='',transportError=''}:an
     {step===1&&<fieldset disabled={disabled} className="hn-onboarding-fieldset">
      <legend>选择人物</legend><div className="hn-onboarding-choices">{personas.map(item=><label key={item.id} className={'hn-onboarding-choice'+(choices.personaPreset===item.id?' hn-onboarding-choice-selected':'')}><input type="radio" name="human-onboarding-persona" value={item.id} checked={choices.personaPreset===item.id} onChange={()=>patch('personaPreset',item.id)}/><div><strong>{item.name}</strong><p>{item.description}</p></div></label>)}</div>
      <details className="hn-onboarding-preview"><summary>查看{persona.config.name}的人物设定</summary><dl>{[['name','名字'],['role','角色与关系'],['corePrompt','核心人格'],['interests','兴趣'],['goals','长期方向']].map(([key,label])=><div key={key}><dt>{label}</dt><dd>{(persona.config as any)[key]}</dd></div>)}</dl></details>
-     <div className="hn-fields"><Field label="希望 Human 怎样称呼你 · 可选" hint="稍后可以在“人格与关系”中补充资料。"><Input value={choices.ownerName} onChange={(value:string)=>patch('ownerName',value)} maxLength={64} autoComplete="nickname" placeholder="例如：阿天"/></Field><Field label="你的时区" hint="安静时段跟随所选地区的当地时间，自动适配夏令时。"><Input value={choices.timeZone} onChange={(value:string)=>patch('timeZone',value)} maxLength={100} spellCheck={false} placeholder="Asia/Shanghai"/></Field></div>
+     <div className="hn-fields"><Field label="希望 Human 怎样称呼你 · 可选" hint="稍后可以在“人格与关系”中补充资料。"><Input value={choices.ownerName} onChange={(value:string)=>patch('ownerName',value)} maxLength={80} autoComplete="nickname" placeholder="例如：阿天"/></Field><Field label="你的时区" hint="安静时段跟随所选地区的当地时间，自动适配夏令时。"><Input value={choices.timeZone} onChange={(value:string)=>patch('timeZone',value)} maxLength={100} spellCheck={false} placeholder="Asia/Shanghai"/></Field></div>
      <QuietHours start={choices.quietStart} end={choices.quietEnd} patch={patch} Select={Select}/>
      <h3>自主额度</h3><p className="hn-help">先从低额度开始。额度只限制自主活动，主人主动聊天单独计量。</p><div className="hn-onboarding-budgets">{budgets.map(item=><label key={item.id} className={'hn-onboarding-choice'+(choices.budgetPreset===item.id?' hn-onboarding-choice-selected':'')}><input type="radio" name="human-onboarding-budget" value={item.id} checked={choices.budgetPreset===item.id} onChange={()=>patch('budgetPreset',item.id)}/><div><strong>{item.name}{item.id==='low'&&<small>推荐起步</small>}</strong><p>{item.description}</p></div></label>)}</div>
      <p className="hn-help">预留 token 用于保守控制调用开销，不等同于供应商实际账单。创建后仍可自行配置上限。</p>
@@ -95,7 +99,7 @@ export default function Onboarding({api,s,busy,ui,error='',transportError=''}:an
      <div className="hn-row"><Button disabled={disabled} onClick={refresh}>重新检查环境与模型</Button>{setup.phase==='failed'&&setup.canReset&&<Button disabled={disabled} onClick={reset}>重新选择</Button>}<small>更新检查结果会保留本次人物与额度选择。</small></div>
     </>}
     <footer className="hn-onboarding-actions"><span>{step===2?'首次设置会保存在本机。':'稍后仍可在 Human 设置中调整。'}</span><div className="hn-row">{step>0&&!locked&&<Button disabled={disabled} onClick={()=>go(step-1)}>上一步</Button>}{step<2?<Button primary disabled={disabled||step===0&&(!supported||!modelReady)} onClick={()=>go(step+1)}>下一步</Button>:<Button primary disabled={!canSubmit} onClick={submit}>{creating||busy?'正在准备…':locked?'继续创建并启动':'创建并启动'}</Button>}</div></footer>
-   </main><p className="hn-onboarding-footer">Become Human · 测试版本，功能仍在完善中。</p>
+   </main>
   </div></div>
  </div></>;
 }

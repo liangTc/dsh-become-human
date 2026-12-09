@@ -23,12 +23,23 @@ export function expressionPrompt(phase){
 
 export function expressionSkills(){
   return [
-    {name:'humanizer',description:'Humanizer 3.1.0: edit prose to remove stock AI writing patterns while preserving meaning and facts.',content:body(upstream),path:fileURLToPath(skillUrl),metadata:{version:provenance.version,commit:provenance.commit}},
+    {name:'humanizer',description:'按需润色或改写文稿，保留原意与事实。可说“帮我润色下面这段”，也可用 /humanizer 点名。',content:body(upstream),path:fileURLToPath(skillUrl),metadata:{version:provenance.version,commit:provenance.commit}},
     {name:'zhiqiu-expression',description:'Human 通用中文对话适配：只沿用当前人格、短句接话、减少套话，保留事实及结构；技能 ID 为兼容旧配置保留。',content:compact,path:fileURLToPath(adapterUrl),metadata:{version:resourceVersion(adapter),basedOn:'humanizer@'+provenance.version}},
     {name:'human-dialogue',description:'由模型理解本轮意图、发言归属、称呼与纠错；不绑定固定人物或台词。',content:body(dialogue),path:fileURLToPath(dialogueUrl),metadata:{version:resourceVersion(dialogue),scopes:['foreground'],license:'Apache-2.0'}}
   ].map(skill=>({...skill,source:'bundled',provider:'become-human-expression',resourceBase:{kind:'directory',path:path.dirname(skill.path)},invocation:{modelInvocable:true,userInvocable:true}}));
 }
 
-export function expressionStatus(registryRegistered=false,enabled=true){
-  return {enabled,registryRegistered,upstream:{name:'humanizer',version:provenance.version,commit:provenance.commit,sha256:provenance.files['SKILL.md'].sha256},adapter:{name:'zhiqiu-expression',version:resourceVersion(adapter),sha256:digest(adapter)},activeMode:enabled?'compact-chinese-embedded':'disabled',phases:enabled?[...phases]:[],extraModelCalls:0,promptUtf8Bytes:enabled?Buffer.byteLength(expressionPrompt('foreground'),'utf8'):0};
+export function expressionStatus(store,agent){
+  const skills=store.list(agent,{content:true}).filter(skill=>skill.builtin&&skill.enabled);
+  const enabled=skills.length>0;
+  const compactEnabled=skills.some(skill=>skill.loadMode==='compact');
+  const registryRegistered=enabled&&skills.every(skill=>store.registrations.get(skill.name)?.agent===agent);
+  return {
+    enabled,registryRegistered,
+    upstream:{name:'humanizer',version:provenance.version,commit:provenance.commit,sha256:provenance.files['SKILL.md'].sha256},
+    adapter:{name:'zhiqiu-expression',version:resourceVersion(adapter),sha256:digest(adapter)},
+    activeMode:compactEnabled?'compact-chinese-embedded':enabled?'on-demand':'disabled',
+    phases:[...new Set(skills.flatMap(skill=>skill.scopes))],extraModelCalls:0,
+    promptUtf8Bytes:Buffer.byteLength(store.prompt(agent,'foreground','',skills),'utf8'),
+  };
 }

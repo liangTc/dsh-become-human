@@ -1,6 +1,10 @@
+import {safeToolInputDiagnostic} from './capability-schema.mjs';
+import {safeStreamFacts} from './model-records.mjs';
 const parse=s=>{try{return JSON.parse(s);}catch{return null;}};
 const text=(s,n=220)=>typeof s==='string'?s.replace(/([?&](?:token|api_key|access_token)=)[^\s&]+/giu,'$1[隐藏]').replace(/sk-[\w-]{16,}/gu,'[隐藏]').slice(0,n):'';
 const labels={
+ 'foreground-tool-input-rejected':'工具参数未通过校验',
+ 'attempt-failed':'模型请求失败',
  'memory-lifecycle-maintained':'完成记忆分层维护','memory-lifecycle-batch-proposed':'准备记忆摘要批次','memory-lifecycle-batch-failed':'记忆摘要未完成','memory-lifecycle-batch-restored':'恢复记忆批次',
  'behavior-selected':'选择当前行为','behavior-result':'记录实际执行结果','experience-recorded':'记住一次数字经历','experience-reflected':'回顾经历并调整方法','experience-reflection-withdrawn':'撤回方法回顾',
  'development-review-started':'回顾已有经历与记忆','development-review-completed':'保存本次经历回顾','development-review-suspended':'保存回顾进度，优先与你交流','development-review-failed':'本次回顾未完成，等待明确重试','development-review-interrupted':'回顾遇到运行中断，保留记录','persona-development-applied':'形成一小步有依据的人格偏移','persona-development-observing':'暂时保留观察，尚未改变人格','persona-development-reverted':'撤回一条人格偏移','persona-development-invalidated':'依据变化，撤去对应人格偏移','memory-lifecycle-summary-committed':'整理可追溯摘要，保留原文',
@@ -13,6 +17,22 @@ const labels={
 const reasonLabel=r=>({'CONVERSATION_REVIEW_REJECTED':'聊天草稿未通过内容检查','INVALID_CONVERSATION_REVIEW':'检查模型的回执格式有误','INVALID_DIALOGUE_RESPONSE':'聊天草稿格式有误','INVALID_DIALOGUE_STATE':'对话来源或说话人不匹配','INVALID_STYLE_REPAIR_OUTPUT':'改写草稿格式有误','awaiting-owner-reply':'已有多条主动联系未回复，先等你回应','social-cadence':'等待下一次闲聊时机','contact-minimum-gap':'与上一条主动消息保持间隔','quiet-hours':'静默时段，暂不打扰','social-task-backoff':'这一轮暂不闲聊，稍后再看','social-topics-cooling':'近期话题正在冷却','no-eligible-event':'暂时没有值得执行的新事项','selection-wait':'本轮决定暂不行动','insufficient-source-evidence':'已有资料不足以支持结论','declared-insufficient':'阅读后发现材料不能回答当前问题','executor-wait':'执行后决定暂不发表','INVALID_CHAT_OUTPUT':'聊天格式不合要求，没有发送','REPEATED_SOCIAL_TOPIC':'话题与近期交流重复，暂不发送','SOCIAL_REPLY_PRESSURE':'表达包含催答，本轮没有发送','SOCIAL_TASK_ROLE_MISMATCH':'把自主问题误作主人提问，本轮没有发送','INVALID_PROACTIVE_OUTPUT':'输出未满足分享要求，没有发送','INVALID_TASK_OUTPUT':'输出格式未满足要求，本轮没有继续','UNSUPPORTED_LEARNING_EVIDENCE':'学习证据编号未通过校验，本任务已隔离','UNSUPPORTED_LEARNING_CLAIM':'学习引文未通过校验，本任务已隔离','INVALID_LEARNING_CLAIM_COUNT':'学习结论数量不合要求，本任务已隔离','INVALID_LEARNING_CLAIM_TEXT':'学习结论正文不合要求，本任务已隔离','AUTONOMOUS_BUDGET_EXHAUSTED':'等待自主额度','USER_PREEMPTED':'你发来了消息，先与你交流','AUTONOMOUS_ROUND_TIMEOUT':'本轮已达到执行时长上限','AUTONOMY_PAUSED':'自主执行已暂停'}[r]??(/^[A-Z_]{3,64}$/.test(r)?r:text(r)));
 const taskNames={'research':'自主了解外部内容','learn-ai':'阅读与学习','share-insight':'与你分享一个发现','care':'想关心你一下','chat':'主动找你聊聊'};
 const diagnosticTag = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/u.test(value) ? value : undefined;
+const inputRuleLabels={
+ 'invalid-schema':'参数定义无效','invalid-field-type':'类型不符','unexpected-fields':'含未声明的字段','required-field-missing':'缺少必填字段',
+ 'too-many-properties':'字段数超出上限','too-few-items':'元素数不足','too-many-items':'元素数超出上限','string-too-short':'文本过短','string-too-long':'文本过长',
+ 'control-character':'含不支持的控制字符','invalid-uri':'地址格式无效','unsafe-integer':'需要安全整数','non-finite-number':'需要有限数值',
+ 'below-minimum':'数值低于下限','above-maximum':'数值高于上限','not-in-enum':'值不在允许范围内','conflicting-fields':'与其他字段冲突','empty-after-trim':'去除空白后没有内容',
+};
+const inputTypeLabels={undefined:'未提供',null:'空值',object:'对象',array:'数组',string:'文本',integer:'整数',number:'数值',boolean:'布尔值',bigint:'大整数',symbol:'符号',function:'函数'};
+function toolInputDetail(diagnostic,tool){
+ const d=safeToolInputDiagnostic(diagnostic);
+ if(!d?.field)return {...d,detail:'行为参数未通过校验，记录中没有具体字段。'};
+ const rule=inputRuleLabels[d.reason]??'参数未通过校验';
+ const type=d.expectedType&&d.actualType!==d.expectedType?
+   '（需要'+inputTypeLabels[d.expectedType]+(d.actualType?'，实际为'+inputTypeLabels[d.actualType]:'')+'）':'';
+ const subject=tool?'工具 '+tool+'，':d.behaviorId?'行为 '+d.behaviorId+'，':'';
+ return {...d,...(tool?{tool}:{}),detail:subject+d.field+' '+rule+type+'。'};
+}
 function validationInfo(data, purpose) {
  const diagnostic = data.failureFacts?.validationDiagnostic ?? data.validationDiagnostic;
  const code = diagnosticTag(data.error ?? data.code);
@@ -25,6 +45,13 @@ function validationInfo(data, purpose) {
    return {code,stage:diagnosticTag(purpose??data.lane),decision:diagnosticTag(data.decision),issueKinds,findings};
  }
  if (!diagnostic && !code) return {};
+ if(code==='EMPTY_MODEL_OUTPUT'){
+   const facts={...safeStreamFacts(data),...safeStreamFacts(data.failureFacts??{})};
+   const detail=facts.textChars===0&&facts.reasoningChars>0?
+     '宿主收到 '+facts.reasoningChars+' 个字符的推理，正文为 0 个字符。':'宿主没有收到可用正文。';
+   return {code,stage:diagnosticTag(data.failureFacts?.phase??purpose??data.lane),...(Object.keys(facts).length?{failureFacts:facts}:{}),detail};
+ }
+ if(code==='INVALID_TOOL_INPUT')return {code,stage:diagnosticTag(purpose??data.lane??diagnostic?.phase),...toolInputDetail(diagnostic,diagnosticTag(data.tool))};
  return {code, stage: diagnosticTag(purpose ?? data.failureFacts?.phase ?? data.lane), field: diagnosticTag(diagnostic?.field),
    reason: diagnosticTag(diagnostic?.reason), issueKinds: Array.isArray(diagnostic?.issueKinds) ? diagnostic.issueKinds.filter(kind => diagnosticTag(kind)) : undefined};
 }
