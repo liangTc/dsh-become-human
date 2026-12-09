@@ -47,8 +47,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 72729,
-      "sha256": "dcdc47a9275a483ca3a08dbb37da7337245c6290a907c43120e285c14eb0e297"
+      "bytes": 72846,
+      "sha256": "5af886b0057155cd37ae24a1def96dde44cb1381fcb5ae1d1cde26bc15d9bd47"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -3267,8 +3267,8 @@
     },
     {
       "path": "plugins/become-human/choice-dialogue.mjs",
-      "bytes": 26582,
-      "sha256": "9a2ad9cae4bbb0109ed8474f75cc752a415437df904bc31e54a4ae814d32a1d5"
+      "bytes": 26857,
+      "sha256": "0e9d05ebad4421862fd8a31301d4268cf0b7ac408ded2de698e7beaf32d0db31"
     },
     {
       "path": "plugins/become-human/client.js",
@@ -4032,8 +4032,8 @@
     },
     {
       "path": "scripts/verify-dialogue.mjs",
-      "bytes": 134143,
-      "sha256": "f8305c5e3da56dbf73cc9c357600cc4a706e861b3dfd27d01968cf5de1eb9b74"
+      "bytes": 135710,
+      "sha256": "9ee686ea25c0947cdfb2f9bab41dfb241d31eb120adee33dcad32d7bd8e39321"
     },
     {
       "path": "scripts/verify-experience-pack.mjs",

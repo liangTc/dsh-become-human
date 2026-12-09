@@ -82,7 +82,13 @@ function styleRepairMessages(data,reply,issues,personReading=false,socialText){
  const messages=[{role:'system',content:[{type:'text',text:casualChatPolicy+'\n'+policy}]},{role:'user',content:[{type:'text',text:JSON.stringify(packet)}]}],bytes=Buffer.byteLength(JSON.stringify(messages));
  Object.defineProperty(messages,'contextReport',{value:{version:1,kind:'conversation-style-repair',lane:'conversation-style-repair',time:Date.now(),estimatedInput:bytes,required:bytes,inputBytes:bytes,budget:null,scope,localInputLimit:false},enumerable:false});return messages;
 }
-const parse=text=>{try{return JSON.parse(text.trim().replace(/^```(?:json)?\s*/iu,'').replace(/\s*```$/u,''));}catch{return undefined;}};
+function parseDialogueEnvelope(text){
+  const body=text.trim();
+  // A bare number, boolean or null can be the entire user-facing answer.
+  // Parse only potential envelopes so the original spelling and precision survive review.
+  if(!/^(?:[\[{"]|```)/u.test(body))return undefined;
+  try{return JSON.parse(body.replace(/^```(?:json)?\s*/iu,'').replace(/\s*```$/u,''));}catch{return undefined;}
+}
 const inputErrors=new Set(['MODEL_IMAGE_INPUT_UNSUPPORTED','MODEL_IMAGE_CAPABILITY_UNKNOWN','IMAGE_INPUT_UNSUPPORTED','IMAGE_NOT_FOUND','IMAGE_SOURCE_UNAVAILABLE','INVALID_IMAGE_REFERENCE','IMAGE_OWNERSHIP_REQUIRED']);
 const localInputFailure=code=>({rid:randomUUID(),localMessageId:randomUUID(),provider:'local-image-input',model:'command',reasoningChars:0,inputFailure:true,text:['MODEL_IMAGE_INPUT_UNSUPPORTED','MODEL_IMAGE_CAPABILITY_UNKNOWN','IMAGE_INPUT_UNSUPPORTED'].includes(code)?'当前对话模型还未确认支持看图片。请在模型设置里选择支持图片的模型，再发给我。':'这张图片暂时无法读取，请重新添加后再发送。'});
 
@@ -127,7 +133,7 @@ export function choiceDialogueRequest(send){
       let reviewData=JSON.parse(textOf(messages[1])),styleRepair=false,styleReadings,styleLearningFeedback;
       const repaired={protocol:false,conversation:false};let blockingReviewRejected=false;
       for(let pass=0;pass<3;pass++){
-        const response=await request(agent,signal,{...options,...(styleRepair?{purpose:'conversation-style-repair'}:{}),messages}),parsed=parse(response.text);
+        const response=await request(agent,signal,{...options,...(styleRepair?{purpose:'conversation-style-repair'}:{}),messages}),parsed=parseDialogueEnvelope(response.text);
         // Even malformed action output belongs to the bounded routing repair.
         // Do not review it as speech or rewrite it into an unexecuted promise.
         const forbiddenStyleOutput=styleRepair&&(protocol(parsed)||requestedCapability(response.text)||requestedBoard(response.text)||parsed!==undefined&&(!plain(parsed)||Object.keys(parsed).some(key=>key!=='reply')));
