@@ -16,6 +16,7 @@ import {HumanClient,apply as applyClient} from ${JSON.stringify(path.join(web,'n
 import {ReviewStatus} from ${JSON.stringify(path.join(web,'native-development.tsx'))};
 import {GoalRevision} from ${JSON.stringify(path.join(web,'native-goals.tsx'))};
 import Onboarding from ${JSON.stringify(path.join(web,'native-onboarding.tsx'))};
+import WorkObservation from ${JSON.stringify(path.join(web,'native-work-observation.tsx'))};
 import theme from ${JSON.stringify(path.join(web,'native-theme.css'))};
 import styles from ${JSON.stringify(path.join(web,'native-management.css'))};
 const originalRequirement='逐行统计日志。\\n必须返回 {counts:{INFO:1,WARN:0,ERROR:0},ignored:0}，保留大写键名。';
@@ -45,13 +46,24 @@ function FirstRun(){
  if(!location.search.includes('legacy'))setup.defaultRoute=location.search.includes('unavailable')?null:{provider:'fixture',model:defaultModel};
  return <Onboarding ui={ui} busy={false} s={{setup}} api={{run:fn=>fn(),control:command=>{window.actions.push(command);if(command.op==='setup-refresh')setDefaultModel(current=>current==='a'?'b':'a');}}}/>;
 }
+function DirectorySettings(){
+ let settings={enabled:false,revision:0,directories:[]};
+ const workApi={read:async()=>({settings:{...settings}}),control:async command=>{
+   window.actions.push(command);
+   settings={...command.settings,revision:settings.revision+1};
+ },run:fn=>fn()};
+ return <WorkObservation api={workApi} s={{sessionId:'work',desired:'paused'}} busy={false} ui={ui} bridge={{sessionReadEnabled:false}}/>;
+}
 function settingsPanel(){
- const state={sessionId:'quiet-hours-fixture',desired:'running',management:{revision:1,profile:{name:'测试人物'}},autonomy:{settings:{quietStart:22,quietEnd:8,enabled:true,proactiveEnabled:false,quotaEnabled:false,wakeIntervalMs:600000,timeZoneOffsetMinutes:0}}};
+ const state={sessionId:'existing-human',desired:'running',management:{revision:1,profile:{name:'测试人物',ownerName:'小齐'}},autonomy:{settings:{quietStart:22,quietEnd:8,enabled:true,proactiveEnabled:false,quotaEnabled:false,wakeIntervalMs:600000,timeZoneOffsetMinutes:0}}};
  let Panel,client;
  const connection={rpc:{call:async(_path,_name,{method,payload})=>{
   if(method==='control'){
-   if(payload.op!=='configuration-save'||payload.command.op!=='autonomy-configure'||payload.command.expectedRevision!==state.management.revision)throw Error('UNEXPECTED_SETTING_WRITE');
-   window.actions.push(payload);state.autonomy.settings=payload.command.settings;state.management.revision++;
+   if(payload.op!=='configuration-save'||payload.command.expectedRevision!==state.management.revision)throw Error('UNEXPECTED_SETTING_WRITE');
+   if(payload.command.op==='autonomy-configure')state.autonomy.settings=payload.command.settings;
+   else if(payload.command.op==='profile-save')state.management.profile=payload.command.profile;
+   else throw Error('UNEXPECTED_SETTING_WRITE');
+   window.actions.push(payload);state.management.revision++;
   }
   return {ok:true,value:structuredClone(state)};
  }}};
@@ -60,7 +72,7 @@ function settingsPanel(){
  const useHuman=()=>React.useSyncExternalStore(client.subscribe,client.getSnapshot);
  return <Panel api={client} useHuman={useHuman}/>;
 }
-createRoot(document.getElementById('root')).render(location.search.includes('humanSetting=autonomy')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
+createRoot(document.getElementById('root')).render(location.search==='?directories'?<DirectorySettings/>:location.search.includes('humanSetting=')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
 const entry=path.join(dir,'fixture.tsx');await fs.writeFile(entry,fixture);
 const output=await require('esbuild').build({entryPoints:[entry],bundle:true,format:'iife',platform:'browser',write:false,loader:{'.css':'text','.png':'dataurl'},alias:{react:uiRequire.resolve('react'),'react-dom/client':uiRequire.resolve('react-dom/client'),'react-dom':uiRequire.resolve('react-dom')},logLevel:'silent'});
 const html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Personal Agent UI QA</title></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>';
@@ -89,6 +101,43 @@ try{
  await check('A saved pre-upgrade wizard still displays its chosen persona',async()=>{
   await page.getByText('御姐知秋',{exact:true}).waitFor();
   await page.getByRole('button',{name:'继续创建并启动'}).waitFor();
+ });
+ await page.goto(url+'?setup');
+ await check('Work assistant can be selected at first run without granting observation',async()=>{
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.locator('input[value="work-assistant"]').check();
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByText(/创建后到“设置 → 工具连接 → 工作观察”/).waitFor();
+  await page.getByRole('button',{name:'创建并启动'}).click();
+  const writes=await page.evaluate(()=>window.actions);
+  assert.equal(writes.length,1);assert.equal(writes[0].personaPreset,'work-assistant');
+  assert.equal(writes[0].startAutonomy,false);assert.equal('directories' in writes[0],false);
+ });
+ await page.goto(url+'?directories');
+ await check('Directory observation can grant and withdraw a root independently of DSH session reads',async()=>{
+  const directories=page.getByRole('textbox',{name:'允许观察的工作目录'}),save=page.getByRole('button',{name:'保存工作观察',exact:true});
+  await page.getByRole('checkbox',{name:'开启工作观察',exact:true}).check();
+  await directories.fill('/work/alpha\n/work/beta');
+  await save.click();await page.waitForFunction(()=>window.actions.length===1);
+  await directories.fill('/work/beta');
+  await save.click();await page.waitForFunction(()=>window.actions.length===2);
+  assert.deepEqual(await page.evaluate(()=>window.actions.map(row=>[row.op,row.expectedRevision,row.settings.directories])),[
+    ['work-observation-configure',0,['/work/alpha','/work/beta']],['work-observation-configure',1,['/work/beta']]]);
+ });
+ await page.goto(url+'?humanView=settings&humanSetting=persona');
+ await check('Switching an existing profile preserves owner settings and opens work configuration separately',async()=>{
+  await page.getByRole('combobox',{name:'人物预设',exact:true}).selectOption('work-assistant');
+  assert.equal(await page.evaluate(()=>window.actions.length),0);
+  await page.getByRole('button',{name:'保存设置',exact:true}).click();
+  const next=page.getByRole('button',{name:'设置工作观察范围'});
+  await next.waitFor();
+  const writes=await page.evaluate(()=>window.actions);
+  assert.equal(writes.length,1);assert.equal(writes[0].command.op,'profile-save');
+  assert.equal(writes[0].command.profile.ownerName,'小齐');
+  assert.equal(writes[0].command.profile.name,'工作助手');
+  await page.screenshot({path:path.join(dir,'work-assistant.png')});
+  await next.click();
+  await page.waitForURL(/humanSetting=capability/);
  });
  await page.goto(url+'?unavailable');
  await check('An explicitly unavailable host default waits for the user to pick another route',async()=>{

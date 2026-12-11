@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import net from 'node:net';
-import {protectKey} from './dpapi.mjs';
+import {protectKey,keyBackend} from './dpapi.mjs';
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {quotaView,quotaAllows} from './quota.mjs';
@@ -16,8 +16,8 @@ export class SafetyLedger {
   static async open(root){const ledger=new SafetyLedger(path.resolve(root));await ledger.init();return ledger;}
   constructor(root){this.root=root;this.rows=[];this.blocked=false;}
   async init(){
-    await fs.mkdir(this.root,{recursive:true});if(await fs.realpath(this.root)!==this.root)throw new Error('LINKED_CONTROL_ROOT');
-    const keyFile=path.join(this.root,'key.dpapi'),anchorFile=path.join(this.root,'anchor.json'),dbFile=path.join(this.root,'control.sqlite');
+    await fs.mkdir(this.root,{recursive:true,mode:0o700});if(await fs.realpath(this.root)!==this.root)throw new Error('LINKED_CONTROL_ROOT');
+    const keyFile=path.join(this.root,process.platform==='win32'?'key.dpapi':'control-key.sealed'),anchorFile=path.join(this.root,'anchor.json'),dbFile=path.join(this.root,'control.sqlite');
     let anchor;try{anchor=JSON.parse(await fs.readFile(anchorFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('BLOCKED_CONTROL_HISTORY');}
     let sealed;try{sealed=await fs.readFile(keyFile,'utf8');}catch(e){if(e.code!=='ENOENT'||anchor)throw new Error('BLOCKED_CONTROL_KEY');sealed=await protect('protect',randomBytes(32).toString('hex'));await atomic(keyFile,sealed);}
     this.key=Buffer.from(await protect('unprotect',sealed),'hex');if(this.key.length!==32)throw new Error('BLOCKED_CONTROL_KEY');
@@ -141,7 +141,7 @@ export class SafetyLedger {
     const row=this.appendSync(id,kind,data);try{await this.anchor();}catch{this.blocked=true;throw new Error('CONTROL_ANCHOR_FAILED');}return row;
   }
   applied(id){this.db.prepare("UPDATE instruction SET phase='applied' WHERE id=?").run(id);this.reload();}
-  status(){return {knowledgeStoreId:this.id,keyBackend:'Windows DPAPI',controlSeq:this.rows.length,verified:!this.blocked,rollbackDetection:'business rollback detected; whole independent safety store rollback needs an external anchor'};}
+  status(){return {knowledgeStoreId:this.id,keyBackend,controlSeq:this.rows.length,verified:!this.blocked,rollbackDetection:'business rollback detected; whole independent safety store rollback needs an external anchor'};}
   close(){this.db?.exec('PRAGMA wal_checkpoint(TRUNCATE)');this.db?.close();}
 }
 // Recent DSH releases own the JSONL class and its tracker inside a Cordis

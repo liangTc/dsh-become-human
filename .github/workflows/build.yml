@@ -4,12 +4,33 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'verify/work-assistant-posix-*']
 
 permissions:
   contents: read
 
 jobs:
+  posix-web:
+    name: DSH Web on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global pnpm@11.28.5
+      - run: npm ci --prefix plugins/become-human-web
+      - run: npm run build
+      - run: node --import ./scripts/test-dependencies.mjs scripts/verify-platform-key.mjs
+      - run: node --import ./scripts/test-dependencies.mjs scripts/verify-work-directories.mjs
+      - run: npm run release:package
+      - name: Install and reopen Human with the real Web host and a local model fixture
+        run: node scripts/verify-release-install.mjs --tgz dist/packages/dsh-become-human-web-*.tgz --mode fresh --output .dsh-verify/posix-install
   build:
     runs-on: windows-latest
     steps:

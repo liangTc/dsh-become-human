@@ -1,9 +1,10 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {sessionGrantIds} from './session-grants.mjs';
 import {retrievalTerms} from './knowledge-signals.mjs';
+import {directoryGrants,scanWorkDirectories} from './work-directories.mjs';
 
 const DAY=86400000;
-const defaults=Object.freeze({enabled:false,intervalMs:600000,retentionDays:14,maxSessionsPerCheck:3,maxMessagesPerSession:20});
+const defaults=Object.freeze({enabled:false,intervalMs:600000,retentionDays:14,maxSessionsPerCheck:3,maxMessagesPerSession:20,directories:Object.freeze([])});
 const categories=new Set(['progress','decision','blocker','todo']);
 const plain=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const parse=x=>{try{return JSON.parse(x);}catch{return null;}};
@@ -70,10 +71,36 @@ export class WorkObservation {
   stamp(agent){const at=this.now(agent);this.journal.put(agent,'workObservationHighWater',at);return at;}
   bump(agent){this.journal.put(agent,'workObservationRevision',this.journal.value(agent,'workObservationRevision',0)+1);}
   audit(agent,kind,data){this.journal.audit(agent,'work-observation-'+kind,data);}
-  settings(agent){
+  signedPolicy(agent){
     this.admitted(agent);let latest=null;
     for(const row of this.journal.safety?.rows??[]){if(row.kind!=='human-work-observation-policy')continue;const data=typeof row.data==='string'?parse(row.data):row.data;if(data?.agent===agent&&integer(data.revision,1,Number.MAX_SAFE_INTEGER)&&plain(data.settings)&&(!latest||data.revision>latest.revision))latest=data;}
+    return latest;
+  }
+  settings(agent){
+    const latest=this.signedPolicy(agent);
     return {revision:latest?.revision??0,...defaults,...(latest?.settings??{})};
+  }
+  directoryState(agent,settings){
+    const state=this.journal.value(agent,'workDirectorySnapshot',null);
+    return settings.enabled&&state?.revision===settings.revision?state:{baselines:[],events:[],issues:[],checkedAt:null};
+  }
+  directoryActivity(agent,settings=this.settings(agent)){
+    const {events,issues,checkedAt}=this.directoryState(agent,settings);
+    const oldest=this.now(agent)-settings.retentionDays*DAY;
+    return {events:events.filter(event=>event.observedAt>=oldest&&settings.directories.includes(event.root)),issues,checkedAt};
+  }
+  async scanDirectories(agent,settings,signal,valid){
+    if(!settings.directories.length)return 0;
+    const grants=this.signedPolicy(agent)?.directoryGrants??[];
+    const state=await scanWorkDirectories(grants,this.directoryState(agent,settings),this.now(agent),signal);
+    valid();
+    this.journal.put(agent,'workDirectorySnapshot',{...state,revision:settings.revision});
+    this.bump(agent);
+    return state.changes;
+  }
+  directoryRecord(event){
+    const label={added:'新增',modified:'修改',removed:'移除'}[event.kind];
+    return {id:event.id,version:1,exists:true,valid:true,category:'progress',role:'filesystem',time:event.observedAt,observedAt:event.observedAt,text:label+'文件 '+event.relativePath,ownerFact:false,refs:[{type:'work-directory-entry',root:event.root,relativePath:event.relativePath,change:event.kind}]};
   }
   configure(agent,input,expectedRevision){
     this.admitted(agent);const previous=this.configurationQueues.get(agent)??Promise.resolve();
@@ -83,8 +110,11 @@ export class WorkObservation {
       const next={...old,...input};
       if(typeof next.enabled!=='boolean'||!integer(next.intervalMs,60000,DAY)||!integer(next.retentionDays,1,365)||!integer(next.maxSessionsPerCheck,1,10)||!integer(next.maxMessagesPerSession,1,30))fail('INVALID_WORK_OBSERVATION_SETTINGS');
       const {revision,...settings}=next,newRevision=revision+1;
+      const grants=await directoryGrants(settings.directories,this.signedPolicy(agent)?.directoryGrants);
+      settings.directories=grants.map(grant=>grant.root);
       if(typeof this.journal.safety?.prepare!=='function')fail('WORK_OBSERVATION_SIGNED_POLICY_REQUIRED');
-      await this.journal.safety.prepare('work-observation-policy:'+randomUUID(),'human-work-observation-policy',{agent,revision:newRevision,settings});
+      await this.journal.safety.prepare('work-observation-policy:'+randomUUID(),'human-work-observation-policy',{agent,revision:newRevision,settings,directoryGrants:grants});
+      this.journal.put(agent,'workDirectorySnapshot',null);
       this.journal.transaction(()=>{this.stamp(agent);this.bump(agent);this.audit(agent,'policy-changed',{revision:newRevision,settings});});
       return this.settings(agent);
     });
@@ -123,16 +153,20 @@ export class WorkObservation {
     const data=parse(row.data),annotation=parse(row.annotation);
     return {id:row.id,exists:true,version:row.version,status:row.status,valid:true,category:row.category,text:row.quote,role:data.role,sessionId:row.session,seq:data.seq,time:data.time,observedAt:row.created,expiresAt:row.expires,annotation:annotation?.text??'',ownerAnnotation:annotation??null,classificationIsInference:true,ownerFact:false,refs:[{type:'dsh-work-source',sessionId:row.session,seq:data.seq,role:data.role,time:data.time,hash:data.sourceHash,quoteHash:data.quoteHash,start:data.start,end:data.end,partial:false}],source:{versionKey:row.source_version_key,prefixDigest:data.prefixDigest,unitId:data.unitId,sourceHash:data.sourceHash,quoteHash:data.quoteHash,partial:false}};
   }
-  get(agent,id){this.admitted(agent);if(typeof id!=='string'||id.length>160)fail('INVALID_WORK_OBSERVATION_RECORD');const row=this.db.prepare('SELECT * FROM human_work_observation_memory WHERE agent=? AND id=?').get(agent,id);return row?this.record(agent,row):{id,exists:false,version:0,status:'missing',valid:false,text:'',annotation:'',invalidReason:'NOT_FOUND'};}
+  get(agent,id){this.admitted(agent);if(typeof id!=='string'||id.length>160)fail('INVALID_WORK_OBSERVATION_RECORD');
+    if(id.startsWith('dir-')){const event=this.directoryActivity(agent).events.find(item=>item.id===id);if(event)return this.directoryRecord(event);}
+    const row=this.db.prepare('SELECT * FROM human_work_observation_memory WHERE agent=? AND id=?').get(agent,id);return row?this.record(agent,row):{id,exists:false,version:0,status:'missing',valid:false,text:'',annotation:'',invalidReason:'NOT_FOUND'};}
   read(agent,{limit=30,offset=0}={}){
     this.admitted(agent);if(!integer(limit,1,100)||!integer(offset,0,1000000))fail('INVALID_WORK_OBSERVATION_PAGE');
     const rows=this.db.prepare('SELECT * FROM human_work_observation_memory WHERE agent=? ORDER BY created DESC,id LIMIT ? OFFSET ?').all(agent,limit,offset),total=this.db.prepare('SELECT COUNT(*) AS n FROM human_work_observation_memory WHERE agent=?').get(agent).n;
     const cursors=this.db.prepare('SELECT * FROM human_work_observation_cursor WHERE agent=? ORDER BY updated DESC LIMIT 256').all(agent).filter(row=>this.allowed(agent,row.session)).map(row=>({sessionId:row.session,...this.cursor(agent,row.session)}));
     const faults=this.db.prepare('SELECT session,code,retry_at AS retryAt FROM human_work_observation_fault WHERE agent=? ORDER BY session').all(agent).filter(row=>this.allowed(agent,row.session));
-    return {settings:this.settings(agent),status:{...this.status(agent),heldSessions:faults.filter(row=>row.retryAt===null).length,deferredSessions:faults.filter(row=>row.retryAt!==null).length},cursors,memories:{items:rows.map(row=>this.record(agent,row)),total,hasMore:offset+rows.length<total},indicator:this.indicator(agent)};
+    return {settings:this.settings(agent),directoryActivity:this.directoryActivity(agent),status:{...this.status(agent),heldSessions:faults.filter(row=>row.retryAt===null).length,deferredSessions:faults.filter(row=>row.retryAt!==null).length},cursors,memories:{items:rows.map(row=>this.record(agent,row)),total,hasMore:offset+rows.length<total},indicator:this.indicator(agent)};
   }
   context(agent,{query='',limit=3}={}){
-    this.admitted(agent);if(typeof query!=='string'||query.length>2000||!integer(limit,0,6))fail('INVALID_WORK_OBSERVATION_QUERY');if(!this.settings(agent).enabled||!this.bridge(agent).sessionReadEnabled||limit===0)return [];
+    this.admitted(agent);if(typeof query!=='string'||query.length>2000||!integer(limit,0,6))fail('INVALID_WORK_OBSERVATION_QUERY');if(!this.settings(agent).enabled||limit===0)return [];
+    const directories=this.directoryActivity(agent).events.slice(0,limit).map(event=>this.directoryRecord(event));
+    if(!this.bridge(agent).sessionReadEnabled)return directories;
     const terms=retrievalTerms(query,{expand:false,limit:24}),rows=this.db.prepare("SELECT * FROM human_work_observation_memory WHERE agent=? AND status='active' ORDER BY created DESC,id LIMIT 500").all(agent).filter(row=>!this.validReason(agent,row));
     const ranked=rows.map(row=>({row,source:parse(row.data)??{},score:terms.filter(term=>row.quote.toLowerCase().includes(term)).length})).sort((a,b)=>b.score-a.score||b.row.created-a.row.created);
     const sessions=new Map(),newer=(a,b)=>!b||a.source.seq>b.source.seq||a.source.seq===b.source.seq&&a.row.created>b.row.created;
@@ -142,7 +176,10 @@ export class WorkObservation {
     // coexist: recency is not a claim that a blocker or decision was resolved.
     const updates=[...sessions.values()].map(group=>({score:group.score,item:group.user??group.latest})).sort((a,b)=>b.score-a.score||b.item.row.created-a.item.row.created||b.item.source.seq-a.item.source.seq),latest=updates[0]?.item;
     const selected=latest?[latest,...ranked.filter(item=>item.row.id!==latest.row.id)]:ranked;
-    return selected.slice(0,limit).map(({row})=>this.record(agent,row));
+    const records=selected.slice(0,limit).map(({row})=>this.record(agent,row));
+    if(!records.length)return directories;
+    if(directories.length&&limit>1)return [...records.slice(0,limit-1),directories[0]];
+    return records;
   }
   status(agent){return {revision:0,phase:'idle',held:false,lastCheckedAt:null,nextCheckAt:null,lastError:null,...this.journal.value(agent,'workObservationStatus',{})};}
   followupState(agent,subject){

@@ -3,6 +3,7 @@ import {HumanUpdater} from './human-update.mjs';
 import {HumanUpdateRuntime} from './human-update-runtime.mjs';
 import manifest from './package.json' with {type:'json'};
 import fs from 'node:fs/promises';
+import {constants} from 'node:fs';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import {getDshRuntimeVersion} from '@deepseek-ai/dsh-app-boot';
@@ -40,7 +41,15 @@ export async function apply(ctx,config){
   const bootstrapHome=process.env.BH_SERVICE_MANAGER_LOCK_HOME,bootstrapNonce=process.env.BH_SERVICE_MANAGER_LOCK_NONCE;delete process.env.BH_SERVICE_MANAGER_LOCK_HOME;delete process.env.BH_SERVICE_MANAGER_LOCK_NONCE;
   const managerLease=bootstrapHome===path.resolve(managerHome)&&bootstrapNonce?adoptRunningLock(managerHome,bootstrapNonce):acquireRunningLock(managerHome);let startupRuntime,startupRemote,startupIm,startupHost,startupExtensions,startupUpdater,startupDevelopment;
   try{
-  const root=path.join(managerHome,'become-human-manager');await fs.mkdir(root,{recursive:true});
+  const root=path.join(managerHome,'become-human-manager');await fs.mkdir(root,{recursive:true,mode:0o700});
+  if(process.platform!=='win32'){
+    const directory=await fs.open(root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+    try{
+      const stat=await directory.stat();
+      if(stat.uid!==process.getuid())throw Error('INVALID_MANAGER_HOME');
+      if((stat.mode&0o777)!==0o700)await directory.chmod(0o700);
+    }finally{await directory.close();}
+  }
   if(profile?.name&&profile.installAnchor&&profile.name!=='desktop')await rememberWebServiceHost(root,profile.name,profile.installAnchor);
   // Keep launch-time provenance private: flattened process.env may include
   // .env values that must not take precedence over managed credentials.
@@ -179,7 +188,12 @@ export async function apply(ctx,config){
   }});
   serve('/become-human','./runtime/panel.html','text/html',async html=>html.replace('</main>',(await fs.readFile(new URL('./remote-panel.html',import.meta.url),'utf8'))+'</main>').replace('</body>','<script src="/become-human-remote.js" defer></script></body>'));
   serve('/become-human-client.js','./runtime/client.js','text/javascript');serve('/become-human-remote.js','./remote-client.js','text/javascript');
-  if(profile?.name!=='desktop')await fs.writeFile(path.join(root,'launch.json'),JSON.stringify({url:ctx.connection.authenticatedUrl('http://127.0.0.1:'+ctx.webServer.port+'/')}));
+  if(profile?.name!=='desktop'){
+    const temporary=path.join(root,'launch-'+crypto.randomUUID()+'.tmp');
+    await fs.writeFile(temporary,JSON.stringify({url:ctx.connection.authenticatedUrl('http://127.0.0.1:'+ctx.webServer.port+'/')}),{mode:0o600,flag:'wx'});
+    try{await fs.rename(temporary,path.join(root,'launch.json'));}
+    finally{await fs.rm(temporary,{force:true});}
+  }
   ctx.effect(()=>async()=>{closing=true;clearTimeout(tick);if(runtime.runtimeLease)runtime.recordLifecycle('manager-shutdown-requested');await im.close();await operations.catch(error=>runtime.recordLifecycle('manager-control-failed-on-close',{code:safeOperationCode(error,'MANAGER_CONTROL_FAILED')}));await development.close();await updater.close();await extensions.close();await hostCapabilities.close();await remote.close();await runtime.close({preserveRun:true});releaseRunningLock(managerLease);});
   }catch(error){
     let stopped=true;for(const component of [startupDevelopment,startupUpdater,startupExtensions,startupHost,startupIm,startupRemote,startupRuntime])if(component)try{await component.close();}catch(closeError){stopped=false;startupRuntime?.recordLifecycle('manager-start-cleanup-failed',{code:safeOperationCode(closeError,'MANAGER_CLEANUP_FAILED')});}

@@ -6,7 +6,7 @@
 
 `0.7.0` 曾分别在 Windows Web 和 Desktop rc3、rc5 上验证首次安装、从 beta.45 升级、重启保全与界面操作。[历史验收记录](STABLE_RELEASE.md)
 
-## 支持范围
+## 0.7.2 正式版支持范围
 
 | 项目 | 当前要求 |
 | --- | --- |
@@ -24,6 +24,23 @@ Desktop 首次设置可选择宿主模型，退出并重新启动后回到原会
 安装流程是：**安装一个组合包 → 打开 Human 完成首次设置 → 创建并启动**。组合包已经包含后台代码；插件自动准备专用运行目录和内部 profile，复用宿主的 Node 与 DSH 启动后台，无需另装第二套 Human 程序。
 
 下载并保留与版本对应的 `.tgz` 与 SHA-256 文件。[0.7.2 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2)
+
+<a id="posix-source"></a>
+
+## 从源码试用 Linux 或 macOS Web
+
+在验证分支的源码根目录使用 Node.js 24。以下命令构建当前源码，并将新生成的组合包安装到独立的 DSH 数据目录。先在该 Web 宿主中配置模型，再打开 Human 完成首次设置。
+
+```sh
+export DSH_HOME="$HOME/.dsh-human-preview"
+npm ci --prefix plugins/become-human-web
+npm run build
+npm run release:package
+npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "$PWD/dist/packages/dsh-become-human-web-0.7.2.tgz"
+npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web
+```
+
+Linux 和 macOS 将保护本地数据所需的密钥保存在当前用户的 `~/.dsh-become-human-keys/wrapping.key`。目录权限为 `0700`，文件权限为 `0600`。恢复加密数据需要原账户中的这把密钥和原数据路径。Windows 继续使用 DPAPI。
 
 <a id="desktop-windows"></a>
 

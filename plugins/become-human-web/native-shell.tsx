@@ -38,7 +38,7 @@ export const settingsSections=[
  {id:'model',title:'模型与对话',group:'常用',description:'选择模型，调整聊天节奏。',keywords:'API 模型 对话 回复 分条 思考'},
  {id:'channel',title:'手机连接',group:'常用',description:'连接你的手机，与网页共享同一段对话。',keywords:'微信 IM 渠道 配对 绑定 手机'},
  {id:'memory',title:'记忆整理',group:'常用',description:'设置记忆整理、保留与上下文使用方式。',keywords:'记忆 整理 来源 搜索 学习 归档'},
- {id:'capability',title:'工具连接',group:'能力',description:'连接 MCP 和 DSH 会话，设置读取与操作权限。',keywords:'工具 能力 MCP DSH 会话 权限'},
+ {id:'capability',title:'工具连接',group:'能力',description:'管理 MCP 和 DSH 会话授权，设置工作目录与观察范围。',keywords:'工具 能力 MCP DSH 会话 权限 工作 目录 观察'},
  {id:'skills',title:'Skills 技能',group:'能力',description:'添加和管理可复用的方法与提示。',keywords:'skills skill 技能 导入 humanizer'},
  {id:'permission',title:'额外额度',group:'常用',description:'审批自主活动的额外额度申请，查看已有授权。',keywords:'授权 补额 token 轮次'},
  {id:'data',title:'数据与安全',group:'维护',description:'管理数据保留、导出和备份。',keywords:'数据 保留 备份 迁移 导出 删除 价格 费用'},
@@ -49,7 +49,7 @@ export const resourceSections=[
  {id:'reflections',title:'决策与反思',group:'人物与经历',description:'核对选择依据、任务结果和后续建议。',keywords:'结果 反思 决策 采纳 证据'},
 
  {id:'memories',title:'记忆库',group:'资料',description:'查看记住了什么，必要时修订或忘记。',keywords:'记忆 事实 交流 偏好'},
- {id:'work',title:'工作记忆',group:'资料',description:'查看从已授权 DSH 会话中提炼的工作线索。',keywords:'工作 观察 会话 进展 决策 待办'},
+ {id:'work',title:'工作记忆',group:'资料',description:'查看授权会话中的工作线索和指定目录的文件变动。',keywords:'工作 观察 会话 进展 决策 待办'},
  {id:'topics',title:'长期话题',group:'资料',description:'看看哪些话题正在持续关注。',keywords:'话题 兴趣 关注'},
  {id:'growth',title:'人物成长',group:'资料',description:'查看有依据的变化及历史，按需撤回。',keywords:'人格 偏移 关系 历史 选择'},
  {id:'organization',title:'整理结果',group:'资料',description:'查看摘要、归档与原记忆，需要时恢复。',keywords:'摘要 整理 记忆 冷热 来源'}

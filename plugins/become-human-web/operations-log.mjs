@@ -22,7 +22,7 @@ export function adoptRunningLock(root,nonce){
   if(current.pid!==process.pid||current.nonce!==nonce)throw new Error('RUNNING_STORE_LOCK_CHANGED');assertOfflineStoreUnlocked(root);return {file,pid:current.pid,nonce:current.nonce,at:current.at};
 }
 export function acquireRunningLock(root){
-  root=path.resolve(root);assertOfflineStoreUnlocked(root);fs.mkdirSync(root,{recursive:true});if(fs.realpathSync(root)!==root)throw new Error('LINKED_RUNTIME_HOME');
+  root=path.resolve(root);assertOfflineStoreUnlocked(root);fs.mkdirSync(root,{recursive:true,mode:0o700});if(fs.realpathSync(root)!==root)throw new Error('LINKED_RUNTIME_HOME');
   const file=path.join(root,'.human-running.lock');
   try{const previous=runningRecord(file);if(!pidAbsent(previous.pid))throw new Error('RUNNING_STORE_LOCKED');const current=runningRecord(file);if(current.pid!==previous.pid||current.nonce!==previous.nonce||!pidAbsent(current.pid))throw new Error('RUNNING_STORE_LOCKED');fs.unlinkSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
   const lease={file,pid:process.pid,nonce:crypto.randomUUID(),at:Date.now()};let fd;

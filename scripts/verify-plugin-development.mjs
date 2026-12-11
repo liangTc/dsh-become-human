@@ -180,6 +180,7 @@ await test('Host development grant uses explicit cwd, durable create-once and ge
 for(const [name,options,manifestChange,expected] of [
   ['non-npm archive layout',{prefix:''},{},'EXTENSION_ARCHIVE_INVALID'],
   ['uppercase local capability id',{source:pluginCode.replace("id:'measure'","id:'countLogLevels'")},{},'PLUGIN_REGISTRATION_INVALID'],
+  ['missing local capability id',{source:pluginCode.replace("id:'measure',",'')},{},'PLUGIN_REGISTRATION_INVALID'],
   ['invalid real capability schema',{source:pluginCode.replace("type:'string',maxLength:2000","type:'null'")},{},'INVALID_CAPABILITY_SCHEMA'],
   ['missing actual disposal',{source:pluginCode.replace('return ()=>p.dispose();','return ()=>{};')},{},'DEVELOPMENT_PLUGIN_DISPOSE_FAILED'],
   ['foreign patch entry',{patch:'- insert:\n    - id: human-extension.fixture\n      name: another-package\n'},{},'DEVELOPMENT_PACKAGE_PATCH_INVALID'],

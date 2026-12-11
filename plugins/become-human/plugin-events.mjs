@@ -8,6 +8,12 @@ const digest=x=>createHash('sha256').update(JSON.stringify(canonical(x))).digest
 const fail=code=>{throw Error(code);};
 export const pluginEventPolicy=Object.freeze({contractVersion:1,maxPayloadBytes:8192,maxPendingPerSource:64,maxRetainedPerAgent:2048,maxLifetimeMs:7*86400000,wakeCooldownMs:60000});
 
+export function encodePluginEventPayload(schema,value){
+  const encoded=JSON.stringify(validateCapabilityInput(schema,value));
+  if(Buffer.byteLength(encoded)>pluginEventPolicy.maxPayloadBytes)fail('PLUGIN_EVENT_TOO_LARGE');
+  return encoded;
+}
+
 export class PluginEvents {
   constructor(journal,{agentId,wake=()=>{},now=Date.now}={}){
     this.journal=journal;this.db=journal.db;this.agentId=agentId;this.wake=wake;this.now=now;this.sources=new Map();
@@ -32,8 +38,7 @@ export class PluginEvents {
   publish(agent,registration,event){
     const now=this.now(),p=pluginEventPolicy;
     if(!plain(event)||Object.keys(event).some(k=>!['key','occurredAt','expiresAt','payload'].includes(k))||typeof event.key!=='string'||!event.key.trim()||event.key.length>160||/[\u0000-\u001f]/.test(event.key)||!Number.isSafeInteger(event.occurredAt)||!Number.isSafeInteger(event.expiresAt)||event.occurredAt>now+60000||event.occurredAt<now-p.maxLifetimeMs||event.expiresAt<=now||event.expiresAt<=event.occurredAt||event.expiresAt>event.occurredAt+p.maxLifetimeMs)fail('INVALID_PLUGIN_EVENT');
-    const payload=validateCapabilityInput(registration.definition.inputSchema,event.payload);
-    const encoded=JSON.stringify(payload);if(Buffer.byteLength(encoded)>p.maxPayloadBytes)fail('PLUGIN_EVENT_TOO_LARGE');
+    const encoded=encodePluginEventPayload(registration.definition.inputSchema,event.payload);
     const source=registration.definition.source,fingerprint=registration.fingerprint,body={source,sourceVersion:registration.definition.version,fingerprint,origin:'external-plugin',untrusted:true,occurredAt:event.occurredAt,expiresAt:event.expiresAt,payload:JSON.parse(encoded)},hash=digest(body);
     let result;
     this.journal.transaction(()=>{

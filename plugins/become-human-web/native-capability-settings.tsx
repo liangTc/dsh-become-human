@@ -53,8 +53,8 @@ function CapabilityForm({api,s,busy,ui,server,onRefresh,readError}:any){
         {bridge.sessionWriteScope!=='all'&&<Field wide label="允许派发和取消任务的会话" hint="每行一个会话 ID。只填写你允许 Human 操作的目标，每次操作仍需批准。"><Text value={draft.writeSessionIds} rows={3} disabled={busy||!bridge.sessionWriteEnabled} placeholder="可操作的 DSH 会话 ID" onChange={(writeSessionIds:string)=>setDraft(previous=>({...previous,writeSessionIds}))}/></Field>}
       </div></details>
       <Check label="允许 Human 自主选择读取这些会话" disabled={busy||!bridge.sessionReadEnabled} value={['dsh-session-list','dsh-session-read'].every(id=>settings.autonomy?.toolIds?.includes(id))} onChange={(enabled:boolean)=>setDraft(previous=>({...previous,settings:{...previous.settings,autonomy:{toolIds:[...(previous.settings.autonomy?.toolIds??[]).filter((id:string)=>!['dsh-session-list','dsh-session-read'].includes(id)),...(enabled?['dsh-session-list','dsh-session-read']:[])]}}}))}/><p className="hn-help">与定期观察独立：允许选题器按当前需要读取，仍受上面的会话范围约束；不会自主启动其他会话的模型。</p>
-      <OptionalSection title="定期观察工作会话"><WorkObservation api={api} s={s} busy={busy} ui={ui} bridge={settingsOf(server).bridge} connectionDraft={dirty} connectionStale={stale}/></OptionalSection>
     </section>
+    <OptionalSection title="工作观察"><WorkObservation api={api} s={s} busy={busy} ui={ui} bridge={settingsOf(server).bridge} connectionDraft={dirty} connectionStale={stale}/></OptionalSection>
     {stale&&<Band>连接设置已被其他页面修改，当前草稿已保留。请放弃草稿并重新打开此分类，再基于最新范围修改。</Band>}
     <div className="hn-save"><div><strong>{dirty?'有未保存的连接设置':'设置仅作用于当前 Human'}</strong><p>{stale?'当前版本已过期，不能覆盖其他页面的新设置。':s.desired!=='paused'?'保存时会先暂停，完成后由你恢复运行。':'保存后仍保持暂停；可从右上角恢复运行。'}</p></div><div className="hn-row"><Button disabled={busy} onClick={onRefresh}>核对最新版本</Button>{dirty&&<Button onClick={section.reset}>放弃修改</Button>}<Button primary disabled={busy||readError||stale||!dirty} onClick={save}>{s.desired==='running'?'暂停并保存':'保存工具与连接'}</Button></div></div>
   </>;

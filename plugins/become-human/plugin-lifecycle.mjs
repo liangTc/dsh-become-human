@@ -1,11 +1,11 @@
 import {createHash} from 'node:crypto';
 import {scheduledRule,occurrence} from './scheduled-tasks.mjs';
 import {quietUntil} from './quiet-hours.mjs';
-import {pluginEventPolicy} from './plugin-events.mjs';
+import {encodePluginEventPayload,pluginEventPolicy} from './plugin-events.mjs';
 
 const ownerName=/^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]{0,120}$/;
 export const pluginResourceId=(owner,id)=>'p.'+hash(owner).slice(0,16)+':'+id;
-const localName=/^[a-z][a-z0-9.-]{0,47}$/;
+const localName=value=>typeof value==='string'&&/^[a-z][a-z0-9.-]{0,47}$/.test(value);
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const json=value=>{const text=JSON.stringify(value);if(text===undefined||Buffer.byteLength(text)>16384)throw Error('PLUGIN_HOOK_OUTPUT_INVALID');return JSON.parse(text);};
 const phases=new Set(['input','selection','result','feedback','memory','growth','delivery']);
@@ -30,10 +30,10 @@ export class HumanPlugins {
   }
   service(){return Object.freeze({contractVersion:1,resourceId:pluginResourceId,register:(owner,descriptor)=>this.register(owner,descriptor)});}
   register(owner,d){
-    if(!ownerName.test(owner)||this.entries.has(owner)||this.entries.size>=64||d?.version!==1||typeof d.title!=='string'||!d.title.trim()||d.title.length>64)throw Error('PLUGIN_REGISTRATION_INVALID');
+    if(typeof owner!=='string'||!ownerName.test(owner)||this.entries.has(owner)||this.entries.size>=64||d?.version!==1||typeof d.title!=='string'||!d.title.trim()||d.title.length>64)throw Error('PLUGIN_REGISTRATION_INVALID');
     const hooks=d.hooks??{};if(Object.entries(hooks).some(([phase,fn])=>!phases.has(phase)||typeof fn!=='function'))throw Error('PLUGIN_HOOK_INVALID');
     const entry={owner,title:d.title,description:String(d.description??'').slice(0,300),hooks,held:new Set(),cleanups:[],events:new Map(),schedules:[],counts:{},disposed:false};
-    const add=(kind,rows,register)=>{if(rows===undefined)return;if(!Array.isArray(rows)||rows.length>32)throw Error('PLUGIN_REGISTRATION_INVALID');entry.counts[kind]=rows.length;for(const row of rows){if(!localName.test(row.id))throw Error('PLUGIN_REGISTRATION_INVALID');const cleanup=register(row);entry.cleanups.push(typeof cleanup==='function'?cleanup:()=>cleanup.dispose());}};
+    const add=(kind,rows,register)=>{if(rows===undefined)return;if(!Array.isArray(rows)||rows.length>32)throw Error('PLUGIN_REGISTRATION_INVALID');entry.counts[kind]=rows.length;for(const row of rows){if(!localName(row?.id))throw Error('PLUGIN_REGISTRATION_INVALID');const cleanup=register(row);entry.cleanups.push(typeof cleanup==='function'?cleanup:()=>cleanup.dispose());}};
     const id=this.getSession();this.journal.assertAdmitted(id);
     try{
       this.journal.transaction(()=>{
@@ -45,7 +45,9 @@ export class HumanPlugins {
         if(d.learning){entry.cleanups.push(this.factory.learningPack.register(d.learning));entry.counts.workflows=1;}
         if(d.schedules!==undefined&&(!Array.isArray(d.schedules)||d.schedules.length>32))throw Error('PLUGIN_SCHEDULE_INVALID');
         for(const schedule of d.schedules??[]){
-          if(!localName.test(schedule.id)||entry.schedules.includes(schedule.id)||!entry.events.has(schedule.source))throw Error('PLUGIN_SCHEDULE_INVALID');
+          if(!localName(schedule?.id)||entry.schedules.includes(schedule.id)||!entry.events.has(schedule.source))throw Error('PLUGIN_SCHEDULE_INVALID');
+          const source=d.events.find(row=>row.id===schedule.source);
+          encodePluginEventPayload(source.descriptor.inputSchema,schedule.payload??{});
           const missedPolicy=schedule.missedPolicy===undefined?'latest':schedule.missedPolicy;
           if(!['latest','all'].includes(missedPolicy))throw Error('PLUGIN_SCHEDULE_INVALID');
           // Omit the default from the digest so existing clocks and one-shot

@@ -6,12 +6,17 @@ import {workObservationPolicy} from './work-observation.mjs';
 import {sessionScopeAvailable} from './session-grants.mjs';
 
 const observeId='observe-work-sessions',assistId='offer-work-assistance';
-const observeQuestion='检查已授权工作会话是否有值得保留的新进展。';
+const observeQuestion='检查授权工作来源中的新进展和目录变化。';
 const emptyInput={type:'object',properties:{},additionalProperties:false};
 const transientReads=new Set(['DSH_SESSION_READ_UNAVAILABLE','DSH_SESSION_CONTROLLER_UNAVAILABLE','HUMAN_SESSION_UNAVAILABLE','CAPABILITY_BRIDGE_UNAVAILABLE','CAPABILITY_BRIDGE_DISCONNECTED','CAPABILITY_BRIDGE_CLOSED','CAPABILITY_BRIDGE_TIMEOUT','CAPABILITY_BRIDGE_REQUEST_LIMIT']);
 const invisible=new Set(['DSH_SESSION_NOT_FOUND','DSH_SESSION_NOT_VISIBLE','CAPABILITY_SCOPE_DENIED']);
 const codeOf=error=>/^[A-Z_]{3,80}$/u.test(error?.code??error?.message)?error.code??error.message:'WORK_OBSERVATION_FAILED';
-const available=agent=>agent.factory.workObservation.settings(agent.id).enabled&&sessionScopeAvailable(agent.factory.tools.configuration(agent.id).bridge,false,agent.id);
+const hasSessions=agent=>sessionScopeAvailable(agent.factory.tools.configuration(agent.id).bridge,false,agent.id);
+const sessionsAvailable=agent=>agent.factory.workObservation.settings(agent.id).enabled&&hasSessions(agent);
+const available=agent=>{
+  const settings=agent.factory.workObservation.settings(agent.id);
+  return settings.enabled&&(settings.directories?.length>0||hasSessions(agent));
+};
 
 function modelInput(policy,input,report){
   const messages=[{role:'system',content:[{type:'text',text:policy}]},{role:'user',content:[{type:'text',text:JSON.stringify(input)}]}];
@@ -41,6 +46,12 @@ async function observeWork(agent,ctx,readHost){
   store.noteStatus(id,{phase:'reading'});
   let sessions=0,remembered=0,deferred=0,modelCalled=false;
   try{
+    const changes=settings.directories?.length?await store.scanDirectories(id,settings,ctx.signal,valid):0;
+    if(!hasSessions(agent)){
+      valid();
+      store.noteStatus(id,{phase:'waiting',lastCheckedAt:store.now(id),nextCheckAt:nextTime(),lastError:null,readSessions:0,remembered:0});
+      return {status:'completed',summary:'已检查工作目录，本次观察到 '+changes+' 项文件变化。'};
+    }
     const verifyOffset=journal.value(id,'workObservationVerifyOffset',0),tracked=store.trackedSessions(id,verifyOffset,65);
     const hint=store.pendingScan;
     const offset=hint?.agent===id&&hint.grant===bridge.revision&&hint.policy===settings.revision?hint.offset:journal.value(id,'workObservationScanOffset',0);
@@ -121,7 +132,7 @@ export function registerWorkObservationBehaviors(factory,{readHost=parentCapabil
   // This bounded probe runs only when the optional behavior made the admitted
   // selection ballot. No message bodies or source identifiers enter the vote.
   store.selectionHint=async(agent,task,signal)=>{
-    if(!task.checkpoint.opportunities?.some(row=>row.behaviorId===observeId)||!available(agent))return;
+    if(!task.checkpoint.opportunities?.some(row=>row.behaviorId===observeId)||!sessionsAvailable(agent))return;
     const id=agent.id,settings=store.settings(id),grant=factory.tools.configuration(id);
     if(store.status(id).held||store.status(id).nextCheckAt>store.now(id))return;
     const context={agent:id,policy:grant.bridge,policyRevision:grant.revision,observation:true};
@@ -145,12 +156,12 @@ export function registerWorkObservationBehaviors(factory,{readHost=parentCapabil
       signal.throwIfAborted(); // An unavailable hint leaves the ordinary opportunity intact.
     }
   };
-  factory.behaviors.register(observeId,{version:1,title:'观察授权工作会话',description:'检查授权范围中的增量消息，选取值得保留的原文及其出处。',inputSchema:emptyInput,available,
+  factory.behaviors.register(observeId,{version:1,title:'观察工作会话与目录',description:'检查已授权会话的新消息和指定工作目录的文件变化。',inputSchema:emptyInput,available,
     opportunities(agent,{now}){
       const state=factory.workObservation.status(agent.id);
       return !state.held&&(factory.journal.value(agent.id,'workObservationRequested',false)||now>=(state.nextCheckAt??0))?[{question:observeQuestion,input:{}}]:[];
     },execute:(agent,_input,ctx)=>observeWork(agent,ctx,readHost)});
-  factory.behaviors.register(assistId,{version:1,title:'提出工作协助事项',description:'判断一条仍有效的用户工作线索是否值得列为待确认事项，主人仍决定是否推进。',available,
+  factory.behaviors.register(assistId,{version:1,title:'提出工作协助事项',description:'判断一条仍有效的用户工作线索是否值得列为待确认事项，主人仍决定是否推进。',available:sessionsAvailable,
     inputSchema:{type:'object',properties:{recordId:{type:'string',maxLength:80}},required:['recordId'],additionalProperties:false},
     opportunities(agent){
       const item=store.assistanceCandidate(agent.id);

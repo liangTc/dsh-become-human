@@ -34,7 +34,7 @@ export async function verifyArchiveFiles(tgz,directory){
 }
 async function npxPackageManager(){
  for(const directory of (process.env.PATH??process.env.Path??'').split(path.delimiter)){
-  if(!directory)continue;const shim=path.join(directory,'pnpm.cmd');try{await fs.access(shim);}catch{continue;}
+  if(!directory)continue;const shim=path.join(directory,process.platform==='win32'?'pnpm.cmd':'pnpm');try{await fs.access(shim);}catch{continue;}
   // Record only the first executable resolution. A global shim earlier on PATH
   // must not be relabeled as the pinned npx package farther down the list.
   if(!directory.replaceAll('\\','/').includes('/_npx/'))return {kind:'unverified-system-path'};
@@ -49,7 +49,7 @@ export class ReleaseInstallHost {
   this.managerHome=path.join(home,...(exe?['become-human-desktop']:[]),'become-human-manager');
   this.calls=[];this.ownerText='安装升级验收 '+randomUUID();this.answer='已经收到这条安装验收消息。';this.provider='release-install-fixture';this.model='fixture-chat';
   const system=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(APPDATA|LOCALAPPDATA|USERPROFILE|TEMP|TMP|PATH|PATHEXT|SystemRoot|SystemDrive|ComSpec|WINDIR|ProgramData|ProgramFiles(\(x86\))?|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i.test(k)));
-  this.env={...system,...(exe?{ELECTRON_RUN_AS_NODE:'1'}:{}),DSH_HOME:home,CI:'true',DSH_TELEMETRY_ENABLED:'false',DSH_TELEMETRY_DISABLED:'1',BH_QA_SYNTHETIC_API_KEY:'isolated-fixture-only',PNPM_HOME:path.join(cache,'pnpm-home'),XDG_CACHE_HOME:path.join(cache,'metadata'),npm_config_cache:path.join(cache,'npm'),npm_config_registry:'https://registry.npmjs.org/'};
+  this.env={...system,...(process.platform!=='win32'?{HOME:home}:{}),...(exe?{ELECTRON_RUN_AS_NODE:'1'}:{}),DSH_HOME:home,CI:'true',DSH_TELEMETRY_ENABLED:'false',DSH_TELEMETRY_DISABLED:'1',BH_QA_SYNTHETIC_API_KEY:'isolated-fixture-only',PNPM_HOME:path.join(cache,'pnpm-home'),XDG_CACHE_HOME:path.join(cache,'metadata'),npm_config_cache:path.join(cache,'npm'),npm_config_registry:'https://registry.npmjs.org/'};
  }
  async prepare({existing=false}={}){
   await fs.mkdir(this.profile,{recursive:true});await fs.mkdir(this.cache,{recursive:true});
@@ -83,7 +83,7 @@ export class ReleaseInstallHost {
   if(run.workerPid){try{const current=JSON.parse(await fs.readFile(path.join(this.managerHome,'runtime-home/manager-process.json'),'utf8'));if(current.managerPid===run.child.pid&&Number.isSafeInteger(current.workerPid))run.workerPid=current.workerPid;}catch(error){if(error.code!=='ENOENT')metadataError=error;}}
   if(run.child.pid&&run.child.exitCode===null&&run.child.signalCode===null){
    if(run.child.connected)run.child.send(this.exe?{type:'shutdown'}:'shutdown',()=>{});
-   if(!await Promise.race([run.exit.then(()=>true),delay(12000,false,{ref:false})])){const killer=spawn('taskkill.exe',['/pid',String(run.child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});await once(killer,'exit');await run.exit;}
+   if(!await Promise.race([run.exit.then(()=>true),delay(12000,false,{ref:false})])){if(process.platform==='win32'){const killer=spawn('taskkill.exe',['/pid',String(run.child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});await once(killer,'exit');}else run.child.kill('SIGKILL');await run.exit;}
   }
   if(run.workerPid)await until(()=>{try{process.kill(run.workerPid,0);return false;}catch(error){if(error.code!=='ESRCH')throw error;return true;}},10000);
   if(metadataError)throw metadataError;
@@ -100,7 +100,8 @@ export class ReleaseInstallHost {
  async start(){
   const started=Date.now();let run,ready;
   if(this.exe){
-   const resources=path.join(path.dirname(this.exe),'resources'),runtime=path.join(resources,'app.asar/dsh'),support=path.join(resources,'runtime');
+   const resources=process.platform==='darwin'?path.resolve(path.dirname(this.exe),'../Resources'):path.join(path.dirname(this.exe),'resources');
+   const runtime=path.join(resources,'app.asar/dsh'),support=path.join(resources,'runtime');
    run=this.launch(['--expose-internals',path.join(runtime,'node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'),runtime,this.profile,path.join(support,'primary-runtime'),path.join(support,'primary-runtime/dependencies/pnpm/bin/pnpm.mjs'),path.join(support,'bin')],true);
    const messages=new Promise((resolve,reject)=>run.child.on('message',message=>{if(message?.type==='ready')resolve(new URL(message.url));if(message?.type==='fatal')reject(Error('Desktop fatal'));}));
    ready=await Promise.race([messages,run.exit.then(()=>{throw Error('Desktop exited '+run.tail);}),delay(90000,undefined,{ref:false}).then(()=>{throw Error('Desktop startup timed out');})]);
@@ -125,11 +126,11 @@ export class ReleaseInstallHost {
 }
 
 async function main(){
- const {values}=parseArgs({options:{tgz:{type:'string'},old:{type:'string'},exe:{type:'string'},'pnpm-js':{type:'string'},'cache-dir':{type:'string'},'home-parent':{type:'string'},output:{type:'string'},mode:{type:'string'},'baseline-only':{type:'boolean'}}});assert(values.tgz&&values.old,'--tgz and --old required');assert(!values.mode||['fresh','upgrade'].includes(values.mode),'--mode must be fresh or upgrade');
- const tgz=await fs.realpath(values.tgz),old=await fs.realpath(values.old),exe=values.exe?await fs.realpath(values.exe):undefined,pnpm=values['pnpm-js']?await fs.realpath(values['pnpm-js']):undefined;
+ const {values}=parseArgs({options:{tgz:{type:'string'},old:{type:'string'},exe:{type:'string'},'pnpm-js':{type:'string'},'cache-dir':{type:'string'},'home-parent':{type:'string'},output:{type:'string'},mode:{type:'string'},'baseline-only':{type:'boolean'}}});assert(values.tgz&&(values.mode==='fresh'&&!values['baseline-only']||values.old),'--tgz required; upgrade and baseline runs also require --old');assert(!values.mode||['fresh','upgrade'].includes(values.mode),'--mode must be fresh or upgrade');
+ const tgz=await fs.realpath(values.tgz),old=values.old?await fs.realpath(values.old):null,exe=values.exe?await fs.realpath(values.exe):undefined,pnpm=values['pnpm-js']?await fs.realpath(values['pnpm-js']):undefined;
  const evidence=path.resolve(values.output??path.join(repository,'.dsh-verify/stable-release/install',exe?'desktop':'web',String(Date.now())));await fs.mkdir(evidence,{recursive:true});
  const parent=path.resolve(values['home-parent']??os.tmpdir());await fs.mkdir(parent,{recursive:true});const root=await fs.mkdtemp(path.join(await fs.realpath(parent),'human-release-install-'));
- const report={startedAt:new Date().toISOString(),baselineOnly:!!values['baseline-only'],candidateSha256:sha(await fs.readFile(tgz)),previousSha256:sha(await fs.readFile(old)),platform:exe?'desktop':'web',exe,pnpm,root,realProviderCalls:0,phases:[],homes:[]};if(pnpm)report.packageManager={version:JSON.parse(await fs.readFile(path.resolve(pnpm,'../../package.json'),'utf8')).version,sha256:sha(await fs.readFile(pnpm)),kind:'isolated-node-js-cli'};
+ const report={startedAt:new Date().toISOString(),baselineOnly:!!values['baseline-only'],candidateSha256:sha(await fs.readFile(tgz)),previousSha256:old?sha(await fs.readFile(old)):null,platform:exe?'desktop':'web',exe,pnpm,root,realProviderCalls:0,phases:[],homes:[]};if(pnpm)report.packageManager={version:JSON.parse(await fs.readFile(path.resolve(pnpm,'../../package.json'),'utf8')).version,sha256:sha(await fs.readFile(pnpm)),kind:'isolated-node-js-cli'};
  if(!exe&&!pnpm)report.packageManager=await npxPackageManager();
  const record=async(name,value)=>{report.phases.push({name,...value});await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify(report,null,2));console.log(name,JSON.stringify(value));};
  await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify(report,null,2));

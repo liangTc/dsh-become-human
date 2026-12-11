@@ -29,11 +29,19 @@ export function extensionTarget(source){
   if(!m||!editable(m[1]))fail('EXTENSION_SOURCE_INVALID');return {kind:'registry',name:m[1],version:m[2],spec:source};
 }
 export async function runExtensionCli({entry,home,profile,args,signal}){
-  const env={};for(const key of ['PATH','Path','PATHEXT','SYSTEMROOT','SystemRoot','WINDIR','COMSPEC','ComSpec','TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA','HOME','HTTPS_PROXY','HTTP_PROXY','NO_PROXY'])if(process.env[key])env[key]=process.env[key];
+  const env={};for(const key of ['PATH','Path','PATHEXT','SYSTEMROOT','SystemRoot','WINDIR','COMSPEC','ComSpec','TEMP','TMP','TMPDIR','USERPROFILE','APPDATA','LOCALAPPDATA','HOME','HTTPS_PROXY','HTTP_PROXY','NO_PROXY'])if(process.env[key])env[key]=process.env[key];
   return new Promise((resolve,reject)=>{
     const launch=nodeChild(path.join(import.meta.dirname,'extension-worker.mjs'),[entry,home,profile,...args],env);
-    const child=spawn(process.execPath,launch.args,{env:launch.env,windowsHide:true,stdio:'ignore',shell:false});let aborted=false;
-    const abort=()=>{aborted=true;if(!child.pid)return;if(process.platform==='win32')execFile('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true},()=>{});else child.kill('SIGTERM');};
+    const posix=process.platform!=='win32';
+    const child=spawn(process.execPath,launch.args,{env:launch.env,windowsHide:true,stdio:'ignore',shell:false,detached:posix});let aborted=false;
+    const abort=()=>{
+      aborted=true;
+      if(!child.pid||child.exitCode!==null||child.signalCode!==null)return;
+      if(posix){
+        // The CLI starts its own package manager. Stop both before profile recovery.
+        try{process.kill(-child.pid,'SIGKILL');}catch(error){if(error.code!=='ESRCH')reject(error);}
+      }else execFile('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true},()=>{});
+    };
     signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
     child.once('error',()=>{signal?.removeEventListener('abort',abort);reject(Error('EXTENSION_CLI_START_FAILED'));});
     child.once('exit',code=>{signal?.removeEventListener('abort',abort);if(aborted)reject(Error('EXTENSION_INSTALL_INTERRUPTED'));else if(code!==0)reject(Error('EXTENSION_CLI_FAILED'));else resolve();});

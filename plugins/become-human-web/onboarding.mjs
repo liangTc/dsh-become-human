@@ -3,7 +3,7 @@ import path from 'node:path';
 import {readSourceModelConfiguration} from './supervisor.mjs';
 import {getPresetConfig} from './runtime/preset-config.mjs';
 import {defaultQuietHours,zoneOffsetMinutes} from './runtime/quiet-hours.mjs';
-import {supportedHostVersion,supportedHostDescription} from './runtime/dsh-compatibility.mjs';
+import {supportedHostVersion,supportedHostDescription,supportedPlatform} from './runtime/dsh-compatibility.mjs';
 
 const fail=code=>{throw new Error(code);};
 const profileName=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]+$/.test(value);
@@ -86,10 +86,10 @@ export class HumanOnboarding {
  constructor(root,runtimeVersion){this.root=root;this.filename=path.join(root,'setup.json');this.runtimeVersion=runtimeVersion;this.saved=null;this.error=null;this.models=[];this.defaultRoute=null;this.issues=[];this.resettable=false;}
  attach(runtime,control){this.runtime=runtime;this.controlRuntime=control;}
  get required(){return !this.legacy&&this.saved?.phase!=='complete';}
- get supported(){return !this.loadError&&process.platform==='win32'&&Number(process.versions.node.split('.')[0])>=24&&supportedHostVersion(this.hostProfile,this.runtimeVersion)&&this.issues.every(issue=>!['INVALID_SETUP_PATHS','INVALID_SETUP_PROFILE'].includes(issue.code));}
+ get supported(){return !this.loadError&&supportedPlatform(process.platform)&&Number(process.versions.node.split('.')[0])>=24&&supportedHostVersion(this.hostProfile,this.runtimeVersion)&&this.issues.every(issue=>!['INVALID_SETUP_PATHS','INVALID_SETUP_PROFILE'].includes(issue.code));}
  async refresh(){
   const issues=[];
-  if(process.platform!=='win32')issues.push({code:'UNSUPPORTED_KEY_PLATFORM',message:'当前完整运行模块需要 Windows。'});
+  if(!supportedPlatform(process.platform))issues.push({code:'UNSUPPORTED_KEY_PLATFORM',message:'此系统缺少受支持的本地密钥保护方式。'});
   if(Number(process.versions.node.split('.')[0])<24)issues.push({code:'UNSUPPORTED_NODE_VERSION',message:'请使用 Node.js 24 或以上版本启动 DSH。'});
   if(!supportedHostVersion(this.hostProfile,this.runtimeVersion))issues.push({code:'UNSUPPORTED_DSH_VERSION',message:'此插件支持 '+supportedHostDescription(this.hostProfile)+'。'});
   const c=this.config;

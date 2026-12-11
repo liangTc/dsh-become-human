@@ -1,4 +1,6 @@
 import {createRequire} from 'node:module';
+import {protectPosixKey} from './posix-key.mjs';
+export const keyBackend=process.platform==='win32'?'Windows DPAPI':'POSIX owner-only wrapping key (AES-256-GCM)';
 let api;
 function getApi(){
   if(process.platform!=='win32')throw new Error('UNSUPPORTED_KEY_PLATFORM');
@@ -10,6 +12,7 @@ function getApi(){
   api={koffi,protect:crypt.func('__stdcall','CryptProtectData','int32_t',args),unprotect:crypt.func('__stdcall','CryptUnprotectData','int32_t',args),free:kernel.func('__stdcall','LocalFree','void *',['void *'])};return api;
 }
 export function protectKey(operation,text){
+  if(process.platform==='linux'||process.platform==='darwin')return protectPosixKey(operation,text);
   const a=getApi(),input=Buffer.from(text,operation==='protect'?'hex':'base64'),out={};
   const ok=a[operation]({cbData:input.length,pbData:input},null,null,null,null,1,out);
   if(!ok)throw new Error('KEY_PROTECTION_FAILED');

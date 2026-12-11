@@ -5,6 +5,7 @@ import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypt
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {pathToFileURL} from 'node:url';
 import {protectKey} from './runtime/dpapi.mjs';
+import {posixKeyDirectory} from './runtime/posix-key.mjs';
 
 const MAX_BYTES=128*1024*1024;
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -21,10 +22,14 @@ async function capture(root,scope,files,counter,dir=root){for(const entry of awa
 
 export async function backupStore(options){
   const roots=rootsOf(options),destination=path.resolve(options.destination??'');if(!options.destination||Object.values(roots).some(r=>{const rel=path.relative(r,destination);return !rel||!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);}))fail('BACKUP_DESTINATION_OUTSIDE_HOMES_REQUIRED');
+  if(process.platform==='linux'||process.platform==='darwin'){
+    const keyDir=posixKeyDirectory();
+    if(Object.values(roots).some(r=>r===keyDir||keyDir.startsWith(r+path.sep)||r.startsWith(keyDir+path.sep)))fail('BACKUP_INCLUDES_ACCOUNT_KEY_DIRECTORY');
+  }
   const unlock=await lockHomes(roots,options.ports??[3090,3081]);let key;
   try{
     const files=[],counter={bytes:0};for(const [scope,root] of Object.entries(roots))await capture(root,scope,files,counter);
-    const header={format:'human-offline-backup-v1',createdAt:new Date().toISOString(),roots,files:files.length,bytes:counter.bytes,restoreScope:'Same Windows account and same absolute homes. Reinstall plugins separately. Not a portable cross-machine key migration.'};
+    const header={format:'human-offline-backup-v1',createdAt:new Date().toISOString(),roots,files:files.length,bytes:counter.bytes,restoreScope:'Original account protection key and same absolute homes. Reinstall plugins separately.'};
     key=randomBytes(32);const iv=randomBytes(12),wrappedKey=protectKey('protect',key.toString('hex')),cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(JSON.stringify(header)));const plaintext=gzipSync(Buffer.from(JSON.stringify(files))),encrypted=Buffer.concat([cipher.update(plaintext),cipher.final()]);plaintext.fill(0);
     const archive=Buffer.from(JSON.stringify({header,wrappedKey,iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),ciphertext:encrypted.toString('base64')}));const out=await fs.open(destination,'wx',0o600);try{await out.writeFile(archive);await out.sync();}finally{await out.close();}
     return {...header,destination,archiveSha256:sha(archive),encrypted:true};

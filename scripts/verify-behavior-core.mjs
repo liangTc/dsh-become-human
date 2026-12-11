@@ -618,6 +618,9 @@ await test('The new-session persona preset matches the runtime default; saved pe
   const catalog=JSON.parse(await fs.readFile(new URL('../plugins/become-human/presets/personas.json',import.meta.url),'utf8'));
   const base=extractPersonaConfig(f.f.autonomy.persona(f.id).profile);
   assert.deepEqual(getPresetConfig(catalog,DEFAULT_PERSONA_PRESET_ID,'persona'),base);
+  const work=getPresetConfig(catalog,'work-assistant','persona');
+  assert.equal(work.role,'遵从主人指令的个人工作助手');
+  assert.deepEqual(Object.keys(work).sort(),Object.keys(base).sort());
   const reordered={...catalog,presets:[...catalog.presets].reverse()};
   for(const {id,config} of listPresetCatalog(catalog,'persona'))assert.deepEqual(getPresetConfig(reordered,id,'persona'),config);
   const saved=getPresetConfig(catalog,'zhiqiu','persona');
