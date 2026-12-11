@@ -1,18 +1,18 @@
 # 安装与升级
 
-> 本页安装命令对应 Windows Web 和 Desktop 共用的 `0.7.2` 组合包。[0.7.2 发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2)
+> 本页安装命令对应 DSH Web 和 Desktop 共用的 `0.7.3` 组合包。[0.7.3 发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)
 
 [返回首页](../README.md) · [配置说明](CONFIGURATION.md) · [使用指南](USAGE.md) · [测试状态](TESTING_STATUS.md)
 
 `0.7.0` 曾分别在 Windows Web 和 Desktop rc3、rc5 上验证首次安装、从 beta.45 升级、重启保全与界面操作。[历史验收记录](STABLE_RELEASE.md)
 
-## 0.7.2 正式版支持范围
+## 0.7.3 正式版支持范围
 
 | 项目 | 当前要求 |
 | --- | --- |
-| 操作系统 | Windows；密钥保护使用 Windows DPAPI，Linux / macOS 尚未完成适配 |
+| 操作系统 | Web 支持 Windows、Linux 和 macOS，Desktop 支持 Windows 和 Apple Silicon Mac |
 | Node.js | Web 使用 Node.js 24 或更高版本，Desktop 使用应用自带的运行环境 |
-| DeepSeek Harness | 官方 Windows Desktop `0.2.2-rc.3` 或 `0.2.2-rc.5`，Windows Web `0.2.0-rc.2` |
+| DeepSeek Harness | Desktop `0.2.2-rc.3` 或 `0.2.2-rc.5`，Web `0.2.0-rc.2` |
 | DSH profile | Web 选择 `web`，Desktop 使用宿主提供的 `desktop` |
 | 安装单元 | `plugins/become-human-web` 生成的组合包 |
 | 模型 | 源 DSH profile 的兼容第三方模型或 DSH 原生 DeepSeek API Key 通道；原生全新安装整链待测 |
@@ -23,33 +23,29 @@ Desktop 首次设置可选择宿主模型，退出并重新启动后回到原会
 
 安装流程是：**安装一个组合包 → 打开 Human 完成首次设置 → 创建并启动**。组合包已经包含后台代码；插件自动准备专用运行目录和内部 profile，复用宿主的 Node 与 DSH 启动后台，无需另装第二套 Human 程序。
 
-下载并保留与版本对应的 `.tgz` 与 SHA-256 文件。[0.7.2 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2)
+下载并保留与版本对应的 `.tgz` 与 SHA-256 文件。[0.7.3 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)
 
 <a id="posix-source"></a>
 
-## 从源码试用 Linux 或 macOS Web
+## 在 Linux 或 macOS 安装 Web 版
 
-在验证分支的源码根目录使用 Node.js 24。以下命令构建当前源码，并将新生成的组合包安装到独立的 DSH 数据目录。先在该 Web 宿主中配置模型，再打开 Human 完成首次设置。
+在终端运行以下命令安装并启动 DSH Web。首次使用时，在宿主中配置模型，再打开 Human 完成首次设置。
 
 ```sh
-export DSH_HOME="$HOME/.dsh-human-preview"
-npm ci --prefix plugins/become-human-web
-npm run build
-npm run release:package
-npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "$PWD/dist/packages/dsh-become-human-web-0.7.2.tgz"
+npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@0.7.3 --registry=https://registry.npmjs.org/
 npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web
 ```
 
 Linux 和 macOS 将保护本地数据所需的密钥保存在当前用户的 `~/.dsh-become-human-keys/wrapping.key`。目录权限为 `0700`，文件权限为 `0600`。恢复加密数据需要原账户中的这把密钥和原数据路径。Windows 继续使用 DPAPI。
 
-Apple Silicon Desktop 用户可在宿主「插件 → 添加插件」中填入源码构建的 tgz 绝对路径。已验证官方 `0.2.2-rc.3` 和 `0.2.2-rc.5`。Linux 和 Intel Mac 的 Desktop 原生验收仍缺相应安装包。[平台测试记录](TESTING_STATUS.md)
+Apple Silicon Desktop 用户可在宿主「插件 → 添加插件」中填入 `dsh-become-human-web@0.7.3` 或下载好的 tgz 绝对路径。已验证官方 `0.2.2-rc.3` 和 `0.2.2-rc.5`。Linux 和 Intel Mac 的 Desktop 原生验收仍缺相应安装包。[平台测试记录](TESTING_STATUS.md)
 
 <a id="desktop-windows"></a>
 
-## 在 Windows Desktop 安装
+## 在 Windows 或 Apple Silicon Desktop 安装
 
 1. 在官方 DSH Desktop 的「关于」确认版本为 `0.2.2-rc.3` 或 `0.2.2-rc.5`，在宿主的模型设置中配置要使用的模型。
-2. 下载 `dsh-become-human-web-0.7.2.tgz`，并用同版 `.sha256` 核对文件。[安装包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz) · [SHA-256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz.sha256)
+2. 下载 `dsh-become-human-web-0.7.3.tgz`，并用同版 `.sha256` 核对文件。[安装包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.3/dsh-become-human-web-0.7.3.tgz) · [SHA-256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.3/dsh-become-human-web-0.7.3.tgz.sha256)
 3. 从 Desktop 左侧进入「插件 → 添加插件」，在「包名或地址」填入安装包的**绝对路径**，点击「安装」，再选择「立即启用」。若宿主提示重启，退出并重新打开 Desktop。
 4. 从左侧栏打开 **Human**，选择宿主模型并完成首次设置。Desktop 使用应用自带的 Electron/Node 和 DSH 启动独立后台。以后在 Desktop 的插件管理中更新。
 
@@ -59,7 +55,7 @@ Apple Silicon Desktop 用户可在宿主「插件 → 添加插件」中填入�
 
 ## 1. 准备 DSH Web 与模型
 
-在 PowerShell 中启动指定版本：
+在终端启动指定版本。
 
 ```powershell
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web
@@ -84,45 +80,47 @@ npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --packag
 
 ## 2. 获取安装包
 
-### 从 GitHub 发行包直接安装
+### 从 npm 安装
 
 停止要更新的 DSH 服务后执行（与下方 `.tgz` 方式二选一）：
 
 ```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz --registry=https://registry.npmjs.org/
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@0.7.3 --registry=https://registry.npmjs.org/
 ```
 
-安装后直接进入第 4 步启动与配置，无需重复安装本地包。示例从 GitHub 获取组合包，依赖使用 npm 官方仓库。
+安装后直接进入第 4 步启动与配置，无需重复安装本地包。组合包与依赖使用 npm 官方注册表。若宿主的发布等待期暂时拦截新版本，可使用下方的固定 Release 附件。
 
 <a id="使用预构建包推荐"></a>
 
 ### 使用预构建包
 
-从 [v0.7.2 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2) 下载以下两个附件，并保存到同一目录：
+从 [v0.7.3 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3) 下载以下两个附件，并保存到同一目录：
 
-- [dsh-become-human-web-0.7.2.tgz](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz)
-- [dsh-become-human-web-0.7.2.tgz.sha256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz.sha256)
+- [dsh-become-human-web-0.7.3.tgz](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.3/dsh-become-human-web-0.7.3.tgz)
+- [dsh-become-human-web-0.7.3.tgz.sha256](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.3/dsh-become-human-web-0.7.3.tgz.sha256)
 
 在该目录打开 PowerShell，校验后再安装：
 
 ```powershell
-$humanExpectedSha = ((Get-Content -LiteralPath './dsh-become-human-web-0.7.2.tgz.sha256' -Raw).Trim() -split '\s+')[0]
-$humanActualSha = (Get-FileHash -LiteralPath './dsh-become-human-web-0.7.2.tgz' -Algorithm SHA256).Hash
+$humanExpectedSha = ((Get-Content -LiteralPath './dsh-become-human-web-0.7.3.tgz.sha256' -Raw).Trim() -split '\s+')[0]
+$humanActualSha = (Get-FileHash -LiteralPath './dsh-become-human-web-0.7.3.tgz' -Algorithm SHA256).Hash
 if ($humanExpectedSha -notmatch '^[a-fA-F0-9]{64}$' -or $humanActualSha -ine $humanExpectedSha) {
   throw '安装包校验失败，请重新核对下载来源和文件。'
 }
 ```
 
+Linux 可使用 `sha256sum -c dsh-become-human-web-0.7.3.tgz.sha256` 核验，macOS 可使用 `shasum -a 256 -c dsh-become-human-web-0.7.3.tgz.sha256`。
+
 组合包包含 Web 插件、内部运行模块、构建产物、许可证与第三方声明。GitHub 自动生成的 Source code ZIP 与仓库源码缺少预构建 bundle，不能直接安装，也不能把源码 Git 地址当作预构建包来源。开发者需要先按下面步骤构建；发行方式见 [发布清单](PLUGIN_SUBMISSION.md)。
 
 ### 从源码构建
 
-下载或克隆 [liangTc/dsh-become-human](https://github.com/liangTc/dsh-become-human) 的 `main` 分支，进入仓库根目录。远程分支与本地开发源码可能不同步；构建前核对所下载版本的 `package.json` 和变更记录，请使用与目标版本一致的源码或组合包。
+下载或克隆发行标签 `v0.7.3`，进入仓库根目录。
 
 ```powershell
-git clone --branch main --single-branch https://github.com/liangTc/dsh-become-human.git
+git clone --branch v0.7.3 --single-branch https://github.com/liangTc/dsh-become-human.git
 cd dsh-become-human
-npm install --prefix plugins/become-human-web
+npm ci --prefix plugins/become-human-web
 npm run build --prefix plugins/become-human-web
 npm run release:package
 ```
@@ -131,7 +129,7 @@ npm run release:package
 
 定时规则产物随仓库提供，需要修改日历生成逻辑时，再按 [架构说明](ARCHITECTURE.md#开发与构建边界) 重新生成。`npm run release:source` 可另外导出干净源码，不会自动上传或发布。
 
-以上命令构建开发分支，不承诺与公开 Release 相同的验收状态。若需复现历史 beta.5 源码，可将克隆分支改为 `v0.7.0-beta.5`。不要混用不同版本的安装包和校验文件。
+构建其他版本时，使用对应发行标签，并核对对应版本的安装包及校验文件。
 
 可选行为包可以用 `npm run release:behaviors` 构建。产物为 `dsh-human-learning-0.2.1.tgz` 和 `dsh-human-experience-0.1.0.tgz` 及各自的 SHA-256 文件。校验后，在 **插件 → 安装与管理** 安装可信本地包。学习包从 0.2.0 起提供专属设置页，首次安装默认停用。需要学习时，分别启用该扩展和学习设置。包协议、信任边界和配置见[行为扩展 API](BEHAVIOR_API.md)。
 
@@ -140,7 +138,7 @@ npm run release:package
 在安装包所在目录执行，文件名替换为实际文件名：
 
 ```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add ./dsh-become-human-web-0.7.2.tgz
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add ./dsh-become-human-web-0.7.3.tgz
 ```
 
 这是 DSH 官方组合包安装路径，会更新 profile 的依赖与 bundle 列表。不要用普通 `npm install` 代替 profile 注册，也不要只复制 `manager.mjs`。[官方打包与安装说明](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish) 说明了 `.tgz`、本地目录和 profile 的区别。
@@ -154,7 +152,7 @@ npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --packag
 打开终端打印的认证地址，进入左侧 Human 入口。认证链接等同访问凭据，不要贴到 issue、截图或公开日志中。新安装会显示首次设置向导：
 
 1. **选择模型**：从宿主已有的兼容模型中选择，核对环境与凭据是否就绪。没有可用项时，先在 DSH 模型设置中补齐路由和凭据，再返回刷新。
-2. **人物与额度**　全新安装默认选择通用个人助手 Human，也可选择其他人物。选择自主额度、填写称呼，并确认时区与每天的安静时段。默认 22:00 至次日 08:00 暂停闲时自主循环。
+2. **人物与额度**　全新安装默认选择数字伙伴 Human，也可选择「个人工作助手」等内置人物。选择自主额度、填写称呼，并确认时区与每天的安静时段。默认 22:00 至次日 08:00 暂停闲时自主循环。
 3. **核对并创建**：检查选择后点击“创建并启动”。后台目录、内部 profile 和空闲回环端口自动准备，首次配置保存在插件管理的数据目录，无需编辑 YAML。
 
 首次自主活动默认关闭，创建后即可开始对话。想让 Human 自主活动时，在向导或设置中开启。自主学习另需安装并启用学习行为包，并开启学习设置。手机绑定可在创建后按需配置。
@@ -206,14 +204,14 @@ npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --packag
 
 卸载组合包可使用 DSH 插件页，或对应的 `dsh plugin --profile web remove dsh-become-human-web` 命令。卸载代码与删除私人数据是不同操作，数据需要在明确确认后另行处理。
 
-离线备份工具要求两个服务均停止，并明确指定实际管理端口与运行端口。0.7.2 发行包的加密备份只支持**同一 Windows 账户、相同绝对目录**恢复，不能当作跨机器迁移方案。移动机器时应重新安装和配置凭据；可导出的人物或额度 JSON 不包含完整历史或绑定密钥。
+离线备份工具要求两个服务均停止，并明确指定实际管理端口与运行端口。恢复加密备份需要原用户账户、原绝对目录及原保护密钥。移动机器时应重新安装和配置凭据；可导出的人物或额度 JSON 不包含完整历史或绑定密钥。
 
 ## 常见问题
 
 | 状态或错误 | 优先检查 |
 | --- | --- |
-| `UNSUPPORTED_DSH_VERSION` | 启动的 DSH 是否精确为 `0.2.0-rc.2` |
-| `UNSUPPORTED_KEY_PLATFORM` | 确认发行包与操作系统匹配。0.7.2 使用 Windows DPAPI，源码开发版另支持 Linux 与 macOS 的用户私有密钥 |
+| `UNSUPPORTED_DSH_VERSION` | 核对 Web 是否为 `0.2.0-rc.2`，Desktop 是否为 `0.2.2-rc.3` 或 `0.2.2-rc.5` |
+| `UNSUPPORTED_KEY_PLATFORM` | 确认发行包与操作系统匹配。Windows 使用 DPAPI，Linux 与 macOS 使用当前用户的私有密钥 |
 | `MODEL_ROUTE_REQUIRES_SETUP` | 是否已在源 DSH 中配置兼容的模型；`beta.5` 支持原生 DeepSeek API Key 与第三方模型 |
 | `MODEL_CREDENTIAL_REFERENCE_MISSING` / `MODEL_CREDENTIAL_MISSING` | 路由的 `apiKeyEnv` 引用及源凭据或环境变量是否可用；原生 DeepSeek 默认引用 `DEEPSEEK_API_KEY` |
 | `SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID` | 原生 DeepSeek API Key 配置是否包含不支持的内联密钥、headers 或无效模型字段；在 DSH 中修正后重新检查 |

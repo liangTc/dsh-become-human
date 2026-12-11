@@ -1,6 +1,6 @@
 {
   "name": "become-human-workspace",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "license": "Apache-2.0",
   "description": "A personal agent with persistent personality, memory and approved plugin development for DeepSeek Harness",

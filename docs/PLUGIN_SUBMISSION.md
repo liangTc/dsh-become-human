@@ -2,15 +2,21 @@
 
 [返回首页](../README.md) · [安装](INSTALLATION.md) · [架构](ARCHITECTURE.md)
 
-本页分别说明公开源码、Release 安装包、社区登记和自定义市场索引。社区登记不等于可安装索引，也不代表 DSH 官方背书。
+## 当前发行与 DSH Market
 
-当前公开安装包为 **`0.7.0-beta.5` 测试版本（Prerelease），尚未开发完成**。安装入口为 [固定版本 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0-beta.5)，其中提供 [组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.5/dsh-become-human-web-0.7.0-beta.5.tgz) 与 [SHA-256 校验文件](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.5/dsh-become-human-web-0.7.0-beta.5.tgz.sha256)。npm 包尚未发布；介绍页和社区条目继续保留测试状态。此前 beta.4 保留为历史发行。
+`dsh-become-human-web@0.7.3` 是 DSH Web 与 Desktop 共用的预构建插件。发行包、校验文件和安装范围见[发行页](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)与[安装指南](INSTALLATION.md)。
+
+DSH Market 使用 `awesome-dsh-plugin` 社区目录。向其 `data/plugins/` 提交中英文条目时，项目地址指向 `plugins/become-human-web` 子目录，安装来源可使用固定版本 Release 的 tgz。目录通过 npm 包的 `repository` 关联下载信息，插件目录的 `screenshots.json` 提供市场截图。条目由该目录维护者审核并合并。[市场发布指南](https://dshmarket.com/zh/guides/publish-a-plugin/) · [目录贡献规范](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+
+## 历史发布记录（beta.5 至 beta.28）
+
+本节记录时的公开安装包为 **`0.7.0-beta.5` 测试版本（Prerelease），尚未开发完成**。安装入口为 [固定版本 Release](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0-beta.5)，其中提供 [组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.5/dsh-become-human-web-0.7.0-beta.5.tgz) 与 [SHA-256 校验文件](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.0-beta.5/dsh-become-human-web-0.7.0-beta.5.tgz.sha256)。npm 包尚未发布；介绍页和社区条目继续保留测试状态。此前 beta.4 保留为历史发行。
 
 `main` 已推进至 **beta.28 开发源码**。核心收敛为事件选择、单线行动执行、结果反馈与成长；学习降为默认停用的独立行为包。新增行为扩展协议及 Web 安装、配置、启停、升级和恢复，并继续修复上下文、记忆归属与多余解释尾句。开发源码需要自行构建，尚无对应公开 Release，不能把 beta.5 下载说成包含这些能力。公开 beta.5 仍有首次创建 Human 的已知初始化问题；修复自 beta.6 起进入开发源码。有限真实对话、本地扩展生命周期和同机共享缓存的原生模型检查不代表长期自然交流、任意扩展或最终发行包干净安装通过。
 
 **`0.7.0-beta.5` 测试包**新增任务看板、统计、人格偏移与记忆整理、可配置 MCP 和 DSH 会话授权，以及 DSH 原生 DeepSeek API Key 适配。已有维护者 Windows 环境的构建、安装与启动记录；发布预构建包不扩大验证范围。原生通道的全新安装、实际凭据复用、后台首次启动及真实请求整链验证列入 [待测试清单](TESTING_STATUS.md)，不作为已验收能力宣传。原生适配不包含 DeepSeek 账号登录通道。
 
-## 提交 DSH Plugin Radar 社区登记
+## 历史 DSH Plugin Radar 社区登记
 
 本次登记目标为社区维护的 [AdamPlatin123/dsh-plugin-radar](https://github.com/AdamPlatin123/dsh-plugin-radar)，不是 DSH 官方商店。以其当前 [PLUGINS.md](https://github.com/AdamPlatin123/dsh-plugin-radar/blob/main/PLUGINS.md) 与 [README](https://github.com/AdamPlatin123/dsh-plugin-radar#readme) 为准：
 
@@ -51,15 +57,15 @@ PR 说明应注明实测限于 Windows 与 DSH `0.2.0-rc.2` 的 `web` profile：
 
 官方主仓库推荐插件仓库使用 `dsh-plugin` topic。[DeepSeek Harness 仓库](https://github.com/deepseek-ai/deepseek-harness)
 
-## 仓库信息与发布前待填写
+## 仓库与发行元数据
 
 目标仓库为 [liangTc/dsh-become-human](https://github.com/liangTc/dsh-become-human)，维护者为 [ltc（liangTc）](https://github.com/liangTc)。仓库及 package.json 的 repository、homepage、bugs 已按该地址配置。推送源码、发布安装包和部署市场索引是各自独立的步骤，以下发行信息仍需在实际发布时确认：
 
 - `https://github.com/liangTc/dsh-become-human`：项目仓库地址。
-- npm 包名与发布账户：确认 `dsh-become-human-web` 是否可用，或采用自有 scope；若改名需同步 patch、导出及内部链接。
+- npm 使用 `dsh-become-human-web`，发布时核对 `repository.directory` 为 `plugins/become-human-web`。
 - 核对 `package.json` 的公开元数据；原创代码署名保留 Become Human contributors，Git 提交使用维护者提供的身份。
 - Release tag、精确包版本、实际发布日期及完整 40 位 commit SHA。
-- 图标的正式托管地址；所有图片应使用脱敏内容。
+- 图标使用 `docs/assets/avatar-pixel-icon.png`。市场截图在 `plugins/become-human-web/screenshots.json` 中声明，发布前核对可见内容与安装版本。
 - 安全问题的联系渠道；不要填写不存在的邮箱或暗示平台官方支持。
 
 ## GitHub 公开仓库清单
@@ -98,7 +104,7 @@ title.en: Become Human
 description.zh: 为 DSH Web 增加统一人格、记忆、学习与主动行为的单会话 Agent。
 repository.url: https://github.com/liangTc/dsh-become-human
 repository.directory: plugins/become-human-web
-version: 目标安装包的精确版本（必须与该包 package.json 一致；当前公开测试包为 0.7.0-beta.5）
+version: 目标安装包的精确版本（必须与该包 package.json 一致）
 publishTimestamp: 实际发布时间的 Unix 秒
 source.type: git
 source.url: https://github.com/liangTc/dsh-become-human
@@ -111,7 +117,7 @@ engines.dsh: 0.2.0-rc.2
 
 字段结构以官方市场文档和索引校验器为准。DSH 主仓库提供参考生成器，可在其开发环境中从插件列表生成索引；本仓库不内置或伪造官方市场 manifest。提交到第三方插件集时，按该集维护者公开的准则操作，核对其是否支持带子目录的 Git bundle。
 
-## 推荐的公开描述
+## beta.5 历史提交简介
 
 > Become Human 是面向 DeepSeek Harness Web 的单会话自主 Agent 插件，围绕人格、记忆、学习、目标、定时任务与主动交流组织事件循环。Web 与一个本人绑定的 IM 渠道共享会话，独立运行模块负责调度、额度与审批。公开测试包 beta.5 增加任务看板、统计、人格偏移与记忆整理、MCP 自行接入、DSH 会话授权和原生 DeepSeek API Key 适配，完整新装与原生请求仍待测试。项目尚未开发完成，完整运行要求 Windows、Node.js 24+ 与 DSH 0.2.0-rc.2。
 

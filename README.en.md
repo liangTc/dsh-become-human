@@ -27,18 +27,16 @@ The host installs and manages plugins. New tools remain subject to authorization
 
 One log-processing plugin completed the full path from an owner request and approval to real-model development, testing, host installation, execution and restart. [Test records](docs/TESTING_STATUS.md)
 
-> **0.7.2** makes one more model call in the same turn if the first returns no visible reply. New sessions start with the neutral Human persona and use one expression guide for everyday chat. [Release notes](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2)
+> **0.7.3** adds a Personal Work Assistant that observes the DSH sessions and local work directories you select. Web supports Windows, Linux and macOS. Desktop supports Windows and Apple Silicon. [Release notes](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)
 
 ## Get started
 
-The development branch includes a Personal Work Assistant preset. Select it during setup and choose which DSH sessions and local work directories it can observe. See the [source installation guide for Linux and macOS Web](docs/INSTALLATION.md#posix-source).
+**Desktop** requires DSH `0.2.2-rc.3` or `0.2.2-rc.5`. Enter `dsh-become-human-web@0.7.3` or the absolute path to the downloaded tgz under **Plugins → Add plugin**, enable it and restart. [Prebuilt package](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.3/dsh-become-human-web-0.7.3.tgz)
 
-Windows DSH Desktop `0.2.2-rc.3 / rc.5`: download the [0.7.2 combined package](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz), enter its absolute path under **Plugins → Add plugin**, enable it and restart.
+**Web** requires DSH `0.2.0-rc.2` and Node.js 24+. Configure a model in the host, then run the following commands.
 
-Windows DSH Web `0.2.0-rc.2`, Node.js 24+: configure a model in the host. These installation and startup commands pin the tested pnpm `11.28.5` JavaScript CLI without changing global pnpm:
-
-```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz --registry=https://registry.npmjs.org/
+```sh
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@0.7.3 --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 

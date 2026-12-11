@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "package": "dsh-become-human-web",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "upstream": {
     "name": "dsh-im",
     "version": "4.39.0",
@@ -1960,7 +1960,7 @@
   },
   "client": {
     "file": "../im-client.js",
-    "sha256": "ce485022d14b87891eb404ba385c0c221faa71ac1a76d7d1231dc3a78ca8df66",
+    "sha256": "445e94ae2427a0a8dc4d15d2a533620b48fd9cdc95212eb130939d863fb06f91",
     "inputs": [
       {
         "file": "im/node_modules/semver/classes/semver.js",
