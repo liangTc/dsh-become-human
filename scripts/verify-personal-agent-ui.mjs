@@ -47,12 +47,15 @@ function FirstRun(){
  return <Onboarding ui={ui} busy={false} s={{setup}} api={{run:fn=>fn(),control:command=>{window.actions.push(command);if(command.op==='setup-refresh')setDefaultModel(current=>current==='a'?'b':'a');}}}/>;
 }
 function DirectorySettings(){
- let settings={enabled:false,revision:0,directories:[]};
- const workApi={read:async()=>({settings:{...settings}}),control:async command=>{
+ const run=new URLSearchParams(location.search).get('run');
+ let settings={enabled:!!run,revision:0,directories:run?['/work']:[]},phase=run==='running'?'queued':'idle';
+ const workApi={read:async()=>({settings:{...settings},status:{phase}}),control:async command=>{
    window.actions.push(command);
-   settings={...command.settings,revision:settings.revision+1};
- },run:fn=>fn()};
- return <WorkObservation api={workApi} s={{sessionId:'work',desired:'paused'}} busy={false} ui={ui} bridge={{sessionReadEnabled:false}}/>;
+   if(command.op==='work-observation-check')phase='queued';
+   else settings={...command.settings,revision:settings.revision+1};
+ },run:async(fn,message)=>{await fn();window.notice=message;}};
+ const s={sessionId:'work',desired:run==='running'?'running':'paused',autonomy:{settings:{enabled:run!=='disabled'},paused:run==='paused'}};
+ return <WorkObservation api={workApi} s={s} busy={false} ui={{...ui,JsonDetails:()=>null}} mode={run?'diagnostics':'settings'} bridge={{sessionReadEnabled:false}}/>;
 }
 function settingsPanel(){
  const state={sessionId:'existing-human',desired:'running',management:{revision:1,profile:{name:'测试人物',ownerName:'小齐'}},autonomy:{settings:{quietStart:22,quietEnd:8,enabled:true,proactiveEnabled:false,quotaEnabled:false,wakeIntervalMs:600000,timeZoneOffsetMinutes:0}}};
@@ -72,7 +75,7 @@ function settingsPanel(){
  const useHuman=()=>React.useSyncExternalStore(client.subscribe,client.getSnapshot);
  return <Panel api={client} useHuman={useHuman}/>;
 }
-createRoot(document.getElementById('root')).render(location.search==='?directories'?<DirectorySettings/>:location.search.includes('humanSetting=')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
+createRoot(document.getElementById('root')).render(location.search.startsWith('?directories')?<DirectorySettings/>:location.search.includes('humanSetting=')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
 const entry=path.join(dir,'fixture.tsx');await fs.writeFile(entry,fixture);
 const output=await require('esbuild').build({entryPoints:[entry],bundle:true,format:'iife',platform:'browser',write:false,loader:{'.css':'text','.png':'dataurl'},alias:{react:uiRequire.resolve('react'),'react-dom/client':uiRequire.resolve('react-dom/client'),'react-dom':uiRequire.resolve('react-dom')},logLevel:'silent'});
 const html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Personal Agent UI QA</title></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>';
@@ -123,6 +126,22 @@ try{
   await save.click();await page.waitForFunction(()=>window.actions.length===2);
   assert.deepEqual(await page.evaluate(()=>window.actions.map(row=>[row.op,row.expectedRevision,row.settings.directories])),[
     ['work-observation-configure',0,['/work/alpha','/work/beta']],['work-observation-configure',1,['/work/beta']]]);
+ });
+ await check('Queued work checks show only outstanding autonomy and runtime prerequisites',async()=>{
+  for(const [mode,message] of [
+   ['disabled','工作检查已排队，请在“设置 → 自主行为”开启自主活动，再点右上角“恢复运行”。'],
+   ['paused','工作检查已排队，请在运行诊断点“恢复自主活动”，再点右上角“恢复运行”。'],
+   ['ready','工作检查已排队，请点右上角“恢复运行”。'],
+   ['running','工作检查已排队，等待下一次自主调度。'],
+  ]){
+   await page.goto(url+'?directories&run='+mode);
+   if(mode!=='running'){
+    await page.getByText('检查状态与手动安排',{exact:true}).click();
+    await page.getByRole('button',{name:'安排一次工作检查',exact:true}).click();
+    await page.waitForFunction(expected=>window.notice===expected,message);
+   }
+   await page.getByText(message,{exact:true}).waitFor();
+  }
  });
  await page.goto(url+'?humanView=settings&humanSetting=persona');
  await check('Switching an existing profile preserves owner settings and opens work configuration separately',async()=>{

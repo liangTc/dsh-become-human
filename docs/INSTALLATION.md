@@ -42,6 +42,8 @@ npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh we
 
 Linux 和 macOS 将保护本地数据所需的密钥保存在当前用户的 `~/.dsh-become-human-keys/wrapping.key`。目录权限为 `0700`，文件权限为 `0600`。恢复加密数据需要原账户中的这把密钥和原数据路径。Windows 继续使用 DPAPI。
 
+Apple Silicon Desktop 用户可在宿主「插件 → 添加插件」中填入源码构建的 tgz 绝对路径。已验证官方 `0.2.2-rc.3` 和 `0.2.2-rc.5`。Linux 和 Intel Mac 的 Desktop 原生验收仍缺相应安装包。[平台测试记录](TESTING_STATUS.md)
+
 <a id="desktop-windows"></a>
 
 ## 在 Windows Desktop 安装
@@ -204,14 +206,14 @@ npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --packag
 
 卸载组合包可使用 DSH 插件页，或对应的 `dsh plugin --profile web remove dsh-become-human-web` 命令。卸载代码与删除私人数据是不同操作，数据需要在明确确认后另行处理。
 
-离线备份工具要求两个服务均停止，并明确指定实际管理端口与运行端口。当前加密备份只支持**同一 Windows 账户、相同绝对目录**恢复，不能当作跨机器迁移方案。移动机器时应重新安装和配置凭据；可导出的人物或额度 JSON 不包含完整历史或绑定密钥。
+离线备份工具要求两个服务均停止，并明确指定实际管理端口与运行端口。0.7.2 发行包的加密备份只支持**同一 Windows 账户、相同绝对目录**恢复，不能当作跨机器迁移方案。移动机器时应重新安装和配置凭据；可导出的人物或额度 JSON 不包含完整历史或绑定密钥。
 
 ## 常见问题
 
 | 状态或错误 | 优先检查 |
 | --- | --- |
 | `UNSUPPORTED_DSH_VERSION` | 启动的 DSH 是否精确为 `0.2.0-rc.2` |
-| `UNSUPPORTED_KEY_PLATFORM` | 当前完整运行模块依赖 Windows DPAPI |
+| `UNSUPPORTED_KEY_PLATFORM` | 确认发行包与操作系统匹配。0.7.2 使用 Windows DPAPI，源码开发版另支持 Linux 与 macOS 的用户私有密钥 |
 | `MODEL_ROUTE_REQUIRES_SETUP` | 是否已在源 DSH 中配置兼容的模型；`beta.5` 支持原生 DeepSeek API Key 与第三方模型 |
 | `MODEL_CREDENTIAL_REFERENCE_MISSING` / `MODEL_CREDENTIAL_MISSING` | 路由的 `apiKeyEnv` 引用及源凭据或环境变量是否可用；原生 DeepSeek 默认引用 `DEEPSEEK_API_KEY` |
 | `SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID` | 原生 DeepSeek API Key 配置是否包含不支持的内联密钥、headers 或无效模型字段；在 DSH 中修正后重新检查 |

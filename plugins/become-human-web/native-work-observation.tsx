@@ -75,7 +75,13 @@ function ObservationForm({api,s,busy,ui,data,bridge,connectionDraft,connectionSt
   },'工作观察设置已保存，原运行状态已保留');
   const queued=status.phase==='queued'||status.requested===true||status.checkRequested===true||status.manualRequested===true,held=status.held===true;
   const missingCapacity=status.phase==='failed'&&status.lastError==='MODEL_BUDGET_ESTIMATE_UNAVAILABLE';
-  const stateLabel=!settings.enabled?'未开启工作观察':!hasSources?'等待指定工作目录或授权会话':held?'等待处理上次检查':missingCapacity?'检查失败，需核对模型配置':status.phase==='waiting-budget'?'等待自主额度':status.running||['running','reading','extracting'].includes(status.phase)?'正在检查':queued?'已安排，恢复运行后检查':s.desired!=='running'||s.autonomy?.paused?'随 Human 暂停':'到期后由 Human 选择是否查看';
+  const resumeSteps=[
+    s.autonomy?.settings?.enabled===false?'在“设置 → 自主行为”开启自主活动':'',
+    s.autonomy?.paused?'在运行诊断点“恢复自主活动”':'',
+    s.desired!=='running'?'点右上角“恢复运行”':'',
+  ].filter(Boolean).join('，再');
+  const queueState=resumeSteps?'工作检查已排队，请'+resumeSteps+'。':'工作检查已排队，等待下一次自主调度。';
+  const stateLabel=!settings.enabled?'未开启工作观察':!hasSources?'等待指定工作目录或授权会话':held?'等待处理上次检查':missingCapacity?'检查失败，需核对模型配置':status.phase==='waiting-budget'?'等待自主额度':status.running||['running','reading','extracting'].includes(status.phase)?'正在检查':queued?queueState:resumeSteps?'等待执行，请'+resumeSteps+'。':'到期后由 Human 选择是否查看';
   const records=rowsOf(data),total=data.memories?.total??records.length;
   return <>
     {mode!=='settings'&&<h4 className="hn-section-title">工作观察</h4>}
@@ -98,8 +104,8 @@ function ObservationForm({api,s,busy,ui,data,bridge,connectionDraft,connectionSt
     {mode==='diagnostics'&&    <details className="hn-advanced"><summary>检查状态与手动安排</summary>
       <div className="hn-setting-summary"><span>上次检查：{clock(status.lastCheckedAt)}</span><span>下次可检查：{clock(status.nextCheckAt??status.nextEligibleAt)}</span></div>
       {status.lastError?<Band>{missingCapacity?'请检查 DSH 模型的最大输出或上下文容量。配置完成后可安排一次新检查。':status.phase==='waiting-budget'?'这次检查已保留，额度恢复后可继续。':held?'上次检查需要明确重试。':'上次未完成检查，将在后续可用时重新考虑。'}</Band>:null}{status.heldSessions>0&&<Band>{status.heldSessions} 个会话需要明确重试，其他授权会话继续可用。</Band>}{status.deferredSessions>0&&<Band>{status.deferredSessions} 个会话等待读取恢复，稍后再检查。</Band>}
-      <p className="hn-help">手动安排只排队一次检查，恢复 Human 后才执行，仍受读取授权、自主额度和单一执行线约束。单个会话暂时不可读时会稍后再查；提炼内容校验失败则需明确重试。</p>
-      <div className="hn-row"><Button disabled={blocked||dirty||!settings.enabled||!hasSources||queued||held} onClick={()=>api.run(async()=>{await api.control({op:'work-observation-check',sessionId:s.sessionId});await onChanged();},'已安排一次工作检查，恢复 Human 后执行')}>安排一次工作检查</Button>{held||status.heldSessions>0?<Button disabled={blocked||dirty||!settings.enabled||!canRead} onClick={()=>api.run(async()=>{await api.control({op:'work-observation-retry',sessionId:s.sessionId});await onChanged();},'已允许重新检查失败批次，仍保持暂停')}>允许重新检查失败批次</Button>:null}<Button disabled={busy} onClick={()=>api.run(onChanged,'工作观察状态已刷新')}>刷新工作观察状态</Button></div>
+      <p className="hn-help">在 Human 暂停时可以安排一次检查。自主活动已开启且 Human 恢复运行后，排队的检查会在自主调度时执行。提炼会话原文使用自主额度。</p>
+      <div className="hn-row"><Button disabled={blocked||dirty||!settings.enabled||!hasSources||queued||held} onClick={()=>api.run(async()=>{await api.control({op:'work-observation-check',sessionId:s.sessionId});await onChanged();},queueState)}>安排一次工作检查</Button>{held||status.heldSessions>0?<Button disabled={blocked||dirty||!settings.enabled||!canRead} onClick={()=>api.run(async()=>{await api.control({op:'work-observation-retry',sessionId:s.sessionId});await onChanged();},queueState)}>允许重新检查失败批次</Button>:null}<Button disabled={busy} onClick={()=>api.run(onChanged,'工作观察状态已刷新')}>刷新工作观察状态</Button></div>
       <JsonDetails label="查看检查诊断" value={{lastError:status.lastError??null,held,phase:status.phase??null,lastCheckedAt:status.lastCheckedAt??null,nextCheckAt:status.nextCheckAt??status.nextEligibleAt??null}}/>
     </details>}
     {(mode==='records'||mode==='diagnostics')&&visible&&settings.enabled&&settings.directories.length>0&&<DirectoryActivity activity={data.directoryActivity} roots={settings.directories}/>}

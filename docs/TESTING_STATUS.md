@@ -2,7 +2,17 @@
 
 [返回首页](../README.md) · [安装](INSTALLATION.md) · [配置](CONFIGURATION.md) · [使用](USAGE.md) · [变更记录](../CHANGELOG.md)
 
-更新日期为 2026-11-29。本页记录可公开的验证边界。
+更新日期为 2026-12-11。
+
+## 12 月 11 日 · 工作助手与跨平台开发分支
+
+| 宿主 | 原生验收 |
+| --- | --- |
+| Linux、macOS Web，DSH `0.2.0-rc.2` | 从源码构建组合包，用 DSH CLI 安装，完成首次设置、对话与插件安装。重开后核对人物、记忆、插件注册、持续运行和手动暂停。[Web 验收](https://github.com/liangTc/dsh-become-human/actions/runs/48766415105) |
+| Apple Silicon Desktop，DSH `0.2.2-rc.3`、`0.2.2-rc.5` | 官方签名应用通过安装与重启验收。在 Electron 窗口检查了聊天输入、插件开发授权、反馈修订及拒绝。[Desktop 验收](https://github.com/liangTc/dsh-become-human/actions/runs/48766211205) |
+| Linux Desktop、Intel Mac Desktop | 尚未取得与当前受验版本匹配的官方安装包。 |
+
+这轮跨平台对话使用本地模型夹具。工作目录专项使用真实文件与签名授权，覆盖增改删、冷启动、撤回单个目录、跳过符号链接，以及扫描失败后的恢复。文件正文和未授权目录均未进入模型上下文。
 
 ## 11 月 29 日 · 0.7.0 发行验收（跨日观察仍在进行）
 

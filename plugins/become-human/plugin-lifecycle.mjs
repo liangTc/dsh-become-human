@@ -29,10 +29,37 @@ export class HumanPlugins {
     this.db.exec('CREATE TABLE IF NOT EXISTS human_plugin_schedule(agent TEXT,owner TEXT,id TEXT,definition TEXT,rule TEXT,due INTEGER,status TEXT,error TEXT,PRIMARY KEY(agent,owner,id));');
   }
   service(){return Object.freeze({contractVersion:1,resourceId:pluginResourceId,register:(owner,descriptor)=>this.register(owner,descriptor)});}
+  bindEntry(agent,entry){
+    const now=this.now(),owner=entry.owner;
+    for(const [id,definition] of entry.schedules){
+      const prior=this.db.prepare('SELECT definition,status,error FROM human_plugin_schedule WHERE agent=? AND owner=? AND id=?').get(agent,owner,id);
+      // Reopening the same session preserves its clock, including completed one-shots.
+      if(prior&&JSON.parse(prior.definition).digest===definition.digest){
+        if(prior.status==='held'&&prior.error==='PLUGIN_EVENT_QUEUE_FULL'){
+          this.db.prepare("UPDATE human_plugin_schedule SET status='pending',due=? WHERE agent=? AND owner=? AND id=?").run(now,agent,owner,id);
+        }
+        continue;
+      }
+      // A new person can load an installed plugin after its absolute date has passed.
+      // Validate that date, but do not deliver work from before this person's clock.
+      const elapsed=definition.rule?.kind==='at'&&Date.parse(definition.rule.at)<=now;
+      const input={title:definition.title,prompt:definition.title,rule:definition.rule};
+      const rule=scheduledRule(id,input,elapsed?0:now);
+      this.db.prepare('INSERT INTO human_plugin_schedule VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(agent,owner,id) DO UPDATE SET definition=excluded.definition,rule=excluded.rule,due=excluded.due,status=excluded.status,error=NULL')
+        .run(agent,owner,id,JSON.stringify(definition),JSON.stringify(rule),Date.parse(rule.scheduledAt),elapsed?'completed':'pending');
+    }
+    const cursor='plugin-cursor:'+owner;
+    if(this.journal.value(agent,cursor,null)===null)this.journal.put(agent,cursor,this.db.prepare('SELECT max(seq) n FROM audit WHERE agent=?').get(agent).n??0);
+  }
+  attachSession(agent){
+    this.journal.assertAdmitted(agent);
+    this.journal.transaction(()=>{for(const entry of this.entries.values())this.bindEntry(agent,entry);});
+    for(const entry of this.entries.values())entry.held.clear();
+  }
   register(owner,d){
     if(typeof owner!=='string'||!ownerName.test(owner)||this.entries.has(owner)||this.entries.size>=64||d?.version!==1||typeof d.title!=='string'||!d.title.trim()||d.title.length>64)throw Error('PLUGIN_REGISTRATION_INVALID');
     const hooks=d.hooks??{};if(Object.entries(hooks).some(([phase,fn])=>!phases.has(phase)||typeof fn!=='function'))throw Error('PLUGIN_HOOK_INVALID');
-    const entry={owner,title:d.title,description:String(d.description??'').slice(0,300),hooks,held:new Set(),cleanups:[],events:new Map(),schedules:[],counts:{},disposed:false};
+    const entry={owner,title:d.title,description:String(d.description??'').slice(0,300),hooks,held:new Set(),cleanups:[],events:new Map(),schedules:new Map(),counts:{},disposed:false};
     const add=(kind,rows,register)=>{if(rows===undefined)return;if(!Array.isArray(rows)||rows.length>32)throw Error('PLUGIN_REGISTRATION_INVALID');entry.counts[kind]=rows.length;for(const row of rows){if(!localName(row?.id))throw Error('PLUGIN_REGISTRATION_INVALID');const cleanup=register(row);entry.cleanups.push(typeof cleanup==='function'?cleanup:()=>cleanup.dispose());}};
     const id=this.getSession();this.journal.assertAdmitted(id);
     try{
@@ -45,24 +72,17 @@ export class HumanPlugins {
         if(d.learning){entry.cleanups.push(this.factory.learningPack.register(d.learning));entry.counts.workflows=1;}
         if(d.schedules!==undefined&&(!Array.isArray(d.schedules)||d.schedules.length>32))throw Error('PLUGIN_SCHEDULE_INVALID');
         for(const schedule of d.schedules??[]){
-          if(!localName(schedule?.id)||entry.schedules.includes(schedule.id)||!entry.events.has(schedule.source))throw Error('PLUGIN_SCHEDULE_INVALID');
+          if(!localName(schedule?.id)||entry.schedules.has(schedule.id)||!entry.events.has(schedule.source))throw Error('PLUGIN_SCHEDULE_INVALID');
           const source=d.events.find(row=>row.id===schedule.source);
           encodePluginEventPayload(source.descriptor.inputSchema,schedule.payload??{});
           const missedPolicy=schedule.missedPolicy===undefined?'latest':schedule.missedPolicy;
           if(!['latest','all'].includes(missedPolicy))throw Error('PLUGIN_SCHEDULE_INVALID');
           // Omit the default from the digest so existing clocks and one-shot
           // completion receipts survive an upgrade or an explicit "latest".
-          const definition=json({source:schedule.source,payload:schedule.payload??{},title:schedule.title,rule:schedule.rule,...(missedPolicy==='all'?{missedPolicy}:{})}),digest=hash(definition),prior=this.db.prepare('SELECT * FROM human_plugin_schedule WHERE agent=? AND owner=? AND id=?').get(id,owner,schedule.id);
-          // Same definition resumes the durable clock, including one-shot done.
-          if(!prior||JSON.parse(prior.definition).digest!==digest){
-            const rule=scheduledRule(schedule.id,{title:schedule.title,prompt:schedule.title,rule:schedule.rule},this.now());
-            this.db.prepare("INSERT INTO human_plugin_schedule VALUES(?,?,?,?,?,?,'pending',NULL) ON CONFLICT(agent,owner,id) DO UPDATE SET definition=excluded.definition,rule=excluded.rule,due=excluded.due,status='pending',error=NULL").run(id,owner,schedule.id,JSON.stringify({...definition,digest}),JSON.stringify(rule),Date.parse(rule.scheduledAt));
-          }else if(prior.status==='held'&&prior.error==='PLUGIN_EVENT_QUEUE_FULL'){
-            this.db.prepare("UPDATE human_plugin_schedule SET status='pending',due=? WHERE agent=? AND owner=? AND id=?").run(this.now(),id,owner,schedule.id);
-          }
-          entry.schedules.push(schedule.id);
+          const definition=json({source:schedule.source,payload:schedule.payload??{},title:schedule.title,rule:schedule.rule,...(missedPolicy==='all'?{missedPolicy}:{})});
+          entry.schedules.set(schedule.id,{...definition,digest:hash(definition)});
         }
-        const cursor='plugin-cursor:'+owner;if(this.journal.value(id,cursor,null)===null)this.journal.put(id,cursor,this.db.prepare('SELECT max(seq) n FROM audit WHERE agent=?').get(id).n??0);
+        this.bindEntry(id,entry);
       });
       this.entries.set(owner,entry);
     }catch(error){for(const cleanup of entry.cleanups.reverse())try{cleanup();}catch{}throw error;}
@@ -93,7 +113,7 @@ export class HumanPlugins {
     }
     const settings=this.factory.autonomy.settings(id),now=this.now();
     if(this.journal.value(id,'autonomyPaused',false)||this.journal.value(id,'autonomyError',null)||!settings.enabled||quietUntil(settings,now)!==null)return;
-    for(const entry of this.entries.values())for(const scheduleId of entry.schedules){
+    for(const entry of this.entries.values())for(const scheduleId of entry.schedules.keys()){
       const row=this.db.prepare("SELECT * FROM human_plugin_schedule WHERE agent=? AND owner=? AND id=? AND status='pending' AND due<=?").get(id,entry.owner,scheduleId,this.now());if(!row)continue;
       try{this.journal.transaction(()=>{
         const definition=JSON.parse(row.definition),rule=JSON.parse(row.rule);
@@ -118,7 +138,7 @@ export class HumanPlugins {
       }
     }
   }
-  catalog(){const id=this.getSession();return [...this.entries.values()].map(e=>({owner:e.owner,title:e.title,description:e.description,counts:e.counts,hooks:Object.keys(e.hooks),held:[...e.held],schedules:this.db.prepare('SELECT id,rule,due,status,error FROM human_plugin_schedule WHERE agent=? AND owner=?').all(id,e.owner).filter(r=>e.schedules.includes(r.id)).map(r=>({id:r.id,title:JSON.parse(r.rule).title,nextAt:r.status==='pending'?r.due:null,status:r.status,error:r.error}))}));}
+  catalog(){const id=this.getSession();return [...this.entries.values()].map(e=>({owner:e.owner,title:e.title,description:e.description,counts:e.counts,hooks:Object.keys(e.hooks),held:[...e.held],schedules:this.db.prepare('SELECT id,rule,due,status,error FROM human_plugin_schedule WHERE agent=? AND owner=?').all(id,e.owner).filter(r=>e.schedules.has(r.id)).map(r=>({id:r.id,title:JSON.parse(r.rule).title,nextAt:r.status==='pending'?r.due:null,status:r.status,error:r.error}))}));}
   start(){if(this.timer)return;this.timer=setInterval(()=>{try{this.pump();}catch{}},1000);this.timer.unref?.();}
   close(){clearInterval(this.timer);this.timer=null;for(const e of this.entries.values()){e.disposed=true;for(const cleanup of e.cleanups.reverse())try{cleanup();}catch{}}this.entries.clear();}
 }

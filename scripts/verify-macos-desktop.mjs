@@ -31,7 +31,7 @@ const uiOutput = path.join(output, 'ui');
 const run = (entry, args) => execFileSync(process.execPath, [path.join(import.meta.dirname, entry), ...args], {stdio: 'inherit'});
 const result = async dir => JSON.parse(await fs.readFile(path.join(dir, 'result.json'), 'utf8'));
 run('verify-release-install.mjs', [
-  '--exe', executable, '--tgz', tgz, '--mode', 'fresh', '--output', installOutput,
+  '--exe', executable, '--tgz', tgz, '--mode', 'fresh', '--work-assistant', '--output', installOutput,
   '--home-parent', path.join(root, '.dsh-verify/stable-release/install-homes'),
 ]);
 const install = await result(installOutput);

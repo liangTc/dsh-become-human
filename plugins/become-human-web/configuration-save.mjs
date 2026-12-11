@@ -8,7 +8,10 @@ export async function saveConfiguration({runtime,remote,input}){
     if(remote.maintenance)throw Error('EXTENSION_OPERATION_BUSY');
     const before=await runtime.state();
     if(!input.sessionId||before.sessionId!==input.sessionId)throw Error('STALE_SESSION');
-    if(command.expectedRevision!==undefined&&command.expectedRevision!==before.management.revision)throw Error('STALE_CONFIGURATION');
+    if(command.op==='work-observation-configure'){
+      const revision=before.workObservation?.settingsRevision;
+      if(!Number.isSafeInteger(revision)||command.expectedRevision!==revision)throw Error('STALE_WORK_OBSERVATION_POLICY');
+    }else if(command.expectedRevision!==undefined&&command.expectedRevision!==before.management.revision)throw Error('STALE_CONFIGURATION');
     // Do not interrupt active work just to change a preference.
     if(before.agentBusy)throw Error('AGENT_BUSY');
     const resume=before.desired==='running'&&before.driveMode==='continuous';

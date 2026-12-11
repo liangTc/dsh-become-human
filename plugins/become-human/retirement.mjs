@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {actionPaths,readActionFile,sameManagedPair} from './actions-files.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const developmentTables=[...workObservationTableNames,'human_memory_overlay','human_memory_batch','human_memory_summary','human_memory_lifecycle_audit','human_persona_development_state','human_persona_development_review','human_persona_development_change'];
+const developmentTables=['human_plugin_schedule',...workObservationTableNames,'human_memory_overlay','human_memory_batch','human_memory_summary','human_memory_lifecycle_audit','human_persona_development_state','human_persona_development_review','human_persona_development_change'];
 export class SessionRetirement {
   constructor(storage,journal,domain,{dataRoot,quiesce=async()=>{},replace=async()=>{}}){this.storage=storage;this.journal=journal;this.domain=domain;this.dataRoot=path.resolve(dataRoot);this.quiesce=quiesce;this.replace=replace;this.previews=new Map();this.jobs=new Map();journal.db.exec('CREATE TABLE IF NOT EXISTS owned_artifact(agent TEXT,path TEXT PRIMARY KEY,kind TEXT)');}
   managedActionPair(file){

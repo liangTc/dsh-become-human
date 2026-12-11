@@ -77,6 +77,39 @@ await test('Congested plugin clock retries once capacity returns, including a pr
  x.advance(3600000);x.plugins.register('test',next);x.plugins.pump();
  current=x.plugins.catalog()[0].schedules[0];assert.equal(current.status,'completed');assert.equal(current.error,null);
 });
+await test('Session retirement purges old plugin data and arms installed plugins for the replacement',async x=>{
+ const {SessionRetirement}=await import('../plugins/become-human/retirement.mjs');
+ const {DomainMemory}=await import('../plugins/become-human/domain.mjs');
+ const next=crypto.randomUUID(),seen=[];
+ x.f.pluginEvents.agentId=()=>x.f.controllerSessionId;
+ x.plugins.register('worker',{...base,hooks:{input:event=>{
+   seen.push(event.label);
+   if(event.label==='old')throw Error('TEST_HOOK_FAILURE');
+   return {state:{label:event.label}};
+ }},schedules:[
+   {id:'once',source:'tick',title:'一次',rule:{kind:'after',seconds:60},payload:{topic:'检查'}},
+   {id:'absolute',source:'tick',title:'指定时间',rule:{kind:'at',at:new Date(x.now+30000).toISOString()},payload:{topic:'已结束'}},
+ ]});
+ x.j.audit(x.id,'conversation-input-published',{label:'old'});x.advance(61000);x.plugins.pump();
+ assert.deepEqual(x.plugins.catalog()[0].held,['input']);assert.equal(x.f.pluginEvents.status(x.id).pending,2);
+ const storage={rawCurrent:async()=>null,revokeReaders:async()=>{},ledger:{budget:{},applied(){}}};
+ const retirement=new SessionRetirement(storage,x.j,new DomainMemory(x.j),{dataRoot:root,replace:(old,id)=>{
+   assert.equal(old,x.id);
+   x.f.controllerSessionId=id;x.plugins.attachSession(id);
+ }});
+ await retirement.run({id:'fixture-retirement',data:JSON.stringify({oldId:x.id,newId:next,paths:[],budget:{used:0,base:0,round:'test'}})},{});
+ assert.throws(()=>x.j.assertAdmitted(x.id),/SESSION_RETIRED/);
+ assert.equal(x.j.db.prepare('SELECT count(*) n FROM human_plugin_schedule WHERE agent=?').get(x.id).n,0);
+ assert.equal(x.f.pluginEvents.status(next).pending,0);
+ const catalog=x.plugins.catalog()[0];
+ assert.deepEqual(catalog.held,[]);
+ assert.equal(catalog.schedules.find(s=>s.id==='once').nextAt,x.now+60000);
+ assert.equal(catalog.schedules.find(s=>s.id==='absolute').status,'completed');
+ x.j.set(next,'running');x.j.audit(next,'conversation-input-published',{label:'new'});
+ x.advance(60000);x.plugins.pump();x.plugins.pump();
+ assert.deepEqual(seen,['old','new']);assert.equal(x.f.pluginEvents.status(next).pending,1);
+ assert.deepEqual(x.j.value(next,'plugin-state:worker',null),{label:'new'});
+});
 await test('Handbook example registers, offers one due event, executes and disposes',async x=>{
   const {apply}=await import('../docs/examples/human-pulse-example/index.mjs');
   let stop;

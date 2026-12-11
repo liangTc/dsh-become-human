@@ -17,6 +17,24 @@ await check('User-paused run stays paused',async()=>{const f=fixture({desired:'p
 await check('Autonomy protection is retained',async()=>{const f=fixture({autonomy:{paused:true}});await saveConfiguration(f);assert.equal(f.state.autonomy.paused,true);});
 await check('Busy execution is not interrupted',async()=>{const f=fixture({agentBusy:true});await assert.rejects(()=>saveConfiguration(f),/AGENT_BUSY/);assert.deepEqual(f.calls,[]);});
 await check('Stale revision is rejected before pausing',async()=>{const f=fixture();f.input.command.expectedRevision=2;await assert.rejects(()=>saveConfiguration(f),/STALE_CONFIGURATION/);assert.deepEqual(f.calls,[]);});
+await check('Work observation uses its own signed settings revision during a continuous run',async()=>{
+ const f=fixture({workObservation:{settingsRevision:0,revision:47}});
+ f.input.command={op:'work-observation-configure',expectedRevision:0,settings:{enabled:true,directories:[]}};
+ const control=f.runtime.control;
+ f.runtime.control=async command=>{
+   if(command.op==='work-observation-configure')assert.equal(command.expectedRevision,f.state.workObservation.settingsRevision);
+   return control(command);
+ };
+ await saveConfiguration(f);assert.deepEqual(f.calls,['pause','work-observation-configure','start']);
+});
+await check('Stale or missing work settings revisions cannot interrupt a running session',async()=>{
+ for(const [settingsRevision,expectedRevision] of [[4,3],[4,undefined],[undefined,undefined]]){
+   const f=fixture({workObservation:{settingsRevision,revision:3}});
+   f.input.command={op:'work-observation-configure',expectedRevision,settings:{enabled:false}};
+   await assert.rejects(()=>saveConfiguration(f),/STALE_WORK_OBSERVATION_POLICY/);
+   assert.deepEqual(f.calls,[]);assert.equal(f.state.desired,'running');
+ }
+});
 await check('Stale session is rejected before pausing',async()=>{const f=fixture();f.input.sessionId='other';await assert.rejects(()=>saveConfiguration(f),/STALE_SESSION/);assert.deepEqual(f.calls,[]);});
 await check('Dangerous operations cannot enter configuration save',async()=>{const f=fixture();f.input.command.op='session-delete-confirm';await assert.rejects(()=>saveConfiguration(f),/INVALID_CONFIGURATION_OPERATION/);assert.deepEqual(f.calls,[]);});
 await check('Uncertain save failure does not restart',async()=>{const f=fixture(),control=f.runtime.control;f.runtime.control=async c=>{if(c.op==='profile-save')throw Error('WORKER_UNAVAILABLE');return control(c);};await assert.rejects(()=>saveConfiguration(f),/WORKER_UNAVAILABLE/);assert.equal(f.state.desired,'paused');assert.equal(f.remote.maintenance,false);assert(!f.calls.includes('start'));});

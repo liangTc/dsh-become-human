@@ -44,8 +44,8 @@ async function npxPackageManager(){
 }
 
 export class ReleaseInstallHost {
- constructor({home,exe,cache,pnpm,record=async()=>{}}){
-  Object.assign(this,{home,exe,cache,pnpm,record});this.profileName=exe?'desktop':'web';this.profile=path.join(home,'profiles',this.profileName);
+ constructor({home,exe,cache,pnpm,record=async()=>{},personaPreset='zhiqiu'}){
+  Object.assign(this,{home,exe,cache,pnpm,record,personaPreset});this.profileName=exe?'desktop':'web';this.profile=path.join(home,'profiles',this.profileName);
   this.managerHome=path.join(home,...(exe?['become-human-desktop']:[]),'become-human-manager');
   this.calls=[];this.ownerText='安装升级验收 '+randomUUID();this.answer='已经收到这条安装验收消息。';this.provider='release-install-fixture';this.model='fixture-chat';
   const system=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(APPDATA|LOCALAPPDATA|USERPROFILE|TEMP|TMP|PATH|PATHEXT|SystemRoot|SystemDrive|ComSpec|WINDIR|ProgramData|ProgramFiles(\(x86\))?|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i.test(k)));
@@ -127,7 +127,7 @@ export class ReleaseInstallHost {
   const login=await fetch(ready,{redirect:'manual',signal:AbortSignal.timeout(10000)});assert.equal(login.status,303);const cookie=login.headers.getSetCookie().map(s=>s.split(';')[0]).join('; ');assert(cookie);
   this.rpc=async(method,payload)=>{const resp=await fetch(new URL('/api/become-human-native',ready),{method:'POST',headers:{cookie,origin:ready.origin,'content-type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method:'become-human-native',payload:{method,payload}}),signal:AbortSignal.timeout(90000)});assert.equal(resp.status,200);const packet=await resp.json();if(!packet.result?.ok)throw Error('RPC '+(payload.op??payload.kind)+' '+JSON.stringify(packet.result?.error));return packet.result.value;};
   const state=await this.read('state');assert.equal(state.setup.environment.sourceProfile,this.profileName);assert(state.setup.environment.supported);this.hostVersion=state.setup.environment.dsh;
-  if(state.setup.required)await this.control('setup-complete',{requestId:randomUUID(),expectedRevision:state.setup.revision,provider:this.provider,model:this.model,ownerName:'',personaPreset:'zhiqiu',budgetPreset:'low',timeZone:'Asia/Shanghai',startAutonomy:false});
+  if(state.setup.required)await this.control('setup-complete',{requestId:randomUUID(),expectedRevision:state.setup.revision,provider:this.provider,model:this.model,ownerName:'',personaPreset:this.personaPreset,budgetPreset:'low',timeZone:'Asia/Shanghai',startAutonomy:false});
   const chat=await this.read('chat-state');if(this.sessionId)assert.equal(chat.sessionId,this.sessionId);this.sessionId=chat.sessionId;
   const info=JSON.parse(await fs.readFile(path.join(this.managerHome,'runtime-home/manager-process.json'),'utf8'));assert.equal(info.managerPid,run.child.pid);run.workerPid=info.workerPid;
   return this.read('state');
@@ -138,8 +138,50 @@ export class ReleaseInstallHost {
  async close(){await this.stop();this.fixture?.closeAllConnections();if(this.fixture?.listening)await new Promise(resolve=>this.fixture.close(resolve));}
 }
 
+async function verifyWorkAssistant(host){
+ const state=await host.read('export');
+ assert.equal(state.profile.name,'工作助手');
+ assert.equal(state.capabilitySettings.bridge.sessionReadEnabled,false);
+ const calls=host.calls.length;
+ const project=await fs.mkdtemp(path.join(host.home,'work-project-'));
+ const read=()=>host.read('work-observation');
+ const saveDirectories=async directories=>{
+  const {settings}=await read();
+  await host.control('configuration-save',{command:{op:'work-observation-configure',expectedRevision:settings.revision,settings:{enabled:true,directories}}});
+ };
+ const scan=async()=>{
+  const previous=(await read()).directoryActivity.checkedAt;
+  await host.control('work-observation-check');
+  await host.control('once');
+  const activity=await until(async()=>{
+   const {directoryActivity}=await read();
+   return directoryActivity.checkedAt>previous&&directoryActivity;
+  });
+  await host.pause();
+  return activity;
+ };
+ assert.equal((await read()).settings.enabled,false);
+ await saveDirectories([project]);
+ await host.pause();
+ await host.control('autonomy-configure',{settings:{enabled:true,proactiveEnabled:false,socialEnabled:false,quietStart:0,quietEnd:0}});
+ assert.deepEqual((await scan()).events,[]);
+ await fs.writeFile(path.join(project,'delivery.txt'),'private fixture body');
+ const {events}=await scan();
+ assert.equal(events.length,1);
+ assert.equal(events[0].relativePath,'delivery.txt');
+ assert.equal(events[0].kind,'added');
+ assert(!JSON.stringify(events).includes('private fixture body'));
+ await host.stop();await host.start();
+ assert.deepEqual((await read()).directoryActivity.events,events);
+ await saveDirectories([]);
+ assert.deepEqual((await read()).directoryActivity.events,[]);
+ assert.equal(host.calls.length,calls);
+ await host.control('autonomy-configure',{settings:{enabled:false,quietStart:state.autonomy.quietStart,quietEnd:state.autonomy.quietEnd}});
+ await host.record('work-assistant',{directoryOnly:true,metadataOnly:true,survivedRestart:true,revoked:true,modelCalls:0});
+}
+
 async function main(){
- const {values}=parseArgs({options:{tgz:{type:'string'},old:{type:'string'},exe:{type:'string'},'pnpm-js':{type:'string'},'cache-dir':{type:'string'},'home-parent':{type:'string'},output:{type:'string'},mode:{type:'string'},'baseline-only':{type:'boolean'}}});assert(values.tgz&&(values.mode==='fresh'&&!values['baseline-only']||values.old),'--tgz required; upgrade and baseline runs also require --old');assert(!values.mode||['fresh','upgrade'].includes(values.mode),'--mode must be fresh or upgrade');
+ const {values}=parseArgs({options:{tgz:{type:'string'},old:{type:'string'},exe:{type:'string'},'pnpm-js':{type:'string'},'cache-dir':{type:'string'},'home-parent':{type:'string'},output:{type:'string'},mode:{type:'string'},'baseline-only':{type:'boolean'},'work-assistant':{type:'boolean'}}});assert(values.tgz&&(values.mode==='fresh'&&!values['baseline-only']||values.old),'--tgz required; upgrade and baseline runs also require --old');assert(!values.mode||['fresh','upgrade'].includes(values.mode),'--mode must be fresh or upgrade');
  const tgz=await fs.realpath(values.tgz),old=values.old?await fs.realpath(values.old):null,exe=values.exe?await fs.realpath(values.exe):undefined,pnpm=values['pnpm-js']?await fs.realpath(values['pnpm-js']):undefined;
  const evidence=path.resolve(values.output??path.join(repository,'.dsh-verify/stable-release/install',exe?'desktop':'web',String(Date.now())));await fs.mkdir(evidence,{recursive:true});
  const parent=path.resolve(values['home-parent']??os.tmpdir());await fs.mkdir(parent,{recursive:true});const root=await fs.mkdtemp(path.join(await fs.realpath(parent),'human-release-install-'));
@@ -149,8 +191,9 @@ async function main(){
  await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify(report,null,2));
  let host;try{
   for(const mode of values['baseline-only']?['baseline']:values.mode?[values.mode]:['fresh','upgrade']){
-   host=new ReleaseInstallHost({home:path.join(root,mode),exe,pnpm,cache:path.resolve(values['cache-dir']??path.join(repository,'.dsh-verify/stable-release/install-cache')),record:(name,data)=>record(mode+':'+name,data)});await host.prepare();report.homes.push({mode,home:host.home,profile:host.profile,managerHome:host.managerHome});
+   host=new ReleaseInstallHost({home:path.join(root,mode),personaPreset:mode==='fresh'&&values['work-assistant']?'work-assistant':'zhiqiu',exe,pnpm,cache:path.resolve(values['cache-dir']??path.join(repository,'.dsh-verify/stable-release/install-cache')),record:(name,data)=>record(mode+':'+name,data)});await host.prepare();report.homes.push({mode,home:host.home,profile:host.profile,managerHome:host.managerHome});
    const baselineVersion=await host.install(mode==='fresh'?tgz:old);const initial=await host.start();assert.equal(initial.manager.version,baselineVersion);
+   if(mode==='fresh'&&values['work-assistant'])await verifyWorkAssistant(host);
    await host.control('message',{requestId:randomUUID(),text:host.ownerText});if((await host.read('chat-state')).desired==='paused')await host.control('once');await until(async()=>{const c=await host.read('chat-state');return c.messages.some(m=>m.kind==='assistant'&&m.text===host.answer);});await host.pause();
    const extension=fixtureExtension(),staged=await host.control('extension-stage',{data:extension.bytes.toString('base64')}),catalog=await host.read('extensions');
    const submitted=await host.control('extension-apply',{action:'install',requestId:randomUUID(),source:staged.source,expectedRevision:catalog.revision,trustedCode:true});

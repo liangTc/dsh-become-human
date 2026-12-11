@@ -32,7 +32,7 @@
 
 插件开发费用由宿主计量，不计入 Human 自主额度。实际代码执行沿用宿主权限；安装审批不自动授权新增工具。模型调用、配置的搜索与 IM 服务会接收完成调用所需内容。
 
-自主发现缺口、人格变化效果与跨日运行分别验收，结果以[测试记录](docs/TESTING_STATUS.md)及对应发行包验收报告为准。当前不扩大承诺至任意复杂插件、所有 IM 平台、Linux/macOS 或跨机器 DPAPI 备份恢复。
+自主发现缺口、人格变化效果与跨日运行分别验收，结果以[测试记录](docs/TESTING_STATUS.md)及对应发行包验收报告为准。0.7.2 的平台验收范围为 Windows。开发分支的 Linux、macOS Web 和 Apple Silicon Desktop 原生验收见[平台测试记录](docs/TESTING_STATUS.md)。
 
 [使用指南](docs/USAGE.md) · [配置说明](docs/CONFIGURATION.md) · [插件生命周期](docs/PLUGIN_LIFECYCLE.md) · [核心设计](docs/CORE_DESIGN.md)
 

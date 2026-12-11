@@ -79,7 +79,7 @@ Object.assign(messages,{
   WORK_DIRECTORY_UNAVAILABLE:'工作目录暂时不可读，请检查路径和访问权限。',
   WORK_DIRECTORY_CHANGED:'工作目录已被替换或指向链接，请重新核对并授权。',
   WORK_OBSERVATION_RETRY_REQUIRED:'工作观察上次未完成，请在暂停后核对原因，并明确允许重新检查。',
-  STALE_WORK_OBSERVATION_SETTINGS:'工作观察设置已经更新，当前草稿保留，请核对最新版本。',
+  STALE_WORK_OBSERVATION_POLICY:'工作观察设置已经更新，当前草稿保留，请核对最新版本。',
   INVALID_WORK_OBSERVATION_SETTINGS:'工作观察设置无效，请检查间隔、有效天数和每次读取数量。',
   INVALID_CUSTOM_MCP_SETTINGS:'请检查 MCP 服务名称、完整程序路径、地址、超时与工具授权配置。',
   INVALID_MCP_ENV_REFERENCE:'MCP 凭据只能引用 MCP_ 开头的专用环境变量；请检查引用格式。',

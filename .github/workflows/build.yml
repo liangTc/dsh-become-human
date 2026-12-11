@@ -28,9 +28,10 @@ jobs:
       - run: npm run build
       - run: node --import ./scripts/test-dependencies.mjs scripts/verify-platform-key.mjs
       - run: node --import ./scripts/test-dependencies.mjs scripts/verify-work-directories.mjs
+      - run: node --import ./scripts/test-dependencies.mjs scripts/verify-posix-extension-process.mjs
       - run: npm run release:package
       - name: Install and reopen Human with the real Web host and a local model fixture
-        run: node scripts/verify-release-install.mjs --tgz dist/packages/dsh-become-human-web-*.tgz --mode fresh --output .dsh-verify/posix-install
+        run: node scripts/verify-release-install.mjs --tgz dist/packages/dsh-become-human-web-*.tgz --mode fresh --work-assistant --output .dsh-verify/posix-install
   build:
     runs-on: windows-latest
     steps:
@@ -48,6 +49,11 @@ jobs:
         run: npm run verify:stable
       - name: Prepare installable package
         run: npm run release:package
+      - name: Verify work assistant in the Windows Web host
+        shell: pwsh
+        run: |
+          $candidate = (Get-Item dist/packages/dsh-become-human-web-*.tgz).FullName
+          node scripts/verify-release-install.mjs --tgz "$candidate" --mode fresh --work-assistant --output .dsh-verify/windows-web
       - name: Export public source only
         run: npm run release:source
       - uses: actions/upload-artifact@v4
