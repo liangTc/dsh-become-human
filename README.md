@@ -31,6 +31,8 @@ Human 按以下流程拓展能力：
 
 ## 开始使用
 
+开发分支内置「个人工作助手」。可在首次设置时选择，并在工作观察中指定允许的 DSH 会话及本地工作目录。Linux 和 macOS Web 的源码安装步骤见[安装指南](docs/INSTALLATION.md#posix-source)。
+
 Windows DSH Desktop `0.2.2-rc.3 / rc.5`：下载 [0.7.2 组合包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz)，在「插件 → 添加插件」中填入文件绝对路径，启用并重启。
 
 Windows DSH Web `0.2.0-rc.2`，Node.js 24+，先在宿主配好模型。安装与启动固定使用已验证的 pnpm `11.28.5` JavaScript CLI，无需修改全局 pnpm：

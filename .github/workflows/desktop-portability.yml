@@ -1,0 +1,60 @@
+name: Packaged macOS Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/work-assistant-posix-20261211]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 0.2.2-rc.3
+            url: https://download.deepseek.com/dsh-desk/bin/mac-arm64/deepseek-harness-0.2.2-rc.3-mac-arm64.zip
+            sha512: 5138565ca0aa8a25278c58228fae79f8673532089297e61b97bd639108b8f0185c0423745d20cd4f8186986258de7bc4aa790b4f72ed59b2fac32eadfe447123
+          - version: 0.2.2-rc.5
+            url: https://download.deepseek.com/dsh-desk/bin/mac-arm64/stable/deepseek-harness-0.2.2-rc.5-mac-arm64.zip
+            sha512: 6fc21e60780cd5139736ca47a429201203c2aa8d595ce91ef00d3952d939c72e7208bc817ed1cd6cb4209e0a400ba759e413eca30f1c8bef7a3a12ad80822711
+    name: Apple Silicon Desktop ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --prefix plugins/become-human-web
+      - run: npm run build
+      - run: npm run release:package
+      - name: Fetch the pinned official app bundle
+        env:
+          DOWNLOAD_URL: ${{ matrix.url }}
+          EXPECTED_SHA512: ${{ matrix.sha512 }}
+        run: |
+          test "$(uname -m)" = arm64
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' "$DOWNLOAD_URL" -o desktop.zip
+          printf '%s  desktop.zip\n' "$EXPECTED_SHA512" | shasum -a 512 -c -
+          ditto -x -k desktop.zip host
+          codesign --verify --deep --strict "host/DeepSeek Harness.app"
+      - name: Install isolated renderer test tools
+        run: npm install --prefix "$RUNNER_TEMP/ui-tools" --no-audit --no-fund --ignore-scripts playwright@1.60.0
+      - name: Install and reopen Human, then exercise the packaged Electron renderer
+        env:
+          HOST_VERSION: ${{ matrix.version }}
+          BH_BROWSER_DEPENDENCY_ANCHOR: ${{ runner.temp }}/ui-tools/package.json
+        run: |
+          node scripts/verify-macos-desktop.mjs --app "$RUNNER_TEMP/host/DeepSeek Harness.app" --version "$HOST_VERSION" --tgz dist/packages/dsh-become-human-web-*.tgz --output "$RUNNER_TEMP/desktop-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-arm64-${{ matrix.version }}-verification
+          path: |
+            ${{ runner.temp }}/desktop-evidence/install/result.json
+            ${{ runner.temp }}/desktop-evidence/ui/result.json
+          if-no-files-found: warn

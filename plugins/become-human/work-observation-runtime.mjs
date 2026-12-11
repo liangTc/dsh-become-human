@@ -47,10 +47,12 @@ async function observeWork(agent,ctx,readHost){
   let sessions=0,remembered=0,deferred=0,modelCalled=false;
   try{
     const changes=settings.directories?.length?await store.scanDirectories(id,settings,ctx.signal,valid):0;
+    const issues=settings.directories?.length?store.directoryActivity(id,settings).issues.length:0;
+    const directorySummary=settings.directories?.length?'工作目录记录了 '+changes+' 项文件变化。'+(issues?issues+' 个目录检查未完成，可在工作记忆中查看原因。':''):'';
     if(!hasSessions(agent)){
       valid();
       store.noteStatus(id,{phase:'waiting',lastCheckedAt:store.now(id),nextCheckAt:nextTime(),lastError:null,readSessions:0,remembered:0});
-      return {status:'completed',summary:'已检查工作目录，本次观察到 '+changes+' 项文件变化。'};
+      return {status:'completed',summary:directorySummary};
     }
     const verifyOffset=journal.value(id,'workObservationVerifyOffset',0),tracked=store.trackedSessions(id,verifyOffset,65);
     const hint=store.pendingScan;
@@ -108,7 +110,7 @@ async function observeWork(agent,ctx,readHost){
     journal.put(id,'workObservationScanOffset',listing.hasMore?(listing.nextOffset??offset+listing.items.length):0);
     store.noteStatus(id,{phase:'waiting',lastCheckedAt:store.now(id),nextCheckAt:nextTime(),lastError:null,readSessions:sessions,remembered});
     store.audit(id,'checked',{sessions,remembered,deferred,hasMore:listing.hasMore===true,modelCalled});
-    return {status:'completed',summary:`已读取 ${sessions} 个工作会话，保存 ${remembered} 条带来源的线索。${deferred?'另有 '+deferred+' 个会话暂缓。':''}`};
+    return {status:'completed',summary:`已读取 ${sessions} 个工作会话，保存 ${remembered} 条带来源的线索。${deferred?'另有 '+deferred+' 个会话暂缓。':''}${directorySummary}`};
   }catch(error){
     const code=codeOf(error);
     if(ctx.signal.aborted){store.noteStatus(id,{phase:'suspended',nextCheckAt:store.now(id)});throw error;}

@@ -9,7 +9,7 @@ import {adjacentDialogue} from './dialogue-history.mjs';
 import {imageInputContext,imageDialoguePolicy} from './multimodal.mjs';
 import {contextRetrievalSettings} from './model-policy.mjs';
 import {projectSelectionContext,selectionIndexPolicy} from './selection-context.mjs';
-import {workProgressPolicy} from './work-observation.mjs';
+import {workDirectoryPolicy,workProgressPolicy} from './work-observation.mjs';
 import {developmentRequirementContext} from './development-requirements.mjs';
 
 export const contextDefaults=Object.freeze(contextRetrievalSettings());
@@ -26,7 +26,9 @@ const pack=(system,data)=>[{role:'system',content:[{type:'text',text:system}]},{
 // Tool selection and reply generation can each rebuild the same foreground
 // context. Remove only the exact suffix owned by the previous assembly.
 function contextPolicySuffix(data,selection){
-  const work=data.workMemories?.length?workMemoryPolicy+workProgressPolicy:'';
+  const memories=data.workMemories??[];
+  const work=(memories.some(row=>row.role!=='filesystem')?workMemoryPolicy+workProgressPolicy:'')+
+    (memories.some(row=>row.role==='filesystem')?workDirectoryPolicy:'');
   const notes=data.domain?.memories?.some(memory=>memory.learningNote);
   return personaPolicy+contextPolicy+work+(notes?(selection?selectionIndexPolicy:learningMemoryPolicy):'');
 }

@@ -55,8 +55,8 @@ export default function McpConnections({api,s,ui,busy,rows,onChange,expectedRevi
           <Field label="服务名称"><Input value={server.name} maxLength={80} disabled={busy} onChange={(name:string)=>serverPatch(index,{name})}/></Field>
           <Field label="连接方式"><Select value={server.transport} disabled={busy} options={[["stdio","本地程序 · stdio"],["http","远程地址 · Streamable HTTP"]]} onChange={(transport:string)=>serverPatch(index,{transport})}/></Field>
           {server.transport==='stdio'?<>
-            <Field wide label="可执行文件的完整路径" hint="例如 C:\Program Files\nodejs\node.exe。Windows 使用 .exe；不直接启动 .cmd、.bat 或 .ps1。"><Input value={server.command??''} maxLength={2048} disabled={busy} onChange={(command:string)=>serverPatch(index,{command})}/></Field>
-            <Field wide label="启动参数 · 每行一个，或 JSON 字符串数组" hint="Node MCP 可填写服务器脚本路径；使用 npx 包时，以 node.exe 启动本机 npx-cli.js，并将包名等作为后续参数。程序和包需自行准备。"><Text value={row.argsText} rows={3} maxLength={65536} disabled={busy} onChange={(argsText:string)=>patch(index,{argsText})}/></Field>
+            <Field wide label="可执行文件的完整路径" hint="填写本机程序的绝对路径，例如 C:\Program Files\nodejs\node.exe 或 /usr/local/bin/node。"><Input value={server.command??''} maxLength={2048} disabled={busy} onChange={(command:string)=>serverPatch(index,{command})}/></Field>
+            <Field wide label="启动参数 · 每行一个，或 JSON 字符串数组" hint="启动 Node MCP 服务时，第一行填写服务器脚本的路径。使用本机 npx-cli.js 时，后续行填写包名和参数。"><Text value={row.argsText} rows={3} maxLength={65536} disabled={busy} onChange={(argsText:string)=>patch(index,{argsText})}/></Field>
             <Field wide label="工作目录 · 可留空" hint="填写完整路径；留空使用可执行文件所在目录。"><Input value={server.cwd??''} maxLength={2048} disabled={busy} onChange={(cwd:string)=>serverPatch(index,{cwd})}/></Field>
             <Field wide label="进程环境引用 · 每行一项" hint="例如 API_KEY=MCP_SERVICE_KEY。右侧只能填写专用 MCP_ 环境变量名；密钥在启动 DSH 的系统环境中设置，服务不会继承模型密钥。"><Text value={row.envText} rows={2} disabled={busy} maxLength={8192} onChange={(envText:string)=>patch(index,{envText})}/></Field>
           </>:<>

@@ -53,7 +53,20 @@ export class ReleaseInstallHost {
  }
  async prepare({existing=false}={}){
   await fs.mkdir(this.profile,{recursive:true});await fs.mkdir(this.cache,{recursive:true});
-  if(this.pnpm){assert(!this.exe,'Desktop uses its own package manager');assert(!/["%\r\n]/.test(this.pnpm+process.execPath),'Unsupported shim path');const bin=path.join(this.home,'qa-bin');await fs.mkdir(bin,{recursive:true});await fs.writeFile(path.join(bin,'pnpm.cmd'),'@echo off\r\n"'+process.execPath+'" "'+this.pnpm+'" %*\r\nexit /b %errorlevel%\r\n');const key=Object.keys(this.env).find(k=>k.toLowerCase()==='path'),priorPath=this.env[key]??'';delete this.env[key];this.env.PATH=bin+path.delimiter+priorPath;}
+  if(this.pnpm){
+   assert(!this.exe,'Desktop uses its own package manager');
+   const bin=path.join(this.home,'qa-bin');
+   await fs.mkdir(bin,{recursive:true});
+   if(process.platform==='win32'){
+    assert(!/["%\r\n]/.test(this.pnpm+process.execPath),'Unsupported shim path');
+    await fs.writeFile(path.join(bin,'pnpm.cmd'),'@echo off\r\n"'+process.execPath+'" "'+this.pnpm+'" %*\r\nexit /b %errorlevel%\r\n');
+   }else{
+    const quote=value=>"'"+value.replaceAll("'","'\\''")+"'";
+    await fs.writeFile(path.join(bin,'pnpm'),'#!/bin/sh\nexec '+quote(process.execPath)+' '+quote(this.pnpm)+' "$@"\n',{mode:0o700});
+   }
+   const key=Object.keys(this.env).find(k=>k.toLowerCase()==='path'),priorPath=this.env[key]??'';
+   delete this.env[key];this.env.PATH=bin+path.delimiter+priorPath;
+  }
   this.fixture=http.createServer(async(req,res)=>{try{
    assert.equal(req.url,'/v1/chat/completions');assert.equal(req.method,'POST');assert.equal(req.headers.authorization,'Bearer isolated-fixture-only');
    let body='';for await(const part of req){body+=part;if(body.length>2*1024*1024)throw Error('REQUEST_TOO_LARGE');}const request=JSON.parse(body);

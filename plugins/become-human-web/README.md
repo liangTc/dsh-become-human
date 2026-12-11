@@ -13,6 +13,8 @@
 
 ## 安装
 
+源码开发版另含「个人工作助手」预设，可观察已授权的 DSH 会话和指定目录中的文件变动。Linux 和 macOS Web 可按[源码安装步骤](docs/INSTALLATION.md#posix-source)试用。
+
 支持 Windows DSH Web `0.2.0-rc.2` 与 Windows DSH Desktop `0.2.2-rc.3 / rc.5`。Web 验证使用 Node.js 24+ 与 pnpm `11.28.5` JavaScript CLI，Desktop 使用应用自带运行环境。
 
 下载 `dsh-become-human-web-0.7.2.tgz` 并核对同版 SHA-256，再通过宿主安装。[安装包与校验文件](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.2)

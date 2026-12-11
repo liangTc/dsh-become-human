@@ -31,6 +31,8 @@ One log-processing plugin completed the full path from an owner request and appr
 
 ## Get started
 
+The development branch includes a Personal Work Assistant preset. Select it during setup and choose which DSH sessions and local work directories it can observe. See the [source installation guide for Linux and macOS Web](docs/INSTALLATION.md#posix-source).
+
 Windows DSH Desktop `0.2.2-rc.3 / rc.5`: download the [0.7.2 combined package](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.2/dsh-become-human-web-0.7.2.tgz), enter its absolute path under **Plugins → Add plugin**, enable it and restart.
 
 Windows DSH Web `0.2.0-rc.2`, Node.js 24+: configure a model in the host. These installation and startup commands pin the tested pnpm `11.28.5` JavaScript CLI without changing global pnpm:

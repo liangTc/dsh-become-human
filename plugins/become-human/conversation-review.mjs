@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {imageInputContext,imageDialoguePolicy} from './multimodal.mjs';
-import {workProgressPolicy} from './work-observation.mjs';
+import {workDirectoryPolicy,workProgressPolicy} from './work-observation.mjs';
 
 const textOf=message=>(message?.content??[]).filter(p=>p.type==='text').map(p=>p.text??'').join('');
 const hash=text=>createHash('sha256').update(text).digest('hex');
@@ -176,8 +176,13 @@ export function reviewMessages(data,reply,{protocolRepair,collectPreferences=fal
   const {currentInput,draft,replyUnits,...evidence}=packet;
   const excerpts=(data.workMemories??[]).filter(row=>row.valid===true);
   if(excerpts.length){
-    evidence.recalledContext.workMemories=excerpts.map(({role,text,time,seq,sessionId,annotation})=>({role,text,time,seq,sessionId,...(annotation?{ownerAnnotation:annotation}:{})}));
-    evidence.recalledContext.workMemoryScope='已获准引用的外部工作会话原话。role 是外部发言者，批注属于主人。原文支持转述工作进展；独立验收、Human 亲自执行或本轮重新查询都需要另外的回执。';
+    evidence.recalledContext.workMemories=excerpts.map(({role,text,time,seq,sessionId,annotation,refs})=>role==='filesystem'
+      ?{role,text,time,source:refs?.[0]}
+      :{role,text,time,seq,sessionId,...(annotation?{ownerAnnotation:annotation}:{})});
+    evidence.recalledContext.workMemoryScope=[
+      excerpts.some(row=>row.role!=='filesystem')?'外部工作会话原话可用于转述。role 是外部发言者，批注属于主人。独立验收、Human 亲自执行或本轮重新查询都需要另外的回执。':'',
+      excerpts.some(row=>row.role==='filesystem')?workDirectoryPolicy:'',
+    ].filter(Boolean).join(' ');
   }
   const currentMcpReads=(data.capabilityObservations??[]).filter(row=>row.status==='completed'&&row.executed!==false&&row.backend?.startsWith('custom-mcp-')).slice(-4).map(row=>{
     const value=row.result?.value;
@@ -200,7 +205,7 @@ export function reviewMessages(data,reply,{protocolRepair,collectPreferences=fal
     postscript?deliveryPostscriptPolicy+postscript.id:'',
     factAside?'主人只问一个名称或数量时，请单独核对 R1 能否独立完整地回答本轮全部请求。若 R2 整段都是无关的顺口附言，按常规返回 revise、off-topic-redundancy 和覆盖完整 R2 的 span；确认单发 R1 足够时可在回执顶层附 "standaloneAnswer":"R1"。理由、条件、限制和多项答案都属于回答。缺少判断依据就不填。':'',
   ].filter(Boolean).join('\n');
-  const policy=excerpts.length?instructions+'\n'+workProgressPolicy+' 在 assessment 中对照当前问题所问的不同环节和草稿实际回答的范围。若以一个环节的证据笼统回应其他环节、使人误以为也已确认，用 unsupported-memory-certainty 标出造成误解的原句，并在 reason 中点名遗漏的环节。':instructions;
+  const policy=excerpts.some(row=>row.role!=='filesystem')?instructions+'\n'+workProgressPolicy+' 在 assessment 中对照当前问题所问的不同环节和草稿实际回答的范围。若以一个环节的证据笼统回应其他环节、使人误以为也已确认，用 unsupported-memory-certainty 标出造成误解的原句，并在 reason 中点名遗漏的环节。':instructions;
   const messages=[{role:'system',content:[{type:'text',text:policy}]},{role:'user',content:[{type:'text',text:JSON.stringify(orderedPacket)}]}],bytes=Buffer.byteLength(JSON.stringify(messages));
   Object.defineProperty(messages,'admittedSpeech',{value:admittedSpeech(orderedPacket)});
   if(candidate)Object.defineProperty(messages,'casualPauseCandidate',{value:candidate});
