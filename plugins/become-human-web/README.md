@@ -39,6 +39,8 @@ npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh pl
 
 [使用指南](docs/USAGE.md) · [配置说明](docs/CONFIGURATION.md) · [插件生命周期](docs/PLUGIN_LIFECYCLE.md) · [核心设计](docs/CORE_DESIGN.md)
 
+编写第一个扩展可从[清单统计工具](docs/examples/human-checklist-tool/README.md)开始。要让 Human 按批准的需求开发，见[开发任务与验收](docs/PLUGIN_DEVELOPMENT.md)。
+
 ## 开发与许可
 
 从完整源码根目录执行 `npm ci --prefix plugins/become-human-web`、`npm run build`、`npm run verify:stable`、`npm run release:package`。完成实际宿主和跨日验收后运行 `npm run verify:readiness` 检查发布条件。已安装目录不作为源码开发目录。

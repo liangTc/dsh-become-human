@@ -13,4 +13,5 @@ await human.call('counter.add', {amount: 1}, '计数增加一次');</code></pre>
 <h2 id="rpc">让清单与后台方法一致</h2>
 <p>包清单中的 <code>nodeId</code> 指向本包节点；<code>client</code> 对应已打包文件。每个 <code>methods</code> 条目都要提供 <code>name</code>、<code>mode</code>、<code>description</code>。后台按相同页面 ID 注册同名 handler，模式为 <code>read</code> 或 <code>write</code>。统一合同可在 <code>pages: [{id, handlers}]</code> 中注册；计数器演示的是兼容入口 <code>ctx.humanPages.register(owner, pageId, handlers)</code>。</p>
 <p>handler 的第二个参数含 <code>sessionId</code>、<code>requestId</code> 和 <code>signal</code>。验证输入及取消信号，用 <code>requestId</code> 关联幂等写入。确认票据绑定本次会话、方法和完整参数，有效期 60 秒。接口超时后，先读取业务结果；外部写入状态未知时交给用户核对。</p>
+<details><summary>查看计数器的后台实现，跟踪一次确认后的写入</summary>{{counterCode}}</details>
 <p>单个页面最多声明 24 个方法，客户端最大 1 MiB，单次 JSON 输入和输出各限 32 KiB。后台最多同时处理八个调用，超时为十秒。扩展前端与宿主同源，后台以本机权限运行，只安装信任的代码。凭据留在后台。<a href="{{blob}}/docs/EXTENSION_PAGES.md">页面与 RPC 合同</a></p>

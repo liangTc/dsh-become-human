@@ -20,4 +20,4 @@
 <h2 id="clock">定时、错过与卸载</h2>
 <p>规则支持 <code>after</code>、<code>at</code>、<code>every</code>、<code>daily</code>、<code>weekly</code> 和 <code>cron</code>。例如 <code>{kind: 'every', seconds: 3600}</code> 表示每小时提供一次机会。使用宿主的规则字段与时区。暂停、关闭自主或处于安静时段时，托管定时等待。</p>
 <p><code>missedPolicy: 'latest'</code> 将错过的周期合并为最近一次；选择 <code>'all'</code> 时，每个计划在每轮检查中最多补入一个仍然有效的事件。队列满时保留进度，稍后再检查。相同定义重启后沿用原定时，已完成的一次性定时不会再次触发。</p>
-<p>在 Cordis effect 中返回 <code>() =&gt; plugin.dispose()</code>。卸载撤销资源注册和页面入口，原任务、记录与检查点有各自的保留规则。变更行为语义时递增其定义版本，旧检查点需要重新核对。<a href="{{blob}}/docs/PLUGIN_LIFECYCLE.md">生命周期合同</a> · <a href="{{blob}}/plugins/become-human/plugin-lifecycle.mjs">注册表实现</a></p>
+<p>在 Cordis effect 中返回 <code>() =&gt; plugin.dispose()</code>。卸载撤销资源注册和页面入口，原任务、记录与检查点有各自的保留规则。变更行为语义时递增其定义版本，旧检查点需要重新核对。<a href="{{mainBlob}}/docs/PLUGIN_LIFECYCLE.md">完整字段、错误码与可执行回调示例</a> · <a href="{{blob}}/plugins/become-human/plugin-lifecycle.mjs">注册表实现</a></p>

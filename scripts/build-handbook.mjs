@@ -10,13 +10,16 @@ const downloads = path.join(out, 'downloads');
 const repository = 'https://github.com/liangTc/dsh-become-human';
 const baseline = JSON.parse(await fs.readFile(path.join(root,'plugins/become-human-web/package.json'),'utf8')).version;
 const pulse = path.join(root, 'docs/examples/human-pulse-example');
+const checklist = path.join(root, 'docs/examples/human-checklist-tool');
 const counter = path.join(root, 'plugins/become-human/behavior-packs/react-page-example');
 const chapters = [
   ['index', '手册首页', 'Human 插件开发手册'],
   ['start', '快速开始', '制作第一个插件'],
+  ['tools', '开发只读工具', '让 Human 统计一份清单'],
   ['behavior', '事件与自主行为', '从事件到行动回执'],
   ['lifecycle', '注册与生命周期', '注册资源与生命周期'],
   ['pages', '页面与后台接口', '开发插件页面'],
+  ['development', '委托 Human 开发', '从能力需求到已安装的插件'],
   ['verify', '测试与交付', '验证、排错与交付'],
 ];
 const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -34,18 +37,26 @@ function pack(dir) {
   return archive.filename;
 }
 const tokens = {
+  baseline,
   blob: repository + '/blob/v' + baseline,
   tree: repository + '/tree/v' + baseline,
   mainTree: repository + '/tree/main',
+  mainBlob: repository + '/blob/main',
   pulse: pack(pulse),
+  checklist: pack(checklist),
   counter: pack(counter),
   pulseManifest: code(await read(path.join(pulse, 'package.json'))),
   pulsePatch: code(await read(path.join(pulse, 'cordis.patch.yml'))),
   pulseCode: code(await read(path.join(pulse, 'index.mjs'))),
+  checklistCode: code(await read(path.join(checklist, 'index.mjs'))),
+  checklistManifest: code(await read(path.join(checklist, 'package.json'))),
+  checklistPatch: code(await read(path.join(checklist, 'cordis.patch.yml'))),
   counterPage: code(JSON.stringify(JSON.parse(await read(path.join(counter, 'package.json'))).dsh.human.pages[0], null, 2)),
+  counterCode: code(await read(path.join(counter, 'index.mjs'))),
 };
 await fs.copyFile(path.join(root, 'docs/assets/avatar-pixel-icon.png'), path.join(out, 'human.png'));
 await fs.copyFile(path.join(src, 'style.css'), path.join(out, 'style.css'));
+await fs.copyFile(path.join(src, 'checklist-receipt.png'), path.join(out, 'checklist-receipt.png'));
 for (const [index, [slug, , title]] of chapters.entries()) {
   const body = (await read(path.join(src, slug + '.html'))).replace(/{{(\w+)}}/g, (_, key) => {
     if (!Object.hasOwn(tokens, key)) throw Error('Unknown handbook field: ' + key);
@@ -73,4 +84,4 @@ ${next ? `<a rel="next" href="${next[0]}.html">${next[1]} →</a>` : ''}</nav></
 </body></html>\n`;
   await fs.writeFile(path.join(out, slug + '.html'), html);
 }
-console.log('Built ' + chapters.length + ' handbook chapters and 2 downloadable examples in dist/handbook');
+console.log('Built ' + chapters.length + ' handbook chapters and 3 downloadable examples in dist/handbook');

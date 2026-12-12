@@ -46,6 +46,8 @@ Human 依赖宿主运行，模型调用会产生费用。数据主要保存在�
 
 ## 开发与许可
 
+第一次写 Human 插件，可以从[清单统计工具](docs/examples/human-checklist-tool/README.md)开始。打包安装后，粘贴两行文本就能核对执行回执。希望由 Human 自己实现能力时，参见[开发申请、验收与安装](docs/PLUGIN_DEVELOPMENT.md)。[在线插件开发手册](https://liangtc.github.io/dsh-become-human/)提供完整教程和三个可下载的示例包。离线阅读可在源码根目录运行 `npm run docs:build`，再打开 `dist/handbook/index.html`。
+
 [插件生命周期](docs/PLUGIN_LIFECYCLE.md) · [行为接口](docs/BEHAVIOR_API.md) · [页面接口](docs/EXTENSION_PAGES.md) · [贡献指南](CONTRIBUTING.md) · [问题反馈](https://github.com/liangTc/dsh-become-human/issues)
 
 原创代码与文档采用 [Apache-2.0](LICENSE)。感谢 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)、[dsh-im](https://github.com/xmanrui/dsh-im) 和 [Humanizer](https://github.com/blader/humanizer)；第三方归属见 [NOTICE](NOTICE) 与[许可说明](THIRD_PARTY_NOTICES.md)。

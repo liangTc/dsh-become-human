@@ -75,3 +75,4 @@ th { background:var(--wash); }
   main { padding:1.35rem 0 1.8rem; }
   h2 { font-size:1.25rem; }
 }
+.receipt-example { display: block; max-width: 100%; height: auto; margin-top: 1rem; }

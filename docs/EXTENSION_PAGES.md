@@ -1,4 +1,4 @@
-# Human 扩展页面（测试版 v1 / v2）
+# Human 扩展页面 v1 / v2
 
 从 `0.7.0-beta.37` 起，安装到独立后台的扩展可通过声明注册 Human 内页面。Human 本身仍通过 DSH 的 `sidebar.panellist` 和 `main` slots 接入宿主；此接口不修改宿主插件列表。
 

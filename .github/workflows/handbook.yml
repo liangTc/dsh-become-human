@@ -7,10 +7,12 @@ on:
       - '.github/workflows/handbook.yml'
       - 'docs/handbook/**'
       - 'docs/examples/human-pulse-example/**'
+      - 'docs/examples/human-checklist-tool/**'
       - 'docs/assets/avatar-pixel-icon.png'
       - 'plugins/become-human/behavior-packs/react-page-example/**'
       - 'scripts/build-handbook.mjs'
       - 'package.json'
+      - 'plugins/become-human-web/package.json'
 
 permissions:
   contents: read
@@ -29,6 +31,8 @@ jobs:
         with:
           node-version: '24'
       - uses: actions/configure-pages@v5
+      - run: npm test --prefix docs/examples/human-pulse-example
+      - run: npm test --prefix docs/examples/human-checklist-tool
       - run: npm run docs:build
       - uses: actions/upload-pages-artifact@v4
         with:

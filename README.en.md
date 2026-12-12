@@ -46,6 +46,8 @@ Human depends on the host being available, and model calls incur provider fees. 
 
 ## Development and license
 
+Build your first extension with the [checklist tool example](docs/examples/human-checklist-tool/README.md), or follow the [guide to Human’s approved plugin development](docs/PLUGIN_DEVELOPMENT.md). The [online plugin author handbook](https://liangtc.github.io/dsh-become-human/) includes Chinese tutorials and three installable examples. For an offline copy, run `npm run docs:build` at the repository root and open `dist/handbook/index.html`.
+
 [Plugin lifecycle](docs/PLUGIN_LIFECYCLE.md) · [Behavior API](docs/BEHAVIOR_API.md) · [Page API](docs/EXTENSION_PAGES.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/liangTc/dsh-become-human/issues)
 
 Original code and documentation use [Apache-2.0](LICENSE). Thanks to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [dsh-im](https://github.com/xmanrui/dsh-im) and [Humanizer](https://github.com/blader/humanizer). See [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and licenses.

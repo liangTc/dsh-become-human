@@ -1,0 +1,17 @@
+{
+  "name": "dsh-human-checklist-example",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "index.mjs",
+  "scripts": {
+    "test": "node --test test/checklist.test.mjs"
+  },
+  "files": ["index.mjs", "cordis.patch.yml", "test/checklist.test.mjs", "README.md", "LICENSE"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "human": {
+      "plugin": { "version": 1, "title": "清单统计" }
+    }
+  }
+}

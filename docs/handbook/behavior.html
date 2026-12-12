@@ -1,13 +1,15 @@
 <p class="lead">把「发生了什么」「现在值得做吗」「做完留下什么」写成三个可分别验证的步骤。这样即使模型决定等待，也能查出插件运行到了哪里。</p>
 <h2 id="signal">产生一个有期限的事件</h2>
 <p>在 <code>events</code> 注册编号和负载 schema。示例的 <code>first-tick</code> 在启用 60 秒后向本包的 <code>tick</code> 发布空负载。若事件来自外部服务，可在受支持的适配器中调用注册句柄的 <code>publish(localSource, event)</code>。同一次上游事件重试时复用其键、时间和负载。</p>
-<pre><code>const occurredAt = Date.now();
-plugin.publish('tick', {
-  key: 'calendar-entry-27',
-  occurredAt,
-  expiresAt: occurredAt + 60_000,
-  payload: {},
-});</code></pre>
+<pre><code>// entry.id 与 entry.occurredAt 取自上游记录，重试时保持相同。
+function publishEntry(plugin, entry) {
+  return plugin.publish('tick', {
+    key: entry.id,
+    occurredAt: entry.occurredAt,
+    expiresAt: entry.occurredAt + 60_000,
+    payload: {},
+  });
+}</code></pre>
 <p>这里的 <code>plugin</code> 是 <code>humanPlugins.register</code> 的返回值。时间为毫秒时间戳。正文最长 8 KiB、有效期最长七天，每个来源最多 64 个待处理事件。相同键和内容会复用回执；同键不同内容会产生冲突。外部正文作为待判断的资料进入选择过程。</p>
 <h2 id="choose">提供候选，让模型选择</h2>
 <p><code>opportunities(agent, snapshot)</code> 同步检查当前快照，返回零到八个候选。用 <code>resourceId(owner, 'tick')</code> 筛选自己注册的来源；在 <code>eventIds</code> 中标明依赖。已确定的参数写入 <code>input</code>，避免让模型重新抄写。目标步骤也可能直接调用行为，因此示例用 <code>eventsForInput(input)</code> 声明相同依赖。</p>

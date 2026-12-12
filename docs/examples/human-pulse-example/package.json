@@ -4,7 +4,8 @@
   "type": "module",
   "license": "Apache-2.0",
   "main": "index.mjs",
-  "files": ["index.mjs", "cordis.patch.yml", "README.md", "LICENSE"],
+  "scripts": {"test": "node --test test/pulse.test.mjs"},
+  "files": ["index.mjs", "cordis.patch.yml", "test/pulse.test.mjs", "README.md", "LICENSE"],
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml"},
     "human": {

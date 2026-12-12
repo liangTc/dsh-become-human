@@ -1,0 +1,28 @@
+<p class="lead">把两行待办粘贴给 Human，得到待办数、完成数和总数。这个例子从一份可安装的包开始，先跑通一次确定性的工具调用，再动手修改它。</p>
+<h2 id="try">在测试人物里调用一次</h2>
+<ol>
+  <li><a href="downloads/{{checklist}}" download>下载清单统计示例（.tgz）</a>。在 Human 的<strong>插件 → 安装与管理</strong>选择该文件，勾选信任并点击「安装并应用」。安装完成后在列表中核对包名 <code>dsh-human-checklist-example</code>。</li>
+  <li>打开<strong>任务 → 工具执行</strong>，在「选择能力」中选「统计清单」。将下面两行粘进「文本内容」，点「提交只读任务」。Human 暂停时保留排队任务，24 小时内恢复运行后处理。</li>
+  <li>在「任务与回执」中打开「查看结果与回执」。状态应为「已完成」，执行结果应显示下方的中文摘要。手动调用只处理本次提交的文本，全程不需要模型请求。</li>
+</ol>
+<pre><code>- [ ] 核对报告
+- [x] 整理附件</code></pre>
+<pre><code>待办 1 项，完成 1 项，共 2 项。</code></pre>
+<details><summary>查看 0.7.3 Web 中这次调用的实际回执</summary><img class="receipt-example" src="checklist-receipt.png" width="390" height="844" loading="lazy" alt="工具任务详情。状态为已完成，参数是两条清单，执行结果摘要为待办 1 项，完成 1 项，共 2 项。"></details>
+<p>回执面板读取 <code>result.summary</code>。插件的原始结果还包含 <code>open: 1</code>、<code>done: 1</code> 和 <code>total: 2</code>，方便其他代码读取。编写自己的工具时，可用 <code>summary</code> 说明结果，通用回执面板只展示其识别的字段。</p>
+<h2 id="register">从清单找到执行函数</h2>
+<p><code>package.json</code> 中的 <code>dsh.bundle.patch</code> 让 DSH 找到 Cordis 节点。节点的 <code>name</code> 加载同名包的 <code>main</code>，随后 <code>apply(ctx)</code> 用同一个包名注册 owner。<code>count</code> 是包内资源 ID，<code>统计清单</code> 是用户在工具目录里看到的标题。宿主用 owner 和本地 ID 派生实际工具 ID。</p>
+<details><summary>package.json</summary>{{checklistManifest}}</details>
+<details><summary>cordis.patch.yml</summary>{{checklistPatch}}</details>
+<details open><summary>index.mjs · 输入、计数与清理</summary>{{checklistCode}}</details>
+<p><code>inputSchema</code> 同时决定手动表单的输入和宿主接受的参数。此处 <code>text</code> 是必填字符串，长度为 1 至 4,000。宿主校验通过后才执行 <code>countChecklist({text})</code>。结果可序列化成 JSON，并随这次工具任务保存。</p>
+<h2 id="edit">把例子改成自己的工具</h2>
+<p>在项目源码根目录执行以下命令。单元测试会调用插件实际注册的函数，覆盖待办、完成、大写 X、普通段落和停用清理。</p>
+<pre><code>cd docs/examples/human-checklist-tool
+npm test
+npm pack --ignore-scripts --dry-run
+npm pack --ignore-scripts</code></pre>
+<p>可以给返回值加上 <code>allDone: open === 0 &amp;&amp; done &gt; 0</code>，再为「全部完成」「有待办」「没有条目」三种输入更新测试。若想在回执面板展示这个状态，也在 <code>summary</code> 中写明。使用自己的包名时，同时改 <code>package.json</code> 的 name、patch 的 name 和注册 owner，并给 Cordis 节点取一个唯一的 <code>human-extension.*</code> ID。升级同名包时递增包版本，同一工具的结果含义变化时递增 descriptor 的 version。打包前用测试核对新增字段，重装后从面板核对摘要。</p>
+<h2 id="permissions">怎样选执行方式</h2>
+<p>统计粘贴的文本适合 <code>effect: 'read'</code>。本例将 <code>autonomous</code> 设为 false，默认由主人发起。作者若希望 Human 在自主任务中提出这项调用，可将描述符设为 <code>autonomous: true</code>，重新测试并打包。向文件或外部系统写入要声明 <code>effect: 'write'</code>，由用户预览并批准这一次的目标和参数。</p>
+<p>0.7.3 的手动表单会提示缺少必填项，通过 Web 接口直接提交不合规的数据只返回 <code>INVALID_TOOL_INPUT</code>。定位时用宿主的 schema 校验器复现，检查 <code>validationDiagnostic.field</code> 和 <code>reason</code>。对本例，传 <code>{}</code> 是 <code>input.text / required-field-missing</code>，传 <code>{"text":4}</code> 是 <code>input.text / invalid-field-type</code>，多传字段则是 <code>input / unexpected-fields</code>。<a href="verify.html#diagnosis">复现和排错</a></p>
