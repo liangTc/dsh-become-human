@@ -97,7 +97,7 @@ function ObservationForm({api,s,busy,ui,data,bridge,connectionDraft,connectionSt
       <Field label="每个会话最多读取消息数" hint="5–30 条。首次只取最近有限消息，后续增量读取新内容。"><input className="hn-input" type="number" aria-label="工作观察每会话消息数" min={5} max={30} step={1} disabled={busy||!draft.enabled} value={draft.maxMessagesPerSession} onChange={event=>patch('maxMessagesPerSession',event.target.value)}/></Field>
     </div>
     <p className="hn-help">会话读取范围在上方 DSH 会话设置中授权。周期检查需要开启自主活动，会话提炼使用自主额度。目录检查只记录变动元数据，跳过隐藏项、链接和 node_modules。</p>
-    {connectionDraft||connectionStale?<Band>上方工具与连接存在未保存或过期的授权草稿。这里展示的是已保存范围；请先处理该草稿，再保存观察设置或安排检查。</Band>:null}
+    {connectionDraft||connectionStale?<Band>上方的连接授权尚未保存或已过期。这里展示的是已保存范围；请先处理该草稿，再保存观察设置或安排检查。</Band>:null}
     {stale?<Band>工作观察设置已在其他页面更新。当前草稿已保留，请放弃修改并基于最新设置编辑。</Band>:null}
     <div className="hn-row"><Button primary disabled={busy||readError||connectionDraft||connectionStale||stale||!dirty} onClick={save}>保存工作观察</Button>{dirty?<Button disabled={busy} onClick={()=>{setBase({revision:settings.revision??0,draft:draftOf(settings)});setDraft(draftOf(settings));}}>放弃修改</Button>:null}</div>
     <p className="hn-help">保存成功后保持原运行状态。提炼结果在资料的工作记忆中查看，检查进度在日志中查看。</p></>}

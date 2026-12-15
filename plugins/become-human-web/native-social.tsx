@@ -1,6 +1,7 @@
 import React from 'react';
 
 const reasons:Record<string,string>={
+  'owner-contact-hold':'按你的要求暂缓主动联系',
   'social-disabled':'主动闲聊未启用','autonomy-paused':'自主模式暂停中','quiet-hours':'静默时段',
   'awaiting-owner-reply':'已有多条主动消息未回复，等待你回应','contact-minimum-gap':'与上一条主动消息保持间隔',
   'social-cadence':'等待下一次闲聊时机','social-task-backoff':'本轮选择等待或结果未通过，稍后再看',

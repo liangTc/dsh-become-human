@@ -4,9 +4,15 @@
 
 ## 当前发行与 DSH Market
 
-`dsh-become-human-web@0.7.3` 是 DSH Web 与 Desktop 共用的预构建插件。发行包、校验文件和安装范围见[发行页](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)与[安装指南](INSTALLATION.md)。
+`dsh-become-human-web@latest` 是 DSH Web 与 Desktop 共用的预构建插件。发行包、校验文件和安装范围见[发行页](https://github.com/liangTc/dsh-become-human/releases/latest)与[安装指南](INSTALLATION.md)。
 
-DSH Market 使用 `awesome-dsh-plugin` 社区目录。向其 `data/plugins/` 提交中英文条目时，项目地址指向 `plugins/become-human-web` 子目录，安装来源可使用固定版本 Release 的 tgz。目录通过 npm 包的 `repository` 关联下载信息，插件目录的 `screenshots.json` 提供市场截图。条目由该目录维护者审核并合并。[市场发布指南](https://dshmarket.com/zh/guides/publish-a-plugin/) · [目录贡献规范](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+DSH Market 使用 `awesome-dsh-plugin` 社区目录。向其 `data/plugins/` 提交中英文条目时，项目地址指向 `plugins/become-human-web` 子目录，预构建包使用 [latest 下载入口](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)。目录通过 npm 包的 `repository` 关联下载信息，插件目录的 `screenshots.json` 提供市场截图。条目由该目录维护者审核并合并。[市场发布指南](https://dshmarket.com/zh/guides/publish-a-plugin/) · [目录贡献规范](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+
+### 每次发布正式版
+
+1. 运行 `npm run release:package`。对同一次打包生成的版本归档和 `dsh-become-human-web.tgz` 核对 SHA-256。两个包必须逐字节一致，校验文件分别引用各自的文件名。
+2. 以同一份已核对的包发布 npm 的 `latest` 标签。在 GitHub 正式版同时上传版本归档、`dsh-become-human-web.tgz` 及各自的 `.sha256`，将该正式版设为 Latest。预发布不更新这些入口。
+3. 复查 `npm view dsh-become-human-web@latest version`，从市场使用的 [tgz](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz) 和 [SHA-256](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz.sha256) 重新下载并核对。市场的 `tarball` 指向同一固定文件名，后续无需逐版修改条目。
 
 ## 历史发布记录（beta.5 至 beta.28）
 

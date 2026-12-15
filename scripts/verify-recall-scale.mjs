@@ -1,0 +1,76 @@
+import './test-dependencies.mjs';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {ControlJournal} from '../plugins/become-human/driver.mjs';
+import {DomainMemory} from '../plugins/become-human/domain.mjs';
+import {AutonomyStore} from '../plugins/become-human/autonomy-store.mjs';
+import {RollingDialogueSummary} from '../plugins/become-human/dialogue-summary.mjs';
+import {clearRecallIndex,indexedRecallRows} from '../plugins/become-human/recall-index.mjs';
+import {searchConversationMemory,assertCurrentRecall} from '../plugins/become-human/conversation-recall.mjs';
+const n=Number(process.env.BH_RECALL_ROWS??2400),now=Date.now()-100;
+assert(Number.isInteger(n)&&n>=100&&n<=50000);
+const j=new ControlJournal(':memory:'),agentId=randomUUID(),events=[];
+const domain=new DomainMemory(j),autonomy=new AutonomyStore(j,domain);
+j.ensure(agentId);j.set(agentId,'running');
+const agent={id:agentId,session:{snapshotEvents:()=>events},factory:{journal:j,domain,autonomy,conversationSummary:new RollingDialogueSummary(j,domain)}};
+let serial=0;
+function add(text){
+ const time=now-4000000+serial++,mid=randomUUID(),data={id:mid,role:'user',source:{kind:'human'},content:[{type:'text',text}]};
+ domain.observe(agentId,data,time);j.publish(agentId,text,'user','user:'+mid,time);j.put(agentId,'owner-channel:'+mid,'web');
+ events.push({type:'user/message',time,data});return mid;
+}
+const query=(...queries)=>searchConversationMemory(agent,{queries,limit:5},{now});
+const metrics={};
+const measure=(key,fn,count=12)=>{
+ const ms=[];
+ for(let i=0;i<count;i++){const t=performance.now();fn();ms.push(performance.now()-t);}
+ ms.sort((a,b)=>a-b);metrics[key]={n:count,p50:+ms[Math.floor(count/2)].toFixed(2),p95:+ms[Math.ceil(count*.95)-1].toFixed(2)};
+};
+try{
+ const original=add('雪原经费预留一万。');
+ for(let i=0;i<n;i++)add('第 '+i+' 条工作记录，今天把茶杯洗干净了，下班前会收拾好东西。');
+ const latest=add('雪原预算追加为两万。');
+ const alias=add('我妹妹叫小满。'),taste=add('小满喜欢喝无糖的豆浆。');
+ const mixed=add('项目排查标签 Ｆｕｊｉ－９ 仍在测试中。');
+ const start=process.memoryUsage().heapUsed;
+ const checks=()=>assert.deepEqual(query('雪原最初的预算是多少？').matches.map(m=>m.sourceId),[original]);
+ measure('cold',checks,1);
+ measure('natural',checks);
+ measure('literal',()=>assert.deepEqual(query('雪原 预算').matches.map(x=>x.sourceId),[latest]));
+ const result=query('雪原最初的预算是多少？');
+ measure('revalidate',()=>assertCurrentRecall(agent,result.matches.map(({sourceId,at,order,hash})=>({sourceId,at,order,hash}))));
+ const memory=process.memoryUsage().heapUsed-start;
+ assert.deepEqual(query('fuji-9').matches.map(x=>x.sourceId),[mixed]);
+ assert.deepEqual(query('妹妹喜欢喝什么？').matches.map(x=>x.sourceId),[alias,taste]);
+ const before=events.find(r=>r.data.id===original).data.content[0];const body=before.text;
+ before.text='雪原经费预留三万。';assert(!query('雪原最初的预算是多少？').matches.some(m=>m.sourceId===original));before.text=body;checks();
+ j.db.prepare("UPDATE source_record SET status='deleted' WHERE agent=? AND id=?").run(agentId,original);
+ assert(!query('雪原最初的预算是多少？').matches.some(m=>m.sourceId===original));
+ assert.throws(()=>assertCurrentRecall(agent,result.matches),/STALE_CONVERSATION_MEMORY/);
+ j.put(agentId,'fixture:'+latest,true);assert.equal(query('雪原 预算').matches.length,0);
+ j.put(agentId,'fixture:'+latest,false);assert.equal(query('雪原 预算').matches.length,1);
+ const fresh=add('新话题中有尘封的橙色信笺。');
+ assert.equal(query('橙色 信笺').matches[0]?.sourceId,fresh);
+ const long=add('说明'.repeat(1300)+'橘灯密室。');
+ assert.equal(query('橘灯 密室').matches[0]?.sourceId,long);
+ clearRecallIndex(agent.session);assert.equal(query('橙色 信笺').matches[0]?.sourceId,fresh);
+ j.put(agentId,'fixture:'+fresh,true);assert.equal(query('橙色 信笺').matches.length,0);
+ j.put(agentId,'fixture:'+fresh,false);
+ const removed=events.pop();assert.equal(query('橘灯 密室').matches.length,0);events.push(removed);
+ assert.equal(query('橘灯 密室').matches[0]?.sourceId,long);
+ const escaped='"\\'.repeat(512),escapedId=add(escaped);
+ const episode=j.db.prepare("SELECT payload FROM memory_record WHERE agent=? AND type='episode' AND json_extract(refs,'$[0]')=?").get(agentId,escapedId);
+ assert.equal(JSON.parse(episode.payload).userSaid,escaped);
+ assert.throws(()=>domain.save(agentId,{type:'episode',payload:{userSaid:escaped},refs:[escapedId]}),/INVALID_MEMORY/);
+ const maxSource=add('\t'.repeat(4091)+'边界消息。');
+ assert.equal(query('边界 消息').matches[0]?.sourceId,maxSource);
+ const skipped=add('长'.repeat(4097));
+ assert(!j.db.prepare('SELECT 1 FROM source_record WHERE id=?').get(skipped));
+ const oversize=Array.from({length:180},(_,i)=>({text:Array.from({length:420},(_,k)=>String.fromCodePoint(0x4e00+(i*1207+k*23+k*k)%20000)).join('')}));
+ oversize.push({text:'远山灯塔还有一封信。'});
+ const isolated={};
+ assert(indexedRecallRows(isolated,oversize,[],['远山灯塔']).includes(oversize.at(-1)));
+ assert.equal(indexedRecallRows(isolated,oversize,[],['灯']).length,oversize.length);
+ const shifted=oversize.slice().reverse();assert(indexedRecallRows(isolated,shifted,[],['远山灯塔']).includes(shifted[0]));
+ console.log(JSON.stringify({passed:24,failed:0,history:n,metrics,heapDeltaBytes:memory,scope:'synthetic native events and SQLite, local wall clock'}));
+}finally{j.close();}

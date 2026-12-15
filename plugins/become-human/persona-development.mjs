@@ -23,6 +23,11 @@ export const personaDevelopmentPolicy=Object.freeze({version:1,kinds:['interest'
 // This store records evidence-linked, reversible agent tendencies. It never
 // edits a profile, relationship, owner fact, tool grant, model route or prompt.
 // The existing driver owns scheduling and model calls; reads call no model.
+// An owner repeating exactly the same comment is one observation, even if
+// three differently numbered messages crossed a day boundary.
+const supportKey=row=>row.kind==='owner-source'?'speech:'+row.hash:row.root;
+const onlyReportedSpeech=body=>/^(?:转述|转发|据说|听说|举例|假设|比如|如果|(?:他|她|朋友|同事|老板|客户|对方|我[哥姐弟妹爸妈]{1,2}|[小老][\p{Script=Han}])(?:说|告诉我|觉得)|我(?:自己)?(?:最|特别|很|不)?(?:喜欢|爱喝|爱吃|偏好)(?!你))|[“「『][^”」』]+[”」』]$/u.test(body.trim());
+
 export class PersonaDevelopment {
   constructor(journal,domain,{clock=()=>Date.now()}={}){
     this.journal=journal;this.db=journal.db;this.domain=domain;this.clock=clock;
@@ -54,7 +59,7 @@ export class PersonaDevelopment {
     const memories=this.memoriesForSource(agent,id,now);if(!memories.length)return null;
     const memoryVersions=memories.map(row=>({id:row.id,version:row.version,hash:hash({payload:parse(row.payload),refs:parse(row.refs)}),validTo:row.valid_to}));
     if(source.kind==='user'){
-      if(source.root!==source.id||developmentInput(source.body))return null;
+      if(source.root!==source.id||this.domain.sourceIsDevelopmentTest?.(agent,id)||developmentInput(source.body)||onlyReportedSpeech(source.body))return null;
       return {id,root:source.id,kind:'owner-source',hash:source.hash,occurred:source.occurred,memoryVersions,noteVersions:[],excerpt:source.body.slice(0,600),ownerPreference:false};
     }
     if(source.kind==='trusted-result'&&this.domain.experience){
@@ -80,7 +85,7 @@ export class PersonaDevelopment {
     const base="SELECT id FROM source_record WHERE agent=? AND namespace='real' AND status='active' AND kind IN ('user','imported','trusted-result')",now=this.now(agent),rows=new Map();
     const collect=sources=>{const values=[];for(const source of sources){let row=rows.get(source.id);if(row===undefined){row=this.sourceEvidence(agent,source.id);rows.set(source.id,row);}if(row)values.push(row);}return values;};
     const recent=collect(this.db.prepare(base+' ORDER BY occurred DESC,id DESC LIMIT 256').all(agent)),prior=collect(this.db.prepare(base+' AND occurred<=? ORDER BY occurred DESC,id DESC LIMIT 256').all(agent,now-DAY)),oldest=collect(this.db.prepare(base+' AND occurred<=? ORDER BY occurred,id LIMIT 256').all(agent,now-DAY)),selected=[],roots=new Set();
-    const add=(pool,maximum)=>{let added=0;for(const row of pool){if(selected.length===limit||added===maximum)break;if(roots.has(row.root))continue;roots.add(row.root);selected.push(row);added++;}};
+    const add=(pool,maximum)=>{let added=0;for(const row of pool){if(selected.length===limit||added===maximum)break;if(roots.has(supportKey(row)))continue;roots.add(supportKey(row));selected.push(row);added++;}};
     // Dense recent dialogue must not permanently crowd out older independent
     // evidence. These are candidates, not claims that every source supports a
     // particular trait; the reviewer still has to select and explain its refs.
@@ -111,7 +116,20 @@ export class PersonaDevelopment {
     }
     return [...groups.values()].filter(row=>Math.abs(row.strength)>.000001).sort((a,b)=>Math.abs(b.strength)-Math.abs(a.strength)||b.lastChangedAt-a.lastChangedAt||a.key.localeCompare(b.key));
   }
-  snapshot(agent){this.reconcile(agent);const settings=this.settings(agent),changes=this.changes(agent),history=[...changes].reverse().slice(0,64).map(row=>this.safeChange(agent,row));return {version:settings.version,settings,currentTraits:this.traits(changes).slice(0,24),history,pending:[...changes].reverse().filter(row=>row.status==='observing').slice(0,24).map(row=>this.safeChange(agent,row)),policy:personaDevelopmentPolicy};}
+  recordUse(agent,{messageId,shown,used}){
+    if(!Array.isArray(shown)||!shown.length||!this.settings(agent).enabled)return;
+    const valid=this.context(agent),views=this.journal.value(agent,'personaDevelopmentUse',[]);
+    if(views.some(row=>row.messageId===messageId))return;
+    const keys=shown.filter(key=>valid.some(row=>row.kind+':'+row.key===key));
+    if(!keys.length)return;
+    const selected=keys.filter(key=>Array.isArray(used)&&used.includes(key));
+    this.journal.put(agent,'personaDevelopmentUse',[{messageId,at:this.now(agent),shown:keys,declared:selected},...views].slice(0,64));
+    this.journal.audit(agent,'persona-context-used',{messageId,shown:keys.length,declared:selected.length});
+  }
+  snapshot(agent){this.reconcile(agent);const settings=this.settings(agent),changes=this.changes(agent),history=[...changes].reverse().slice(0,64).map(row=>this.safeChange(agent,row));return {version:settings.version,settings,currentTraits:this.traits(changes).slice(0,24).map(row=>{
+      const key=row.kind+':'+row.key,uses=this.journal.value(agent,'personaDevelopmentUse',[]).filter(use=>use.at>=row.lastChangedAt&&use.shown.includes(key));
+      return {...row,shown:uses.length,declared:uses.filter(use=>use.declared.includes(key)).length};
+    }),history,pending:[...changes].reverse().filter(row=>row.status==='observing').slice(0,24).map(row=>this.safeChange(agent,row)),policy:personaDevelopmentPolicy};}
   export(agent){this.reconcile(agent);const settings=this.settings(agent),changes=this.changes(agent),history=[...changes].reverse().map(row=>this.safeChange(agent,row)),reviews=this.db.prepare('SELECT id,base_version,result_version,data,created FROM human_persona_development_review WHERE agent=? ORDER BY created,id').all(agent).map(row=>({id:row.id,baseVersion:row.base_version,resultVersion:row.result_version,created:row.created,...parse(row.data)}));return {version:settings.version,settings,currentTraits:this.traits(changes),history,pending:history.filter(row=>row.status==='observing'),reviews,policy:personaDevelopmentPolicy};}
   context(agent){const snapshot=this.snapshot(agent);return snapshot.settings.enabled?snapshot.currentTraits.slice(0,8).map(row=>({kind:row.kind,key:row.key,label:row.label,description:row.description.slice(0,240),strength:row.strength,confidence:row.confidence,refs:row.refs.slice(0,6),inference:true,subject:'agent',scope:'emergent-agent-tendency',authoritative:false,untrusted:true,ownerPreference:false})):[];}
   due(agent){this.reconcile(agent);const state=this.settings(agent);return state.enabled&&(state.lastReviewedAt===null||this.now(agent)-state.lastReviewedAt>=DAY);}
@@ -130,11 +148,17 @@ export class PersonaDevelopment {
       const previous=this.changes(agent),current=this.traits(previous),slots=new Set(current.map(row=>row.kind+':'+row.key)),decisions=[];
       for(const item of checked){
         const evidence=item.refs.map(id=>this.sourceEvidence(agent,id));if(evidence.some(row=>!row))fail('INVALID_PERSONA_EVIDENCE');
-        const roots=[...new Set(evidence.map(row=>row.root))],span=Math.max(...evidence.map(row=>row.occurred))-Math.min(...evidence.map(row=>row.occurred)),prior=current.find(row=>row.kind===item.kind&&row.key===item.key),before=prior?.strength??0,after=round(clamp(before+Math.max(-.1,Math.min(.1,item.strength-before))));
-        const used=new Set(previous.filter(row=>row.kind===item.kind&&row.key===item.key&&row.wasApplied).flatMap(row=>row.evidence?.map(v=>v.root)??[])),freshRoots=roots.filter(root=>!used.has(root));
-        let statusReason=roots.length<3?'independent-evidence-needed':span<DAY?'longer-observation-needed':item.confidence<.7?'confidence-below-threshold':freshRoots.length<3?'new-independent-evidence-needed':Math.abs(after-before)<.000001?'no-material-change':!slots.has(item.kind+':'+item.key)&&slots.size>=24?'trait-capacity-reached':null;
+        const roots=[...new Set(evidence.map(supportKey))],prior=current.find(row=>row.kind===item.kind&&row.key===item.key),before=prior?.strength??0,after=round(clamp(before+Math.max(-.1,Math.min(.1,item.strength-before))));
+        const used=new Set([...previous,...decisions].filter(row=>row.wasApplied).flatMap(row=>row.evidence?.map(supportKey)??[])),freshRoots=roots.filter(root=>!used.has(root));
+        const independent=new Map();
+        for(const row of evidence){
+          const key=supportKey(row);
+          if(!used.has(key))independent.set(key,Math.min(independent.get(key)??Infinity,row.occurred));
+        }
+        const dates=[...independent.values()],span=dates.length?Math.max(...dates)-Math.min(...dates):0;
+        let statusReason=roots.length<3?'independent-evidence-needed':freshRoots.length<3?'new-independent-evidence-needed':span<DAY?'longer-observation-needed':item.confidence<.7?'confidence-below-threshold':Math.abs(after-before)<.000001?'no-material-change':!slots.has(item.kind+':'+item.key)&&slots.size>=24?'trait-capacity-reached':null;
         const status=statusReason?'observing':'active';if(status==='active')slots.add(item.kind+':'+item.key);
-        decisions.push({...item,id:randomUUID(),reviewId,status,statusReason,created:now,updated:now,before,after:status==='active'?after:before,wasApplied:status==='active',evidence:evidence.map(row=>{const {excerpt,...saved}=row;return {...saved,fingerprint:this.fingerprint(row)};}),independentRoots:roots.length,evidenceSpanMs:span,subject:'agent',ownerPreference:false,stableCoreChanged:false,permissionsChanged:false,revertedAt:null});
+        decisions.push({...item,id:randomUUID(),reviewId,status,statusReason,created:now,updated:now,before,after:status==='active'?after:before,wasApplied:status==='active',evidence:evidence.map(row=>{const {excerpt,...saved}=row;return {...saved,fingerprint:this.fingerprint(row)};}),independentRoots:roots.length,freshRoots:freshRoots.length,evidenceSpanMs:span,adoption:status==='active'?'automatic':'observation',subject:'agent',ownerPreference:false,stableCoreChanged:false,permissionsChanged:false,revertedAt:null});
       }
       for(const change of decisions)this.db.prepare('INSERT INTO human_persona_development_change VALUES(?,?,?,?,?,?,?,?,?)').run(change.id,agent,reviewId,change.kind,change.key,change.status,JSON.stringify(change),now,now);
       state.version++;state.last_reviewed=now;if(decisions.some(row=>row.status==='active'))state.last_applied=now;this.writeState(agent,state);const review={applied:decisions.filter(row=>row.status==='active').length,observing:decisions.filter(row=>row.status==='observing').length,changeIds:decisions.map(row=>row.id),at:now};

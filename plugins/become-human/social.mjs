@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 import {quietUntil} from './quiet-hours.mjs';
 import {topicMemorySnapshot,commitTopicMemory} from './topic-memory.mjs';
 export {topicMemorySnapshot,topicMemoryPolicy} from './topic-memory.mjs';
@@ -38,9 +39,10 @@ export function socialStatus(journal,domain,id,input,now=Date.now(),ownerOverrid
   const enabled=!!(s.enabled&&s.proactiveEnabled&&s.socialEnabled);
   const paused=journal.value(id,'autonomyPaused',false)||!!journal.value(id,'autonomyError',null);
   const replyLimit=enabled&&unanswered>=s.socialMaxUnanswered;
-  const reason=!enabled?'social-disabled':paused?'autonomy-paused':quiet?'quiet-hours':replyLimit?'awaiting-owner-reply':now<gapAt?'contact-minimum-gap':now<cadenceAt?'social-cadence':deferredUntil?'social-task-backoff':null;
+  const contactHold=domain.scenes?.hold(id,now)??null;
+  const reason=contactHold?.reason??(!enabled?'social-disabled':paused?'autonomy-paused':quiet?'quiet-hours':replyLimit?'awaiting-owner-reply':now<gapAt?'contact-minimum-gap':now<cadenceAt?'social-cadence':deferredUntil?'social-task-backoff':null);
   const recentTopics=topicMemory.topics.filter(topic=>typeof topic.question==='string').slice(0,4).reverse().map(topic=>({topicKey:topic.topicKey,question:topic.question,summaryKind:'excerpt',at:topic.at}));
-  return {enabled,ready:reason===null,canContact:!paused&&!quiet&&!replyLimit&&now>=gapAt,reason,nextEligibleAt:!enabled||paused||replyLimit?null:Math.max(gapAt,cadenceAt,quietEndAt,deferredUntil),ownerAnchor,ownerAt,lastChatAt:lastChatAt||null,lastContactAt:lastContactAt||null,unanswered,maxUnanswered:s.socialMaxUnanswered,backoffFactor,effectiveIntervalMs,quiet,anchor,topics:choices,recentTopics,topicMemory,lastFamily:journal.value(id,'lastAutonomousFamily',null)};
+  return {enabled,ready:reason===null,...(contactHold?{contactHold}:{}),canContact:!contactHold&&!paused&&!quiet&&!replyLimit&&now>=gapAt,reason,nextEligibleAt:!enabled||paused||replyLimit||contactHold?.until===null?null:Math.max(contactHold?.until??0,gapAt,cadenceAt,quietEndAt,deferredUntil),ownerAnchor,ownerAt,lastChatAt:lastChatAt||null,lastContactAt:lastContactAt||null,unanswered,maxUnanswered:s.socialMaxUnanswered,backoffFactor,effectiveIntervalMs,quiet,anchor,topics:choices,recentTopics,topicMemory,lastFamily:journal.value(id,'lastAutonomousFamily',null)};
 }
 
 export function socialCandidate(journal,domain,id,settings,now=Date.now(),owner){
@@ -54,7 +56,7 @@ export function socialDelay(settings,task){return task?.kind==='chat'?Math.min(8
 // The publisher checks only identical recent questions and messages.
 export function assertSocialNovelty(journal,id,question,text,now=Date.now(),cooldownMs=14400000,{domain}={}){
   const q=normalized(question),body=normalized(text);
-  const barrier=journal.value(id,'memoryContextBarrierAt',0);
+  const barrier=derivedBarrier(journal,id);
   const history=journal.value(id,'socialContacts',[]).filter(c=>c.at>barrier&&c.at<=now&&now-c.at<cooldownMs&&(c.ownerAnchor==='initial'||domain?.sourceUsable(id,c.ownerAnchor)));
   if(q&&history.some(c=>q===normalized(c.question)))throw new Error('REPEATED_SOCIAL_TOPIC');
   if(!body||!history.length)return;

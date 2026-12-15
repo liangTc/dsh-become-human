@@ -1,3 +1,6 @@
+import {assertCurrentRecall} from './conversation-recall.mjs';
+import {assertCurrentScene} from './scene-state.mjs';
+import {foregroundSignal,foregroundExpired,recoverableForegroundFailure} from './foreground-turn.mjs';
 import {modelRequest,requestCost} from './model-gateway.mjs';
 import {assertCurrentWorkMemories} from './work-observation.mjs';
 import {selectionMessages,learningSemanticPolicy} from './task-prompts.mjs';
@@ -102,6 +105,7 @@ export async function runAutonomyTurn(agent,signal){
     const plan=ownerTurnPlan(agent),target=plan?.target??'next-turn',pending=plan?.messages??[];
     const recoveredCommand=pending.length?null:pendingOwnerCommand(agent);
     if(pending.length||recoveredCommand){
+      signal=foregroundSignal(parentSignal);
       lane='foreground';agent.activeLane='foreground';phase('dialogue');ownerBatch=recoveredCommand?null:beginOwnerBatch(agent,plan,turn);admitted=recoveredCommand?[recoveredCommand.message]:agent.inbox.splice(target,0,pending.length,[]);
       for(const m of admitted){if(!agent.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.id===m.id))agent.session.append('user/message',m,{surfaceOp:'append'});agent.events.emit('agent/inbox/claimed',{message:m,turn});f.domain.observe(id,m);}
       await agent.flush();valid(agent,signal,epoch);
@@ -120,6 +124,7 @@ export async function runAutonomyTurn(agent,signal){
       if(command&&agent.session.snapshotEvents().some(e=>e.type==='assistant/message'&&e.data.message.id===command.messageId)){phase('idle');return;}
       if(!command){await compactConversation(agent,signal,{turn,epoch,admittedIds:admitted.map(m=>m.id)},modelRequest);valid(agent,signal,epoch);}
       response=command?{rid:crypto.randomUUID(),text:command.text,provider:command.provider,model:'command',localMessageId:command.messageId,reasoningChars:0}:await capabilityDialogue(agent,signal,{request:choiceDialogueRequest(modelRequest),turn,epoch,lane,admittedIds:admitted.map(m=>m.id),messages:contextMessages(agent,'foreground',foregroundSystem(agent,admitted),{persona,input:admitted,history:recentMessages(agent,{lane:'foreground',admittedIds:admitted.map(m=>m.id)}),domain:{},...learningContext})});
+      if(response.text?.trim()==='[WAIT]'||!response.text?.trim())throw failure('INVALID_DIALOGUE_RESPONSE');
       if(response.learningFollowUp&&learningProvider!==f.learningPack?.provider)throw failure('LEARNING_PACK_UNAVAILABLE');
       valid(agent,signal,epoch,persona.version);
     }else{
@@ -171,7 +176,7 @@ export async function runAutonomyTurn(agent,signal){
         try{
           plan=structured(selection.text);
           if(task.kind==='behavior-choice'){
-            const choice=resolveBehaviorChoice(agent,task,plan);plan=choice.plan;normalizedFields=choice.normalizedFields;
+            const choice=resolveBehaviorChoice(agent,task,plan,selectionInput.contextReport);plan=choice.plan;normalizedFields=choice.normalizedFields;
             if(choice.selected){selectedOpportunity=choice.selected;task={...task,kind:choice.selected.kind,checkpoint:{...checkpointForOpportunity(choice.selected),eventIds:[...new Set([...(task.checkpoint.eventIds??[]),...(choice.selected.eventIds??[])])],roundId:agent.activeRoundId,strategyCandidates:selectionTask.checkpoint.strategyCandidates??[],strategyUses:choice.strategyUses??[],memoryKey:selectionMemoryKey(agent,choice.selected.kind)}};}
           }
           // WAIT is a decision to do no work; it needs no invented question or
@@ -237,6 +242,8 @@ export async function runAutonomyTurn(agent,signal){
       if(!response)return;
     }
     valid(agent,signal,epoch);
+    assertCurrentRecall(agent,response.recalledOwnerRefs);
+    assertCurrentScene(agent,response.sceneRefs);
     if(response.workMemoryRefs?.length)assertCurrentWorkMemories(agent,response.workMemoryRefs);
     if(response.contactSourcesCurrent&&!response.contactSourcesCurrent())throw failure('STALE_CONTACT_EVIDENCE');
     if(!response.text?.trim())throw failure('EMPTY_MODEL_OUTPUT');
@@ -249,14 +256,15 @@ export async function runAutonomyTurn(agent,signal){
     const learningOffer=lane==='foreground'?null:learningOfferReceipt(agent,response,data.message.id,ownerAnchor,contactTime);
     if(response.localMessageId)j.put(id,'local-admitted:'+data.message.id,admitted.map(m=>m.id));
     bindOwnerResponse(agent,ownerBatch,message.id);
-    j.stageResponse(id,response.rid,turn,epoch,'MESSAGE',{data,...(lane==='foreground'&&response.createdWorkSessionId?{createdWorkSessionId:response.createdWorkSessionId}:{}),...(response.preferenceReadings?{preferenceReadings:response.preferenceReadings}:{}),usage:response.usage,textChars:response.text.length,reasoningChars:response.reasoningChars,...(response.dialogueState?{dialogueCommit:{assistantMessageId:data.message.id,state:response.dialogueState}}:{}),...(response.relationshipDecision?{relationshipCommit:{...response.relationshipDecision,assistantMessageId:data.message.id}}:{}),...(response.learningFollowUp?{learningFollowUpCommit:{...response.learningFollowUp,assistantMessageId:data.message.id}}:{}),...(ownerBatch?{ownerBatch:{id:ownerBatch.id,inputIds:ownerBatch.inputIds}}:{}),...(lane!=='foreground'?{autonomyCommit:{contactAt:contactTime,noteId:response.noteId??null,...(learningOffer?{learningOffer}:{}),careAnchor:task?.kind==='care'?task.checkpoint.anchor:null,social:{at:contactTime,messageId:data.message.id,taskId:task?.id,kind:task?.kind??'autonomous',topicKey:task?.checkpoint.plan?.topicKey??(response.noteId?'insight:'+response.noteId:task?.kind??'autonomous'),question:task?.checkpoint.plan?.question?.slice(0,240)??'',ownerAnchor,...(response.contactClosing?{closing:response.contactClosing}:{}),...(response.contactOwnerRefs?{ownerSourceIds:response.contactOwnerRefs}:{})}}}:{})});stageId=response.rid;
+    j.stageResponse(id,response.rid,turn,epoch,'MESSAGE',{data,...(response.lookupRefs?.length?{lookupRefs:response.lookupRefs}:{}),...(lane==='foreground'&&response.createdWorkSessionId?{createdWorkSessionId:response.createdWorkSessionId}:{}),...(response.preferenceReadings?{preferenceReadings:response.preferenceReadings}:{}),usage:response.usage,textChars:response.text.length,reasoningChars:response.reasoningChars,...(response.dialogueState?{dialogueCommit:{assistantMessageId:data.message.id,state:response.dialogueState}}:{}),...(response.relationshipDecision?{relationshipCommit:{...response.relationshipDecision,assistantMessageId:data.message.id}}:{}),...(response.learningFollowUp?{learningFollowUpCommit:{...response.learningFollowUp,assistantMessageId:data.message.id}}:{}),...(ownerBatch?{ownerBatch:{id:ownerBatch.id,inputIds:ownerBatch.inputIds}}:{}),...(lane!=='foreground'?{autonomyCommit:{contactAt:contactTime,noteId:response.noteId??null,...(learningOffer?{learningOffer}:{}),careAnchor:task?.kind==='care'?task.checkpoint.anchor:null,social:{at:contactTime,messageId:data.message.id,taskId:task?.id,kind:task?.kind??'autonomous',topicKey:task?.checkpoint.plan?.topicKey??(response.noteId?'insight:'+response.noteId:task?.kind??'autonomous'),question:task?.checkpoint.plan?.question?.slice(0,240)??'',ownerAnchor,...(response.contactBasis?.length?{basis:response.contactBasis}:{}),...(task?.checkpoint?.matterId?{matterId:task.checkpoint.matterId}:{}),...(response.contactClosing?{closing:response.contactClosing}:{}),...(response.contactOwnerRefs?{ownerSourceIds:response.contactOwnerRefs}:{})}}}:{})});stageId=response.rid;
     valid(agent,signal,epoch);agent.session.append('assistant/message',data,{surfaceOp:'append'});await agent.flush();j.reconcile(agent.session);
     j.put(id,'lastError',null);store.completeEvents(id,task?.checkpoint.eventIds??[]);phase('idle');
   }catch(error){
     const roundTimeout=roundSignal?.aborted&&!parentSignal.aborted;
-    const code=roundTimeout?'AUTONOMOUS_ROUND_TIMEOUT':parentSignal.aborted?'USER_PREEMPTED':error.code??error.message;
-    const transient=!parentSignal.aborted&&!roundTimeout&&!stageId&&error.modelFailure&&transientModelFailure(error.modelFailure);
-    const backoff=transient&&task&&(error.modelFailure.lane==='selection'||error.modelFailure.lane==='executor'&&task.kind!=='behavior');
+    const code=foregroundExpired(signal)?'FOREGROUND_TIMEOUT':roundTimeout?'AUTONOMOUS_ROUND_TIMEOUT':parentSignal.aborted?'USER_PREEMPTED':error.code??error.message;
+    const transient=!parentSignal.aborted&&!roundTimeout&&!stageId&&error.modelFailure&&(code==='MODEL_ROUTE_UNAVAILABLE'||transientModelFailure(error.modelFailure));
+    const backoff=transient&&task&&error.modelFailure.lane==='selection';
+    const localBackoff=transient&&task&&error.modelFailure.lane==='executor'&&task.kind!=='behavior';
     if(ownerBatch){if(parentSignal.aborted||code==='CONTEXT_BUDGET_TOO_SMALL')restoreOwnerBatch(agent,ownerBatch);else j.put(id,'ownerBatch',{...ownerBatch,failed:true});}
     if(code==='CONTEXT_BUDGET_TOO_SMALL'&&lane==='foreground')for(const message of [...admitted].reverse())if(![...agent.inbox.nextTurn,...agent.inbox.nextStep].some(m=>m.id===message.id))agent.inbox.prepend('next-turn',message);
     if(task)j.transaction(()=>{
@@ -264,7 +272,11 @@ export async function runAutonomyTurn(agent,signal){
       if(current&&current.status!=='completed')store.update(task.id,parentSignal.aborted?'suspended':code==='MATTER_NO_LONGER_ACTIVE'?'cancelled':code==='AUTONOMOUS_BUDGET_EXHAUSTED'?'waiting-budget':'failed',{...current.checkpoint,reason:/^[A-Z_]{3,64}$/.test(code)?code:'TASK_EXECUTION_FAILED'});
       if(backoff)deferAutonomousModel(j,id,error.modelFailure,settings.wakeIntervalMs);
     });
-    if(code==='GOAL_NO_LONGER_ACTIVE'||code==='MATTER_NO_LONGER_ACTIVE'||code==='STALE_CONTACT_EVIDENCE'||code==='STALE_WORK_MEMORY'&&lane!=='foreground'){j.put(id,'autonomyWait',code);phase('waiting');}
+    if(code==='GOAL_NO_LONGER_ACTIVE'||code==='MATTER_NO_LONGER_ACTIVE'||code==='STALE_CONTACT_EVIDENCE'||['STALE_WORK_MEMORY','STALE_OWNER_SCENE'].includes(code)&&lane!=='foreground'){j.put(id,'autonomyWait',code);phase('waiting');}
+    else if(localBackoff){
+      store.defer(id,task,code,Math.max(settings.wakeIntervalMs,60000));
+      j.put(id,'autonomyWait','task-backoff');phase('waiting');
+    }
     else if(backoff){reason={kind:'error',error:{code:'HUMAN_AUTONOMY_ERROR',message:code}};phase('waiting');}
     else if(!parentSignal.aborted&&!roundTimeout&&code!=='AUTONOMOUS_BUDGET_EXHAUSTED'&&(task?.kind==='behavior'||['INVALID_BEHAVIOR_SELECTION','BEHAVIOR_UNAVAILABLE','BEHAVIOR_DEFINITION_CHANGED','BEHAVIOR_INPUT_CHANGED'].includes(code))){
       const delay=transient&&Number.isSafeInteger(error.behaviorRetryAfterMs)&&error.behaviorRetryAfterMs>0?Math.min(settings.sourceIntervalMs,error.behaviorRetryAfterMs):settings.sourceIntervalMs;
@@ -278,7 +290,7 @@ export async function runAutonomyTurn(agent,signal){
       store.defer(id,task,code,settings.wakeIntervalMs);
       j.put(id,'autonomyWait',code);phase('waiting');
     }
-    else if(!stageId&&(transient||code==='STALE_WORK_MEMORY'||replyRejections.has(code))&&lane==='foreground'&&ownerBatch){
+    else if(!stageId&&(transient||recoverableForegroundFailure(code,error)||replyRejections.has(code))&&lane==='foreground'&&ownerBatch){
       // Consumed owner input stays available for an explicit retry.
       reason={kind:'error',error:{code:'HUMAN_AUTONOMY_ERROR',message:code}};
       j.put(id,'lastError',code);phase('idle');

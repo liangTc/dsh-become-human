@@ -13,7 +13,7 @@ const time=(n:any)=>n?new Date(n).toLocaleString('zh-CN',{hour12:false}):'未记
 const text=(v:any)=>typeof v==='string'?v:v?.summary??v?.message??v?.reason??'';
 
 export default function TaskExecutionDetail({api,id,onClose,onSection,ui}:any){
- const {Detail,ReadState,Button,Band,RecordContent}=ui,[nonce,setNonce]=useState(0),[tab,setTab]=useState('result'),r=useRetainedRead(api,{kind:'task',taskId:id},nonce);
+ const {Detail,ReadState,Button,Band,RecordContent}=ui,[nonce,setNonce]=useState(0),[tab,setTab]=useState('result'),[report,setReport]=useState(''),r=useRetainedRead(api,{kind:'task',taskId:id},nonce);
  useEffect(()=>{const timer=setInterval(()=>setNonce(n=>n+1),15000);return()=>clearInterval(timer);},[id]);
  return <Detail title="任务执行记录" onClose={onClose}>{r.error&&r.data?<Band>刷新失败：{ui.errorText(r.error)}。保留上次记录。</Band>:null}<ReadState result={{...r,loading:r.loading&&!r.data,error:r.data?'':r.error}}>{(task:any)=>{
   const p=task.checkpoint??{},plan=p.plan??p.candidate??{},goalId=task.goalId??p.goal?.id,attempts=task.attempts??[],trace=task.trace??[],reason=task.status==='completed'?null:p.failureDiagnostic?.code??p.reason??p.error??p.searchFailure?.code;
@@ -25,7 +25,7 @@ export default function TaskExecutionDetail({api,id,onClose,onSection,ui}:any){
      {(plan.reason??plan.why??p.reason)&&<section className="hn-task-result-overview"><h4>选择依据</h4><p className="hn-record-text">{ui.errorText(text(plan.reason??plan.why??p.reason))}</p></section>}
      {(p.behaviorResult??p.result)&&<RecordContent value={Object.fromEntries(Object.entries(p.behaviorResult??p.result??{}).filter(([key])=>!["summary","reason","why"].includes(key)))}/>}
      {task.status==='suspended'?<Band>进度已保存，等待同一执行线继续处理。</Band>:null}
-     <div className="hn-row hn-dialog-actions">{goalId&&onSection?<Button onClick={()=>{onClose();onSection('goals');}}>管理所属目标</Button>:!goalId&&task.status==='failed'?<><p className="hn-note">重试前请暂停 Human 并等待当前执行结束。</p><Button disabled={api.snapshot.busy||api.snapshot.state?.desired!=='paused'||api.snapshot.state?.agentBusy} onClick={()=>api.run(async()=>{await api.control({op:'autonomy-retry-task',taskId:id});setNonce(n=>n+1);},'已重新排队，请恢复运行')}>重试此任务</Button></>:null}{p.noteId&&onSection?<Button onClick={()=>{onClose();onSection('notes');}}>查看学习笔记</Button>:null}{p.actionId&&onSection?<Button onClick={()=>{onClose();onSection('actions');}}>查看文件产物</Button>:null}<Button onClick={()=>setTab('trace')}>查看执行经过</Button></div>
+     <div className="hn-row hn-dialog-actions">{goalId&&onSection?<Button onClick={()=>{onClose();onSection('goals');}}>管理所属目标</Button>:!goalId&&task.status==='failed'?<><p className="hn-note">重试前请暂停 Human 并等待当前执行结束。</p><Button disabled={api.snapshot.busy||api.snapshot.state?.desired!=='paused'||api.snapshot.state?.agentBusy} onClick={()=>api.run(async()=>{await api.control({op:'autonomy-retry-task',taskId:id});setNonce(n=>n+1);},'已重新排队，请恢复运行')}>重试此任务</Button></>:null}{p.noteId&&onSection?<Button onClick={()=>{onClose();onSection('notes');}}>查看学习笔记</Button>:null}{p.actionId&&ui.ActionDetail?<Button onClick={()=>setReport(p.actionId)}>查看报告</Button>:null}<Button onClick={()=>setTab('trace')}>查看执行经过</Button></div>
     </>:tab==='model'?<ModelExchange {...{api,ui}} taskId={id} attempts={attempts}/>:tab==='conversation'?<ConversationRecords key={id} {...{api,ui}} taskId={id}/>:tab==='trace'?<>
      <div className="hn-row hn-between"><p>{attempts.length} 次模型调用 · {trace.length} 条事件</p><Button disabled={r.loading} onClick={()=>setNonce(n=>n+1)}>刷新记录</Button></div>
      {attempts.length>0&&<section className="hn-task-attempt-summary"><h4>模型调用</h4>{attempts.map((a:any,index:number)=><div className="hn-attempt-row" key={a.id}><div><strong>第 {index+1} 次 · {labels[a.state]??a.state}</strong><p className="hn-note">{time(a.started)} 至 {time(a.ended)}</p>{a.error&&<p>{ui.errorText(text(a.error))}</p>}</div>{a.usage&&<span className="hn-note">输入 {a.usage.inputTokens??'未知'} / 输出 {a.usage.outputTokens??'未知'} token</span>}</div>)}</section>}
@@ -33,5 +33,5 @@ export default function TaskExecutionDetail({api,id,onClose,onSection,ui}:any){
     </>:null}
    </div>
   </>;
- }}</ReadState></Detail>;
+ }}</ReadState>{report&&<ui.ActionDetail id={report} api={api} ui={ui} onChanged={()=>setNonce(n=>n+1)} onClose={()=>setReport('')}/>}</Detail>;
 }

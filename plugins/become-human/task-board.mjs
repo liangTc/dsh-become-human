@@ -68,16 +68,38 @@ export function taskBoard(factory,sessionId,input={}){
   // step taskId. Attach only to the actual persisted matching step.
   for(const row of taskRows){const cp=parse(row.checkpoint,{})??{},goal=goals.get(cp.goal?.id);if(!goal)continue;const step=goal.children.find(child=>child.recordId===cp.goal?.stepId);if(step){goalTasks.add(row.id);if(!step.task){step.task=tasks.get(row.id);step.taskId=row.id;step.links.push(ref('autonomy',row.id));}}}
   for(const task of tasks.values())if(!goalTasks.has(task.recordId))all.push(task);
+  // A report prepared during a chat owns a separate file action. Show a
+  // single report on the board, with the status of the job that can approve it.
+  const reports=available('action','human_action')?db.prepare('SELECT id,kind,title,status,goal,note_ids,digest,bytes,path,receipt,reason,created,updated FROM human_action WHERE agent=?').all(sessionId):[];
+  const reportByJob=new Map();
+  if(reports.length){
+    const lookup=tables.has('metadata')?db.prepare('SELECT value FROM metadata WHERE agent=? AND key=?'):null;
+    for(const report of reports){
+      const key='capabilityOwnedAction:'+report.id;
+      const owner=lookup?parse(lookup.get(sessionId,key)?.value):journal.value?.(sessionId,key,null);
+      if(typeof owner?.jobId==='string'&&owner.jobId)reportByJob.set(owner.jobId,report);
+    }
+  }
   if(available('tool','human_tool_job')){
     const meta=tables.has('human_capability_job'),join=meta?' LEFT JOIN human_capability_job c ON c.agent=j.agent AND c.id=j.id':'',fields=meta?",c.origin,c.task_id,CASE WHEN json_valid(c.snapshot) THEN json_extract(c.snapshot,'$.effect') END effect,CASE WHEN json_valid(c.snapshot) THEN json_extract(c.snapshot,'$.title') END toolTitle":",NULL origin,NULL task_id,NULL effect,NULL toolTitle";
     for(const row of db.prepare('SELECT j.id,j.tool,j.status,j.created,j.updated,j.error,j.result'+fields+' FROM human_tool_job j'+join+' WHERE j.agent=?').all(sessionId)){
+      const report=row.tool==='write-learning-report'&&reportByJob.get(row.id);
+      if(report){
+        report.jobId=row.id;
+        report.updated=Math.max(number(row.updated),number(report.updated));
+        if(report.status!=='completed'){
+          report.status=row.status;
+          report.reason=row.error||report.reason;
+        }
+        if(q.source!=='tool'||q.recordId!==row.id)continue;
+      }
       const result=parse(row.result),linked=typeof result?.actionId==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(result.actionId)?result.actionId:null;
       all.push(card('tool',{...row,title:row.toolTitle||row.tool,kind:row.tool},{jobId:row.id,taskId:row.task_id??null,actionId:linked,origin:row.origin??'unknown',summary:row.effect==='write'?'写操作按原审批流程执行。':'已登记工具作业；工具完成不等于结论已核验。',reason:row.error?clean(row.error):null,links:[ref('autonomy',row.task_id),ref('action',linked)].filter(Boolean),result:{effect:row.effect??'unknown',status:typeof result?.status==='string'?clean(result.status,60):null,truncated:result?.truncated===true,meaning:row.status==='unknown'?'操作结果未知，不自动重试。':'只展示作业和结果摘要，不返回工具输入或原始输出。'}}));
     }
   }
-  if(available('action','human_action'))for(const row of db.prepare('SELECT id,kind,title,status,goal,note_ids,digest,bytes,path,receipt,reason,created,updated FROM human_action WHERE agent=?').all(sessionId)){
+  for(const row of reports){
     const goal=parse(row.goal),receipt=parse(row.receipt),noteIds=parse(row.note_ids,[]);
-    all.push(card('action',row,{actionId:row.id,goalId:goal?.id??null,origin:'recorded-action',summary:row.status==='completed'?'已保存文件行动回执。':'文件行动沿用现有逐次批准规则。',reason:row.reason?clean(row.reason):null,links:[ref('goal',goal?.id)].filter(Boolean),result:{path:clean(row.path,512),digest:clean(row.digest,64),bytes:number(row.bytes),noteIds:Array.isArray(noteIds)?noteIds.filter(value=>typeof value==='string').slice(0,8):[],receipt:receipt?{path:clean(receipt.path,512),digest:clean(receipt.sha256??receipt.digest,64),bytes:number(receipt.bytes),completedAt:number(receipt.completedAt)}:null,meaning:'文件路径和哈希来自已保存记录；本次读取不访问文件或重新确认完整性。'}}));
+    all.push(card('action',row,{actionId:row.id,...(row.jobId?{jobId:row.jobId}:{}),goalId:goal?.id??null,origin:'recorded-action',summary:row.status==='completed'?'报告已保存，可查看文件和回执。':'写入文件前需核对原文和保存位置。',reason:row.reason?clean(row.reason):null,links:[ref('goal',goal?.id),ref('tool',row.jobId)].filter(Boolean),result:{path:clean(row.path,512),digest:clean(row.digest,64),bytes:number(row.bytes),noteIds:Array.isArray(noteIds)?noteIds.filter(value=>typeof value==='string').slice(0,8):[],receipt:receipt?{path:clean(receipt.path,512),digest:clean(receipt.sha256??receipt.digest,64),bytes:number(receipt.bytes),completedAt:number(receipt.completedAt)}:null,meaning:'文件路径和哈希来自已保存记录；本次读取不访问文件或重新确认完整性。'}}));
   }
   if(available('schedule','reminder'))for(const row of db.prepare('SELECT id,title,text,rule,mode,status,error,due_at,created,updated,source,committed_at FROM reminder WHERE agent=?').all(sessionId)){
     const rule=parse(row.rule),history=tables.has('reminder_delivery')?db.prepare('SELECT occurrence,committed FROM reminder_delivery WHERE agent=? AND reminder=? ORDER BY committed DESC LIMIT 1').get(sessionId,row.id):null,count=tables.has('reminder_delivery')?db.prepare('SELECT count(*) n FROM reminder_delivery WHERE agent=? AND reminder=?').get(sessionId,row.id).n:0;
@@ -89,7 +111,9 @@ export function taskBoard(factory,sessionId,input={}){
   const queryMatches=item=>!q.query||[item.title,item.summary,item.reason,item.recordId,item.kind,...item.children.map(child=>child.title)].some(value=>String(value??'').toLocaleLowerCase().includes(q.query));
   const matching=all.filter(item=>(q.source==='all'||item.source===q.source)&&(q.recordId===undefined||item.recordId===q.recordId)&&(q.from===undefined||item.updated>=q.from)&&(q.to===undefined||item.updated<=q.to)&&queryMatches(item));
   const filteredCounts={all:matching.length,pending:0,running:0,attention:0,done:0};for(const item of matching)filteredCounts[item.group]++;
-  const filtered=matching.filter(item=>q.group==='all'||item.group===q.group).sort((a,b)=>b.updated-a.updated||b.created-a.created||a.id.localeCompare(b.id));
+  const awaitingApproval=item=>item.status==='awaiting-approval'||item.source==='action'&&item.status==='proposed';
+  const filtered=matching.filter(item=>q.group==='all'||item.group===q.group).sort((a,b)=>
+    (q.group==='attention'?Number(awaitingApproval(b))-Number(awaitingApproval(a)):0)||b.updated-a.updated||b.created-a.created||a.id.localeCompare(b.id));
   const items=filtered.slice(q.offset,q.offset+q.limit);
   // Hydrate model calls for the visible page only. Large request bodies must
   // not be parsed for every retained task on every list refresh.

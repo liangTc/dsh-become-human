@@ -22,11 +22,27 @@ const json=file=>fs.readFile(file,'utf8').then(JSON.parse);
 async function optionalJson(file){try{return await json(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}}
 async function atomicJson(file,value){const temp=file+'.'+randomUUID()+'.tmp';const handle=await fs.open(temp,'wx');try{await handle.writeFile(JSON.stringify(value,null,2)+'\n');await handle.sync();}finally{await handle.close();}try{await fs.rename(temp,file);}finally{await fs.unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error;});}}
 function localClock(at){const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(at).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));return {date:parts.year+'-'+parts.month+'-'+parts.day,hour:Number(parts.hour),quiet:Number(parts.hour)>=23||Number(parts.hour)<7};}
-async function processes(pids){
+// PowerShell startup can exceed ten seconds under desktop load. One bounded
+// retry is for an expired sampler only. Never reuse a previous process record.
+export async function readWindowsSample(command,{run=promisify(execFile),onTimeout}={}){
+ const args=['-NoProfile','-NonInteractive','-Command',command];
+ for(const timeout of [15000,25000]){
+  try{
+   const {stdout}=await run('powershell.exe',args,{windowsHide:true,timeout,maxBuffer:32768});
+   const result=stdout.trim()?JSON.parse(stdout):[];
+   return Array.isArray(result)?result:[result];
+  }catch(error){
+   if(!error.killed||error.signal!=='SIGTERM')throw error;
+   await onTimeout?.(timeout);
+   if(timeout===25000)throw Object.assign(Error('PROCESS_SAMPLE_TIMEOUT'),{cause:error});
+  }
+ }
+}
+async function processes(pids,onTimeout){
  const ids=[...new Set(pids.filter(pid=>Number.isSafeInteger(pid)&&pid>0))];if(!ids.length)return [];
  if(process.platform==='win32'){
   const command=`@(Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ pid=$_.Id; rss=$_.WorkingSet64; privateBytes=$_.PrivateMemorySize64; start=$_.StartTime.ToUniversalTime().ToString('o') } }) | ConvertTo-Json -Compress`;
-  const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],{windowsHide:true,timeout:10000,maxBuffer:32768});const result=stdout.trim()?JSON.parse(stdout):[];return Array.isArray(result)?result:[result];
+  return readWindowsSample(command,{onTimeout});
  }
  return (await Promise.all(ids.map(async pid=>{try{const status=await fs.readFile('/proc/'+pid+'/status','utf8'),stat=await fs.readFile('/proc/'+pid+'/stat','utf8');return {pid,rss:Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1]??0)*1024,start:stat.slice(stat.lastIndexOf(')')+2).split(' ')[19]};}catch(error){if(error.code==='ENOENT')return null;throw error;}}))).filter(Boolean);
 }
@@ -71,6 +87,17 @@ async function acquireLease(home){
 }
 function texts(value){if(typeof value==='string')return [value];if(Array.isArray(value))return value.flatMap(texts);return value&&typeof value==='object'?Object.values(value).flatMap(texts):[];}
 function findObject(value,predicate){if(!value||typeof value!=='object')return null;if(predicate(value))return value;for(const child of Object.values(value)){const result=findObject(child,predicate);if(result)return result;}return null;}
+// The regular chat path starts rolling up older turns after the history
+// window is full. A summary is independent of the current owner message.
+export function soakSummaryFixture(packet){
+ const contract=packet?.outputContract, turns=packet?.input?.turns;
+ if(!Array.isArray(turns)||!Array.isArray(contract?.onlySourceIds)||!Array.isArray(contract.topics))return null;
+ const row=turns.flatMap(turn=>Array.isArray(turn?.rows)?turn.rows:[]).find(item=>
+  typeof item?.id==='string'&&contract.onlySourceIds.includes(item.id)&&typeof item.text==='string'&&item.text.trim());
+ assert(row,'Summary has no eligible source');
+ const limit=Math.min(contract.maxItemTextChars??120,contract.maxTotalTextChars??120,120);
+ return {topics:[{text:Array.from(row.text.trim()).slice(0,limit).join(''),sourceIds:[row.id]}],decisions:[],openQuestions:[],corrections:[]};
+}
 class SoakHost extends ReleaseInstallHost {
  constructor(options){super(options);this.requests=[];this.owned=new Map();}
  launch(args,ipc=false){
@@ -86,8 +113,10 @@ class SoakHost extends ReleaseInstallHost {
     let body='';for await(const part of req){body+=part;assert(Buffer.byteLength(body)<=2*1024*1024,'Fixture request too large');}const request=JSON.parse(body);assert.equal(request.model,this.model);
     const content=request.messages.flatMap(row=>texts(row.content)),objects=content.map(text=>{try{return JSON.parse(text);}catch{return null;}});
     const review=objects.map(value=>findObject(value,row=>Array.isArray(row.replyUnits))).find(Boolean),selection=objects.map(value=>findObject(value,row=>Array.isArray(row.opportunities))).find(Boolean),development=objects.map(value=>findObject(value,row=>Array.isArray(row.personaEvidence)&&'memoryBatch' in row)).find(Boolean);
+    const summary=objects.map(soakSummaryFixture).find(Boolean);
     let reply,kind;
-    if(review){kind='review';reply={unitChecks:review.replyUnits.map(({id})=>({id,purpose:'answer',basis:'对应本次验收消息。'})),assessment:'确认接收消息。',decision:'accept',issues:[]};}
+    if(summary){kind='conversation-summary';reply=summary;}
+    else if(review){kind='review';reply={unitChecks:review.replyUnits.map(({id})=>({id,purpose:'answer',basis:'对应本次验收消息。'})),assessment:'确认接收消息。',decision:'accept',issues:[]};}
     else if(selection){kind='selection-wait';reply={decision:'wait',reason:'隔离验收 fixture，本轮没有额外操作。'};}
     else if(development){kind='development-review';reply={memorySummary:null,personaItems:[]};}
     else{assert(body.includes(this.ownerText),'Unexpected fixture request');kind='reply';reply={reply:this.answer};}
@@ -99,7 +128,7 @@ class SoakHost extends ReleaseInstallHost {
  }
  async observeProcesses(){
   const run=this.active;assert(run&&alive(run.child.pid),'Owned host exited');const metadata=await json(path.join(this.managerHome,'runtime-home/manager-process.json'));assert.equal(metadata.managerPid,run.child.pid,'Worker does not belong to this host');
-  const rows=await processes([run.child.pid,metadata.workerPid]);for(const row of rows)this.owned.set(row.pid,row);run.workerPid=metadata.workerPid;return {metadata,rows};
+  const rows=await processes([run.child.pid,metadata.workerPid],timeoutMs=>this.record('process-sample-timeout',{timeoutMs}));for(const row of rows)this.owned.set(row.pid,row);run.workerPid=metadata.workerPid;return {metadata,rows};
  }
  async close(){
   let failure;try{await super.close();}catch(error){failure=error;}

@@ -1,8 +1,12 @@
+import {createTrace,addAttempt,recordStep,summarizeTrace,exportActivity} from './turn-diagnostics.mjs';
 import {safeToolInputDiagnostic} from './capability-schema.mjs';
+import {safeReviewDiagnostic,reviewExplanation} from './review-diagnostic.mjs';
+import {modelFailureDiagnostic} from './model-failure.mjs';
 import {safeStreamFacts} from './model-records.mjs';
 const parse=s=>{try{return JSON.parse(s);}catch{return null;}};
 const text=(s,n=220)=>typeof s==='string'?s.replace(/([?&](?:token|api_key|access_token)=)[^\s&]+/giu,'$1[隐藏]').replace(/sk-[\w-]{16,}/gu,'[隐藏]').slice(0,n):'';
 const labels={
+ 'foreground-response-failed':'会话中已显示本轮未完成','foreground-retry-started':'补试未完成的步骤',
  'foreground-tool-input-rejected':'工具参数未通过校验',
  'attempt-failed':'模型请求失败',
  'memory-lifecycle-maintained':'完成记忆分层维护','memory-lifecycle-batch-proposed':'准备记忆摘要批次','memory-lifecycle-batch-failed':'记忆摘要未完成','memory-lifecycle-batch-restored':'恢复记忆批次',
@@ -45,6 +49,16 @@ function validationInfo(data, purpose) {
    return {code,stage:diagnosticTag(purpose??data.lane),decision:diagnosticTag(data.decision),issueKinds,findings};
  }
  if (!diagnostic && !code) return {};
+ if(diagnostic?.field==='replyReview'){
+   const info=safeReviewDiagnostic(diagnostic);
+   return {code,stage:diagnosticTag(purpose??data.lane)??'conversation-review',...info,...(info?{detail:reviewExplanation(info)}:{})};
+ }
+ if(code==='MODEL_EXECUTION_FAILED'&&data.failureFacts){
+   const facts=safeStreamFacts(data.failureFacts);
+   const info=modelFailureDiagnostic({status:facts.httpStatus,code:facts.upstreamCode,message:data.failureFacts.diagnostic?.upstreamMessage},code,facts);
+   const detail=[facts.httpStatus&&'HTTP '+facts.httpStatus,facts.upstreamCode,info.summary].filter(Boolean).join(' · ');
+   return {code,stage:diagnosticTag(data.failureFacts.phase??purpose??data.lane),reason:info.category,failureFacts:facts,detail};
+ }
  if(code==='EMPTY_MODEL_OUTPUT'){
    const facts={...safeStreamFacts(data),...safeStreamFacts(data.failureFacts??{})};
    const detail=facts.textChars===0&&facts.reasoningChars>0?
@@ -68,8 +82,8 @@ export function brainTimeline(management,agent,input={}){
  const scope=input.exportScope;
  if(scope!==undefined&&!['range','page','item'].includes(scope))throw new Error('INVALID_TIMELINE_EXPORT');
  const ids=input.itemIds;
- if((scope==='page'||scope==='item')&&(!Array.isArray(ids)||ids.length<1||ids.length>(scope==='item'?1:50)||ids.some(id=>typeof id!=='string'||id.length>200)))throw new Error('INVALID_TIMELINE_EXPORT');
- const groups=new Map(),ensure=(id,kind,time)=>{if(!groups.has(id))groups.set(id,{id,kind,time,started:time,ended:time,status:'running',title:'',question:'',value:'',actions:[],memories:[],noteIds:[],requests:0,reportedTokens:0,waitChecks:0});const g=groups.get(id);g.time=Math.max(g.time,time);g.started=Math.min(g.started,time);g.ended=Math.max(g.ended,time);return g;};
+ if((scope==='page'||scope==='item')&&(!Array.isArray(ids)||ids.length<1||ids.length>(scope==='item'?1:50)||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||id.length>200)))throw new Error('INVALID_TIMELINE_EXPORT');
+ const groups=new Map(),ensure=(id,kind,time)=>{if(!groups.has(id))groups.set(id,{id,kind,time,started:time,ended:time,status:'running',title:'',question:'',value:'',trace:createTrace(),actions:[],memories:[],noteIds:[],requests:0,reportedTokens:0,waitChecks:0});const g=groups.get(id);g.time=Math.max(g.time,time);g.started=Math.min(g.started,time);g.ended=Math.max(g.ended,time);return g;};
  // Keep the interactive preview bounded. Export reads one fixed time interval,
  // in chronological order, and projects rows without retaining raw payloads.
  let partial=false;
@@ -81,11 +95,12 @@ export function brainTimeline(management,agent,input={}){
  }
  const eventSql='SELECT id,time,kind,data,status,task_id,round_id,request_id FROM human_event WHERE agent=? AND time>=? AND time<=?';
  const events=scope?scan(eventSql+' ORDER BY time,id',[agent,from,to],4000):scan(eventSql+' ORDER BY time DESC,id DESC',[agent,from,to],4000).reverse();
- const attempts=scan("SELECT id,turn,state,started,ended,usage,json_extract(request,'$.purpose') AS purpose,json_extract(request,'$.taskId') AS taskId,json_extract(request,'$.roundId') AS roundId,json_extract(request,'$.lane') AS lane,json_extract(request,'$.admittedIds') AS admitted FROM attempt WHERE agent=? AND started<=? AND COALESCE(ended,started)>=? ORDER BY started,id",[agent,to,from],2000);
+ const attempts=scan("SELECT id,turn,state,started,ended,usage,json_extract(request,'$.purpose') AS purpose,json_extract(request,'$.taskId') AS taskId,json_extract(request,'$.roundId') AS roundId,json_extract(request,'$.lane') AS lane,coalesce(json_extract(request,'$.emptyRecoveryOf'),json_extract(request,'$.streamRecoveryOf')) AS recoveryOf,json_extract(request,'$.admittedIds') AS admitted FROM attempt WHERE agent=? AND started<=? AND COALESCE(ended,started)>=? ORDER BY started,id",[agent,to,from],2000);
  const requestPurposes=new Map(),requestGroups=new Map(),messageGroups=new Map();
  for(const a of attempts){
    const scheduled=a.taskId?.startsWith('schedule:'),id=scheduled?a.roundId??a.taskId:a.taskId?'task:'+a.taskId:'chat:'+a.turn;
    const g=ensure(id,a.taskId?.startsWith('development:')?'memory':scheduled?'schedule':a.taskId?'autonomous':'chat',Math.min(a.ended??a.started,to));g.started=Math.min(g.started,Math.max(a.started,from));g.taskId=scheduled?null:a.taskId;g.requests++;const usage=parse(a.usage);g.reportedTokens+=usage?.totalTokens??(usage?(usage.inputTokens??0)+(usage.outputTokens??0):0);requestGroups.set(a.id,id);requestPurposes.set(a.id,a.purpose??a.lane);
+   addAttempt(g.trace,a,parse(a.admitted)??[],usage);
    for(const mid of parse(a.admitted)??[])messageGroups.set(mid,id);
    if(!g.title)g.title=a.taskId?.startsWith('development:')?'回顾经历与记忆':scheduled?'执行一个定时任务':a.taskId?'推进一个自主任务':'与你交流';
    if(a.lane==='foreground'){const userIds=parse(a.admitted)??[];const messages=userIds.map(mid=>db.prepare("SELECT text FROM outbox WHERE agent=? AND event_key=?").get(agent,'user:'+mid)?.text).filter(Boolean);g.question=messages.length?'回应你：'+text(messages.join('；'),180):'回应你的消息';g.status=a.state==='completed'?'success':['failed','validation-rejected'].includes(a.state)?'failed':a.state==='cancelled'?'suspended':'running';}
@@ -94,6 +109,7 @@ export function brainTimeline(management,agent,input={}){
    const d=parse(e.data)??{};let id,kind;
    if(d.actionId&&(/^action-|^goal-report-/.test(e.kind))){id='action:'+d.actionId;kind='action';}
    else if(e.kind==='owner-command-recorded'){id='owner-command:'+d.inputId;kind='chat';messageGroups.set(d.inputId,id);}
+   else if(e.kind==='conversation-input-published'&&messageGroups.has(d.messageId)){id=messageGroups.get(d.messageId);kind='chat';}
    else if(d.inputId&&messageGroups.has(d.inputId)){id=messageGroups.get(d.inputId);kind='chat';}
    else if(d.scheduleId&&['schedule-executing','schedule-delivered','schedule-blocked'].includes(e.kind)){id=d.roundId??('schedule:'+d.scheduleId+':'+(d.occurrenceAt??e.time));kind='schedule';}
    else if(e.kind.startsWith('work-observation-')){id='work-observation:'+(d.batchId??Math.floor(e.time/3600000)*3600000);kind='memory';}
@@ -115,7 +131,14 @@ export function brainTimeline(management,agent,input={}){
    // A completed checkpoint can retain a previous suspension reason. Keep the
    // original suspension event, but do not label completion with that history.
    const preempted=e.kind==='autonomy-turn-ended'&&d.code==='USER_PREEMPTED';
-   if(labels[e.kind]||scope)g.actions.push({id:e.id,time:e.time,kind:e.kind,label:preempted?'为新消息让出执行机会':labels[e.kind]??e.kind,detail:e.kind==='task-completed'?'':reasonLabel(d.reason??d.code??d.error??''),status:preempted?'suspended':e.status,requestId:e.request_id,...validationInfo(d,requestPurposes.get(e.request_id))});
+   const step={id:e.id,time:e.time,kind:e.kind,label:preempted?'为新消息让出执行机会':labels[e.kind]??e.kind,detail:e.kind==='task-completed'?'':reasonLabel(d.reason??d.code??d.error??''),status:preempted?'suspended':e.status,requestId:e.request_id,...validationInfo(d,requestPurposes.get(e.request_id))};
+   if(labels[e.kind]||scope)g.actions.push(step);
+   recordStep(g.trace,step,d);
+   if(e.kind==='response-published'&&d.messageId){
+    const seq=db.prepare("SELECT rowid AS seq FROM outbox WHERE agent=? AND event_key=?").get(agent,'assistant:'+d.messageId)?.seq;
+    if(seq)g.trace.outbox.add(seq);
+   }
+   if(e.kind==='foreground-response-failed')g.status='failed';
    if(e.kind.startsWith('persona-development-')||e.kind.startsWith('memory-lifecycle-')){
      g.status=e.kind==='memory-lifecycle-batch-proposed'?'wait':e.kind==='memory-lifecycle-batch-failed'?'failed':'success';
      if(kind==='memory')g.title=d.batchId?'整理记忆摘要':'维护记忆与人格记录';
@@ -135,9 +158,11 @@ export function brainTimeline(management,agent,input={}){
    if(!g.title)g.title=tid?'学习并留下记忆':'保存一条记忆';if(id.startsWith('memory:'))g.status='success';g.memories.push(memoryView(m));if(note&&!g.noteIds.includes(note.id))g.noteIds.push(note.id);
  }
  for(const g of groups.values()){
+   const trace=g.trace;
    if(g.kind==='action'){try{const action=management.factory.actions.get(agent,g.actionId);g.title=action.sourceValid?action.title:'报告材料已失效';g.status=({proposed:'wait',approved:'wait',executing:'running',completed:'success',blocked:'failed',cancelled:'suspended',expired:'failed'})[action.status]??'wait';g.artifact=action.sourceValid?action.receipt:null;}catch{g.status='failed';}}
    if(g.taskId){const t=management.factory.autonomy.getTask(g.taskId);g.title=taskNames[t?.kind]??g.title??'自主活动';}
    if(!g.title)g.title=g.kind==='autonomous'?'自主活动':g.kind==='chat'?'与你交流':'定时任务';
+   g.trace=summarizeTrace(trace,g);
    if(!g.question)g.question=g.kind==='autonomous'?'这段活动没有保留下问题摘要':g.kind==='schedule'?'处理你设定的定时事项':g.kind==='memory'?'整理并保存记忆':'检查当前时机';
  }
  const query=input.query?.toLowerCase(),all=[...groups.values()].filter(g=>(!input.category||g.kind===input.category)&&(!input.status||g.status===input.status)&&(!query||JSON.stringify({title:g.title,question:g.question,value:g.value,actions:g.actions,memories:g.memories}).toLowerCase().includes(query))).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id,'en'));
@@ -147,7 +172,7 @@ export function brainTimeline(management,agent,input={}){
    const byId=new Map(all.map(group=>[group.id,group]));filtered=ids.map(id=>byId.get(id));
    if(filtered.some(group=>!group))throw new Error('TIMELINE_SELECTION_CHANGED');
  }
- const items=(scope?filtered:filtered.slice(0,limit).map(g=>({...g,
+ const items=(scope?filtered.map(exportActivity):filtered.slice(0,limit).map(g=>({...g,
    actions:g.kind==='check'&&g.actions.length>3?[{time:g.started,label:'本段共 '+g.actions.length+' 条检查记录',detail:g.value,status:'wait'}]:g.actions.slice(-30),
    memories:g.memories.slice(0,20)}))),last=items.at(-1);
  return {from,to,timeZoneOffsetMinutes:offset,total:all.length,items,hasMore:!scope&&filtered.length>limit,...(scope?{exportScope:scope,exportedCount:items.length}:{}),next:!scope&&last?{before:last.time,beforeId:last.id}:null,partial,tracingSince:j.value(agent,'nativeTracingSince',null),totals:{questions:all.filter(g=>g.kind==='autonomous'&&g.question!=='这段活动没有保留下问题摘要').length,actions:all.filter(g=>g.status==='success'&&!['memory','check'].includes(g.kind)).length,memories:all.reduce((n,g)=>n+g.memories.length,0),waits:all.filter(g=>g.status==='wait').length},basis:'Recorded questions and plans, execution receipts and memory records; no generated private reasoning.'};

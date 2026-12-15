@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [配置](CONFIGURATION.md) · [插件集发布](PLUGIN_SUBMISSION.md)
 
-> **测试版本 · 尚未开发完成。** 当前测试发行是 [`0.7.0-beta.39`](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.0-beta.39)，提供组合安装包及 npm 包。下文部分章节保留能力引入版本，不代表当前版本号。架构存在不等于真实闭环与长期质量已经通过；验收范围见[测试清单](TESTING_STATUS.md#merged-testing)。
+> 当前版本见[最新正式版](https://github.com/liangTc/dsh-become-human/releases/latest)。下文保留各项能力的引入版本，实际验收范围见[测试清单](TESTING_STATUS.md#merged-testing)。
 
 ## 两条主线，一个事件循环
 
@@ -95,7 +95,9 @@ Human 保持一个持久主 Session。定时唤醒、聊天、学习、提醒与
 
 ## 任务看板与认知记录 · beta.5
 
-任务看板集中展示自主任务、目标与子步骤、定时任务、工具作业和文件产物，并收纳关注事项、自我状态与结果反思。默认显示摘要，可展开单个节点或本页全部节点。`cognition.mjs` 保存事项、单一关注、方向摘要、规则反思及版本记录；`cognition-runtime.mjs` 将它接入原选择、执行、取消和结果流程，`cognition-dialogue.mjs` 提供有界的前台看板读写。Web 与 Agent 使用同一数据源，不创建第二个 Session、独立人格、后台进程或模型 runner，原有效 IM 绑定不变。
+任务看板集中展示自主任务、目标与子步骤、定时任务、工具调用和报告。Human 在对话或自主任务中按授权调用工具。看板直接打开相关记录，供用户核对预览、批准或取消具体操作、查看结果与回执。工具授权在 **设置 → 工具连接** 管理。关注事项在 **任务** 中，自我状态和结果反思在 **资料** 中。
+
+`cognition.mjs` 保存事项、单一关注、方向摘要、规则反思及版本记录。`cognition-runtime.mjs` 将其接入选择、执行、取消和结果流程，`cognition-dialogue.mjs` 提供有界的前台看板读写。Web 与 Agent 使用同一数据源，不创建第二个 Session、独立人格、后台进程或模型 runner，原有效 IM 绑定不变。
 
 - **自我状态**：从当前人物、驱动状态、能力配置、已有任务和有效来源重建，不把能力启用视为实时探测成功。
 - **持久事项**：保留为什么做、预期结果、下一步、停止条件与复查时机；主人配置、Agent 提案与运行事实区分来源。

@@ -44,7 +44,7 @@ export default function McpConnections({api,s,ui,busy,rows,onChange,expectedRevi
   const add=()=>{const id='mcp-'+crypto.randomUUID().slice(0,8);setOpen(id,true);onChange([...rows,...draftMcpServers([{id,name:'新 MCP 服务',enabled:false,transport:'stdio',command:'',args:[],env:{},timeoutMs:25000,tools:[]}])]);};
   return <>
     <div className="hn-row hn-between"><p className="hn-help">添加自己的 MCP 服务，发现工具后逐项开放。新增服务和工具默认关闭。</p><Button disabled={busy||rows.length>=8} onClick={add}>添加 MCP 服务</Button></div>
-    <p className="hn-help">本地服务以你的系统账户运行，请使用可信程序；只读标记不提供系统沙盒。默认由用户对话或工具页面发起；逐项开启自主使用后，Human 可自行选择使用，外部操作仍需逐笔批准。连接参数会进入配置导出，密钥请使用环境变量引用。</p>
+    <p className="hn-help">本地服务以你的系统账户运行，请使用可信程序；只读标记不提供系统沙盒。默认由 Human 在对话中按需调用。开启自主使用后，外部操作仍需逐笔批准。连接参数会进入配置导出，密钥请使用环境变量引用。</p>
     {!rows.length&&<p className="hn-note">尚未添加自定义服务。支持本地 stdio 和远程 Streamable HTTP，最多 8 个服务。</p>}
     {rows.map((row:any,index:number)=>{
       const server=row.server,found=row.discovered??(server.tools??[]).map((tool:any)=>({...tool,supported:true})),grants=new Map((server.tools??[]).map((tool:any)=>[tool.name,tool]));
@@ -75,7 +75,7 @@ export default function McpConnections({api,s,ui,busy,rows,onChange,expectedRevi
               {!tool.supported&&<p className="hn-help">当前不支持：{ui.errorText?.(tool.unsupportedReason)??tool.unsupportedReason}。此工具无法启用。</p>}<JsonDetails label="查看参数与服务器声明" value={{inputSchema:tool.inputSchema,annotations:tool.annotations??{},schemaHash:tool.schemaHash}}/>
             </div>;
           })}</>}
-        <p className="hn-note">服务编号：{server.id}。连接、参数或工具定义变更后，旧任务与审批需要重新核对。修改完成后点击本页“保存工具与连接”。</p>
+        <p className="hn-note">服务编号：{server.id}。连接、参数或工具定义变更后，旧任务与审批需要重新核对。修改完成后点击本页“保存工具连接”。</p>
       </details>;
     })}
   </>;

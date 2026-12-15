@@ -24,13 +24,13 @@ export async function ownerAgendaChange({factory:f,agent,admittedIds,adapter,inp
   const context={agent,origin:'owner',ownerSourceIds:admittedIds,jobId:receiptKey};
   const prepared=functions.prepare(input,context);
   const result=await review({currentOwnerInput:sources,localUtcOffsetMinutes:f.autonomy.settings(agent).timeZoneOffsetMinutes,tool:adapter.definition.id,proposal:input,preview:prepared});
-  valid();
   let decision;
   try{decision=JSON.parse(result.text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu,'$1'));}catch{}
   const source=sources.find(s=>s.id===decision?.ownerSourceId);
   const confirmed=decision?.decision==='authorized'&&source?.id===input.ownerSourceId&&typeof decision.quote==='string'&&decision.quote.trim()&&source.text.includes(decision.quote);
   const outcome=confirmed?'completed':'needs-clarification';
   f.journal.endAttempt(result.rid,{state:'completed',usage:result.usage,usageConfidence:result.usage?'reported':'unknown',textChars:result.text.length,reasoningChars:result.reasoningChars});
+  valid();
   if(!confirmed)return {status:outcome};
   return f.journal.transaction(()=>{
     valid();for(const id of admittedIds)validSource(f,agent,id);

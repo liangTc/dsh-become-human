@@ -1,7 +1,16 @@
 import React,{useEffect,useRef,useState} from 'react';
 
-const labels:Record<string,string>={proposed:'等待批准','changes-requested':'等待按反馈修订',pending:'等待批准',approved:'已批准，等待开发',developing:'正在开发',creating:'正在准备开发会话',checking:'正在核验',verifying:'正在核验',installing:'宿主正在安装',completed:'已安装',rejected:'已拒绝',failed:'未完成','needs-verification':'需要核验',unknown:'结果待确认',interrupted:'已中断',cancelled:'已取消'};
+const labels:Record<string,string>={proposed:'等待批准','changes-requested':'等待按反馈修订',pending:'等待批准',approved:'已批准，等待开发',developing:'正在开发',creating:'正在准备开发会话',checking:'正在核验',verifying:'正在核验',installing:'宿主正在安装',completed:'业务和重启验证通过','installed-pending-verification':'已安装，待业务验证',rejected:'已拒绝',failed:'未完成','needs-verification':'需要核验',unknown:'结果待确认',interrupted:'已中断',cancelled:'已取消'};
 const errors:Record<string,string>={
+  DEVELOPMENT_SAMPLE_INVALID:'样例须为合成数据，请核对工具名和 JSON，移除密钥、路径和网址。',
+  DEVELOPMENT_SAMPLE_NOT_REGISTERED:'未找到批准样例所需的工具，无法验证本次交付。',
+  DEVELOPMENT_SAMPLE_UNSAFE:'工具不满足本地只读条件，未执行验收样例。',
+  DEVELOPMENT_SAMPLE_FAILED:'业务样例未执行成功，请核对输入约束、输出和工具配置。',
+  DEVELOPMENT_SAMPLE_MISMATCH:'实际业务结果与批准样例不一致。',
+  DEVELOPMENT_SAMPLE_CHANGED:'验证过程中工具定义或权限有变化，结果无效。',
+  DEVELOPMENT_RESTART_FAILED:'未能确认后台已重启并保留原会话。',
+  DEVELOPMENT_RESTART_CHANGED:'重启后工具定义发生变化，本次验证未通过。',
+  DEVELOPMENT_CAPABILITIES_CHANGED:'可复用的插件已经变化，请重新核对开发需求。',
   STALE_SESSION:'人物会话已变化，请重新打开此页。',
   SESSION_RETIRING:'人物正在退役，已暂停推进本次开发。',
   REQUEST_ID_CONFLICT:'此请求的内容与已有记录不同，请刷新并核对原请求。',
@@ -40,6 +49,11 @@ const errors:Record<string,string>={
   DEVELOPMENT_PAUSED:'宿主正在更新或关闭，开发进度已保留，暂不继续执行。',
   DEVELOPMENT_RUNTIME_UNAVAILABLE:'Human 后台暂时不可用，开发进度已保留，等待后台恢复。',
   DEVELOPMENT_CREATE_UNKNOWN:'开发会话创建结果待确认；系统不会自动创建第二个会话，请核对宿主记录。',
+  DEVELOPMENT_TEST_REQUIRED:'未找到可运行的插件测试。请在原开发会话中检查测试文件和批准的验证命令。',
+  DEVELOPMENT_TEST_FAILED:'验证进程未成功结束。请在原开发会话中核对注册和测试输出，修正后重新验证。',
+  DEVELOPMENT_TEST_CASE_FAILED:'插件测试未通过，暂未安装。在原开发会话中查看 .human-test.tap 里的首个 not ok，对照需求核对实现和测试预期。',
+  DEVELOPMENT_TEST_EVIDENCE_INVALID:'未取得有效的测试结果。请在原开发会话中检查 .human-test.tap，确认有用例执行且通过。',
+  DEVELOPMENT_VERIFICATION_FAILED:'宿主已执行验证命令，但命令未成功。请检查原开发会话的工具输出，暂未安装。',
   DEVELOPMENT_HOST_TEST_RECEIPT_REQUIRED:'尚未找到宿主执行验证命令的真实回执，暂未安装。核对开发记录后可再次核验。',
   DEVELOPMENT_MODEL_ACCESS_DENIED:'开发模型拒绝访问。请检查宿主模型的凭据、账户权限及开通状态；本任务未自动重新提交。',
   DEVELOPMENT_MODEL_QUOTA_EXCEEDED:'开发模型的账户余额或套餐额度不足，本任务未自动重新提交。',
@@ -81,6 +95,32 @@ const errors:Record<string,string>={
 };
 const time=(value:any)=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—';
 
+function Delivery({item}:any){
+  const d=item.delivery,usage=item.hostUsage;
+  if(!d&&!usage&&!item.artifact&&!item.openedAt)return null;
+  const stages:any={install:'宿主安装',registration:'能力注册',business:'业务样例',restart:'重启再测'};
+  const states:any={pending:'待验证',running:'进行中',passed:'通过',failed:'失败'};
+  const elapsed=(start:number,end:number)=>Number.isFinite(end-start)?' · '+Math.max(0,(end-start)/1000).toFixed(1)+' 秒':'';
+  return <>
+    {item.status==='installed-pending-verification'&&<p>没有已核验的只读样例。实际业务结果仍待确认。</p>}
+    {item.recovery?.status==='restored'?<p>已恢复安装前的配置和插件，后台处于暂停状态。</p>:['failed','interrupted'].includes(item.recovery?.status)?<p>恢复尚未完成，请查看插件安装记录。</p>:null}
+    <details className="hn-advanced">
+      <summary>开发用量和核验记录</summary>
+      <p>开发会话{elapsed(item.openedAt,item.hostEndedAt)} · 观察到 {usage?.requests??'未知'} 次模型请求 · 重跑验证 {usage?.corrections??'未知'} 次</p>
+      <p>输入 {usage?.inputTokens??'未知'} · 输出 {usage?.outputTokens??'未知'} · 缓存读取 {usage?.cacheReadTokens??'未知'} · 缓存写入 {usage?.cacheWriteTokens??'未知'} token</p>
+      {item.artifact&&<p>包校验通过{elapsed(item.checkStartedAt,item.checkedAt)} · 测试 {item.artifact.proof?.passed}/{item.artifact.proof?.tests}</p>}
+      {Object.entries<any>(d?.stages??{}).map(([key,row])=><p key={key}>{stages[key]} · {states[row.status]}{elapsed(0,row.elapsedMs)}</p>)}
+      {item.sample&&<Sample sample={item.sample}/>}
+    </details>
+  </>;
+}
+function Sample({sample}:any){
+  return <section aria-label="只读验收样例" style={{overflowWrap:'anywhere'}}>
+    <strong>只读验收样例 · {sample.capability}</strong>
+    <p>输入 <code>{sample.inputJson}</code></p>
+    <p>完整预期输出 <code>{sample.expectedJson}</code></p>
+  </section>;
+}
 export default function PluginDevelopment({api,s,ui}:any){
   const {Button,Check,Band}=ui,sessionId=s.sessionId;
   const [data,setData]=useState<any>(null),[error,setError]=useState(''),[pending,setPending]=useState(false),[review,setReview]=useState<any>(null),[consent,setConsent]=useState(false),[nonce,setNonce]=useState(0);
@@ -111,15 +151,18 @@ export default function PluginDevelopment({api,s,ui}:any){
       <p className="hn-note">{item.packageName} · {time(item.updatedAt??item.updated??item.createdAt??item.created)}</p>
       {item.code||item.error?<p role="status">{errors[item.code??item.error]??ui.errorText?.(item.code??item.error)??item.code??item.error}</p>:null}
       {item.developmentSessionId||item.hostSessionId?<p className="hn-note">开发记录：{item.developmentSessionId??item.hostSessionId}</p>:null}
+      <Delivery item={item}/>
       <div className="hn-row">
         {['proposed','pending','changes-requested'].includes(item.status)?<><Button primary disabled={pending} onClick={()=>control('plugin-development-review',item.id)}>查看需求与授权</Button><Button disabled={pending} onClick={()=>control('plugin-development-reject',item.id)}>拒绝此请求</Button></>:null}
-        {!['proposed','pending','changes-requested','completed','rejected','cancelled'].includes(item.status)||item.status==='cancelled'&&item.developmentSessionId&&!item.installInput?<Button disabled={pending} onClick={()=>control('plugin-development-refresh',item.id)}>核对当前结果</Button>:null}
+        {!['proposed','pending','changes-requested','completed','installed-pending-verification','rejected','cancelled'].includes(item.status)||item.status==='cancelled'&&item.developmentSessionId&&!item.installInput?<Button disabled={pending} onClick={()=>control('plugin-development-refresh',item.id)}>核对当前结果</Button>:null}
       </div>
     </article>)}
     {review?<section className="hn-card" aria-label="批准能力开发">
       <h4>确认本次开发与安装 · 第 {review.proposal.revision??1} 版</h4>
       {review.proposal.requirementBasis?.kind==='owner-request'?<section aria-label="主人原始需求"><strong>主人原始需求</strong>{review.proposal.requirementBasis.sources.map((source:any)=><blockquote key={source.id} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{source.text}{source.developmentOnly?<small>（开发测试需求，不作为人格经历）</small>:null}</blockquote>)}</section>:<p>这是 Human 自行提出的建议，尚未获得开发与安装授权。</p>}
       <p>Human 的实现理解：{review.proposal.need}</p><p>验收结果：{review.proposal.expectedOutcome}</p><p>开发范围：{review.proposal.scope}</p>
+      {review.proposal.similar?.length?<p>已有插件注册了同名工具，请先核对是否可以复用。{review.proposal.similar.join('、')}</p>:null}
+      {review.proposal.sample?<Sample sample={review.proposal.sample}/>:<p>此请求未提供只读样例，安装后将标为待业务验证。不会使用真实写入来验收。</p>}
       {(review.proposal.feedbackHistory??[]).map((row:any)=><p key={row.requestId}>主人反馈（第 {row.revision} 版）：{row.text}</p>)}
       <label className="hn-field"><span>需要修改的地方</span><textarea aria-label="开发需求修改意见" rows={3} maxLength={2000} value={feedback} onChange={event=>{setFeedback(event.target.value);feedbackRequest.current=null;}}/></label>
       <Button disabled={pending||!feedback.trim()} onClick={()=>{feedbackRequest.current??=crypto.randomUUID();void control('plugin-development-request-changes',review.proposal.id,{requestId:feedbackRequest.current,expectedRevision:review.proposal.revision??1,feedback});}}>要求修订后再批准</Button>

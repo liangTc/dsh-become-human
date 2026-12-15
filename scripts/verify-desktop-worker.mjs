@@ -29,11 +29,14 @@ try{
   await fs.writeFile(path.join(dir,'package.json'),JSON.stringify({name:profile,private:true,dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','human-worker-probe']}}}));
   await fs.writeFile(path.join(probe,'package.json'),JSON.stringify({name:'human-worker-probe',version:'1.0.0',type:'module',main:'index.mjs',dsh:{bundle:{patch:'./cordis.patch.yml'}}}));
   await fs.writeFile(path.join(probe,'cordis.patch.yml'),'- insert:\n    - id: human-worker-probe\n      name: human-worker-probe\n');
-  await fs.writeFile(path.join(probe,'index.mjs'),`export const inject=['connection','webServer'];
+  await fs.copyFile(path.resolve(import.meta.dirname,'../plugins/become-human/dsh-compatibility.mjs'),path.join(probe,'dsh-compatibility.mjs'));
+  await fs.writeFile(path.join(probe,'index.mjs'),`import {authenticatedWorkerUrl} from './dsh-compatibility.mjs';
+export const inject=['connection','webServer'];
 export function apply(ctx){
   ctx.connection.fetch.register({path:'/api/human-worker-probe',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json({ready:true,proxyPreserved:process.env.HTTPS_PROXY==='http://127.0.0.1:9876'})});
-  const url=ctx.connection.authenticatedUrl('http://127.0.0.1:'+ctx.webServer.port+'/');
-  process.send({url});
+  authenticatedWorkerUrl(ctx,${JSON.stringify(manifest.version)}).then(url=>process.send({url}),error=>{
+    process.send({error:/^[A-Z_]+$/.test(error.message)?error.message:'WORKER_SMOKE_FAILED'});
+  });
 }`);
   await fs.writeFile(path.join(home,'runtime-selection.json'),JSON.stringify({apiKeyEnv:'HUMAN_SMOKE_KEY',apiKeyEnvs:['HUMAN_SMOKE_KEY']}));
   const launch=nodeChild(worker,[],{...process.env,HTTPS_PROXY:'http://127.0.0.1:9876',NO_PROXY:'127.0.0.1,localhost',BH_RUNTIME_HOME:home,BH_RUNTIME_PROFILE:profile,BH_RUNTIME_PORT:String(port),BH_DSH_ENTRY:resolveDshEntry(),HUMAN_SMOKE_KEY:'fixture-only'});
@@ -43,6 +46,7 @@ export function apply(ctx){
   const ready=once(child,'message',{signal:AbortSignal.timeout(45000)});
   ended=once(child,'exit');
   const [message]=await Promise.race([ready,ended.then(([code])=>{throw Error('Worker exited '+code+' '+output.replace(/([?&]token=)[^\s]+/g,'$1[redacted]'));})]);
+  if(message.error)throw Error(message.error);
   const url=new URL(message.url);
   assert.equal(url.origin,'http://127.0.0.1:'+port);
   const login=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(5000)});
@@ -58,6 +62,9 @@ export function apply(ctx){
   }
   assert.equal(reply.status,200);
   assert.deepEqual(await reply.json(),{ready:true,proxyPreserved:true});
+  const anonymous=await fetch(new URL('/api/human-worker-probe',url),{redirect:'manual',signal:AbortSignal.timeout(5000)});
+  await anonymous.body?.cancel();
+  assert([401,403].includes(anonymous.status),'A private worker request without a cookie must be denied');
   console.log('Verified private worker, IPC and authenticated HTTP on DSH '+manifest.version+' / '+(process.versions.electron?'Electron '+process.versions.electron:'Node '+process.versions.node));
 }finally{
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill();await ended;}

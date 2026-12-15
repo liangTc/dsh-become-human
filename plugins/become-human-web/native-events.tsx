@@ -1,10 +1,11 @@
 import {safeStreamCounts,validStreamCount} from './runtime/model-records.mjs';
+import {exportEvent} from './runtime/turn-diagnostics.mjs';
 import React,{useMemo,useState} from 'react';
 
 const types=[['','全部类型'],['wake','唤醒与等待'],['task','任务'],['action','行动与文件'],['model','模型请求'],['learning','记忆与学习'],['delivery','手机投递'],['message','消息'],['skill','技能'],['configuration','设置与授权'],['system','系统']];
 const typeNames:Record<string,string>=Object.fromEntries(types);
 const statuses:Record<string,string>={submitted:'已发起（历史事件）',success:'已完成',running:'进行中',wait:'等待中',suspended:'已保留进度',failed:'需要处理',unknown:'结果待确认',completed:'已完成',selected:'已选择方向',executed:'已完成分析',generated:'已生成',cancelled:'已停止',paused:'已暂停',blocked:'等待处理',expired:'已到期',proposed:'等待确认',approved:'已批准',active:'进行中','evidence-insufficient':'证据不足','validation-rejected':'结果未通过校验','needs-evidence':'需要补充证据','awaiting-review':'等待验收'};
-const lanes:Record<string,string>={selection:'选择问题',executor:'子任务分析',foreground:'与你交流',autonomous:'自主执行',reminder:'准备提醒',scheduled:'定时任务',action:'行动与文件',tool:'工具执行'};
+const lanes:Record<string,string>={selection:'选择问题',executor:'子任务分析',foreground:'与你交流',autonomous:'自主执行',reminder:'准备提醒',scheduled:'定时任务',action:'报告',tool:'操作记录'};
 const eventNames:Record<string,string>={
   'timer-wake':'到达检查时间','brain-wait':'检查后选择等待','task-created':'创建一项任务','direction-selected':'确定当前方向','task-ready':'任务已就绪','task-executing':'开始推进任务','task-suspended':'保存任务进度','task-completed':'任务已完成','task-failed':'任务需要处理','task-cancelled':'本次任务已结束',
   'context-assembled':'整理现状与相关记忆','context-input-blocked':'本轮上下文超出预算','dispatch':'发起模型请求','attempt-selected':'完成方向选择','attempt-executed':'完成任务分析','attempt-completed':'模型请求已完成','attempt-generated':'回复已生成','attempt-failed':'模型请求未完成','attempt-cancelled':'停止当前请求','attempt-validation-rejected':'输出未通过校验','attempt-evidence-insufficient':'资料不足以支持结论',
@@ -51,7 +52,7 @@ export default function EventLog({api,s,ui}:any){
   }
   function reset(){setError('');setDraft(emptyFilters());setFilters(emptyFilters());setCursors([{}]);setNonce(value=>value+1);}
   function downloadItems(items:any[],scope:string,query:any,metadata:any){
-    ui.download({total:metadata.total,tracingSince:metadata.tracingSince,deliveryHistory:metadata.deliveryHistory,hasMore:scope==='page'&&metadata.hasMore,next:scope==='page'?metadata.next:null,exportScope:scope,exportedCount:items.length,filters:query,items:items.map(event=>({...event,data:safeFields(event.data)}))},'human-events-'+scope+'.json');
+    ui.download({total:metadata.total,tracingSince:metadata.tracingSince,deliveryHistory:metadata.deliveryHistory,hasMore:scope==='page'&&metadata.hasMore,exportScope:scope,exportedCount:items.length,filters:{type:query.type,status:query.status,lane:query.lane,from:query.from,to:query.to,keywordApplied:!!query.query},items:items.map(exportEvent)},'human-events-'+scope+'.json');
   }
   async function exportAll(){
     setExporting(true);setError('');

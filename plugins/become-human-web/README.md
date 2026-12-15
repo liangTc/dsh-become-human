@@ -2,7 +2,7 @@
 
 **以独立人格为核心，拥有记忆与自主行动能力，能通过插件拓展自己的 Personal Agent。**
 
-`0.7.3` 支持 Windows、Linux、macOS 的 DSH Web，以及 Windows 和 Apple Silicon 的 DSH Desktop。[发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)
+最新正式版支持 Windows、Linux、macOS 的 DSH Web，以及 Windows 和 Apple Silicon 的 DSH Desktop。[发行说明](https://github.com/liangTc/dsh-become-human/releases/latest)
 
 ## 能力
 
@@ -15,15 +15,15 @@
 
 首次设置可选择「个人工作助手」，再指定可观察的 DSH 会话和本机工作目录。文件变动记录包含路径和变更类型，文件正文保留在磁盘上。[工作观察](docs/WORK_OBSERVATION.md)
 
-Web 使用 Node.js 24+ 和 DSH `0.2.0-rc.2`。Desktop 使用应用自带运行环境，支持 DSH `0.2.2-rc.3` 和 `0.2.2-rc.5`。
+Web 使用 Node.js 24+ 和 DSH `0.2.0-rc.2`。Desktop 使用应用自带运行环境，支持 DSH `0.2.2-rc.3` 和 `0.2.2-rc.5`，Windows 还支持 `0.3.0-rc.2`。
 
 **Web 安装命令**
 
 ```sh
-npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@0.7.3 --registry=https://registry.npmjs.org/
+npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
 ```
 
-**Desktop** 进入「插件 → 添加插件」，填入 `dsh-become-human-web@0.7.3` 或下载好的 tgz 绝对路径，安装后启用并重启。[预构建包与校验文件](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)
+**Desktop** 进入「插件 → 添加插件」，填入 `dsh-become-human-web@latest` 或下载好的 tgz 绝对路径，安装后启用并重启。[预构建包与校验文件](https://github.com/liangTc/dsh-become-human/releases/latest)
 
 打开 **Human → 选择模型 → 设置人物与额度 → 创建并启动**。自主活动和人格偏移默认关闭，按需开启。模型先在宿主配置，凭据通过引用解析；首次设置不接收明文密钥。
 
@@ -35,7 +35,7 @@ npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh pl
 
 插件开发费用由宿主计量，不计入 Human 自主额度。实际代码执行沿用宿主权限；安装审批不自动授权新增工具。模型调用、配置的搜索与 IM 服务会接收完成调用所需内容。
 
-自主发现缺口、人格变化、跨日运行及各平台的验收结果见[测试记录](docs/TESTING_STATUS.md)。
+自主发现缺口、人格变化、跨日运行及各平台的验收结果见[测试记录](docs/TESTING_STATUS.md)和[后续改造清单](https://github.com/liangTc/dsh-become-human/blob/main/docs/UPGRADE_BACKLOG.md)。
 
 [使用指南](docs/USAGE.md) · [配置说明](docs/CONFIGURATION.md) · [插件生命周期](docs/PLUGIN_LIFECYCLE.md) · [核心设计](docs/CORE_DESIGN.md)
 

@@ -47,5 +47,31 @@ try{
    assert.equal(taskBoard({journal:{db:tasks,assertAdmitted:()=>{}}},'human',{query:'recent-done'}).filteredCounts.all,1);
   }finally{tasks.close();}
  });
+ test('a chat report has one approval across pagination, then a single saved file',()=>{
+  const tasks=new DatabaseSync(':memory:');
+  try{
+   tasks.exec("CREATE TABLE human_action (agent,id,kind,title,status,goal,note_ids,digest,bytes,path,receipt,reason,created,updated); CREATE TABLE metadata (agent,key,value); CREATE TABLE human_tool_job (agent,id,tool,status,created,updated,error,result);");
+   const list=filters=>taskBoard({journal:{db:tasks,assertAdmitted:()=>{}}},'human',filters);
+   const tool=tasks.prepare("INSERT INTO human_tool_job VALUES(?,?,?,?,1,?,NULL,NULL)");
+   const report=tasks.prepare("INSERT INTO human_action VALUES('human',?,'write-report',?,'proposed',NULL,'[]',NULL,1,NULL,NULL,NULL,1,?)");
+   tool.run('human','approval','write-learning-report','awaiting-approval',15);
+   tool.run('human','other','read-public-page','failed',99);
+   report.run('chat','从聊天保存',11);
+   report.run('goal','目标独立报告',12);
+   const owner=tasks.prepare('INSERT INTO metadata VALUES(?,?,?)');
+   owner.run('human','capabilityOwnedAction:chat',JSON.stringify({jobId:'approval'}));
+   owner.run('unrelated','capabilityOwnedAction:goal',JSON.stringify({jobId:'approval'}));
+   const first=list({group:'attention',limit:1});
+   assert.equal(first.counts.all,3);assert.equal(first.counts.attention,3);assert.equal(first.total,3);
+   assert.equal(first.items[0].recordId,'chat');assert.equal(first.items[0].jobId,'approval');assert.equal(first.items[0].status,'awaiting-approval');
+   assert.equal(list({group:'attention',offset:1,limit:1}).items[0].recordId,'goal');
+   assert.equal(list({source:'action'}).total,2);assert.equal(list({source:'tool'}).total,1);
+   assert.equal(list({source:'tool',recordId:'approval'}).items[0].recordId,'approval');
+   tasks.exec("UPDATE human_tool_job SET status='queued' WHERE id='approval'");
+   assert.equal(list({group:'pending'}).items[0].recordId,'chat');
+   tasks.exec("UPDATE human_tool_job SET status='completed' WHERE id='approval';UPDATE human_action SET status='completed',receipt='{}' WHERE id='chat'");
+   const done=list({group:'done'});assert.equal(done.total,1);assert.equal(done.items[0].actionId,'chat');assert.ok(done.items[0].result.receipt);
+  }finally{tasks.close();}
+ });
  console.log(JSON.stringify({passed:cases.length,cases}));
 }finally{db.close();}

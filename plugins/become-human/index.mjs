@@ -11,15 +11,15 @@ import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import {conversationPolicy} from './conversation.mjs';
 import {getDshRuntimeVersion} from '@deepseek-ai/dsh-app-boot';
-import {supportedRuntimeVersion} from './dsh-compatibility.mjs';
+import {supportedRuntimeVersion,authenticatedWorkerUrl} from './dsh-compatibility.mjs';
 import {HumanFactory} from './driver.mjs';
 import {queueWorkObservation,restoreWorkObservation} from './work-observation-runtime.mjs';
-import {DeletionLab} from './deletion.mjs';
 import {SessionRetirement} from './retirement.mjs';
 import {expressionStatus} from './expression.mjs';
 import {supersedeOwnerBatch,conversationSettings,foregroundPriorityCause} from './owner-turns.mjs';
 import {replyPresentation} from './presentation.mjs';
-import {verifiedOwnerChannel} from './owner-ingress.mjs';
+import {probeDevelopment} from './development-probe.mjs';
+import {verifiedOwnerChannel,verifiedDevelopmentProof} from './owner-ingress.mjs';
 import {HumanMedia} from './multimodal.mjs';
 import {experienceService} from './experience-service.mjs';
 export const name='become-human';
@@ -46,8 +46,6 @@ export async function apply(ctx,config){
     journal.safety=storage.ledger;
     factory.autonomy.legacyQuietHours=config.legacyQuietHours;
     factory.media=new HumanMedia(journal,factory.domain,scoped.attachments);
-    const deletionLab=await new DeletionLab(path.join(root,'deletion-lab'),journal).init();
-    scoped.effect(()=>()=>deletionLab.close());let deletionPreview=null;
     const idFile=path.join(root,'agent.json');let id;
     try{id=JSON.parse(await fs.readFile(idFile,'utf8')).sessionId;}catch(e){if(e.code!=='ENOENT')throw e;id=crypto.randomUUID();}
     async function syncMcpPolicy(sessionId){
@@ -84,6 +82,7 @@ export async function apply(ctx,config){
     journal.db.prepare('UPDATE control SET used=? WHERE id=?').run(storage.ledger.used(),id);journal.put(id,'budgetBase',storage.ledger.budget.base);journal.put(id,'budgetRound',storage.ledger.budget.round);
     const workspace=await scoped.workspaceRegistry.create(process.cwd());await workspace.attachSession(id);
     for(const event of agent.session.snapshotEvents())if(event.type==='user/message')factory.domain.observe(id,event.data,event.time);
+    journal.put(id,'ownerScenesMigrated',true);
     factory.domain.repairWorkLabelMemories(id);
     initializeDevelopment(factory,id);
     restoreWorkObservation(agent);
@@ -139,13 +138,20 @@ export async function apply(ctx,config){
       const modelFailures=journal.value(id,'modelFailures',{});
       const autonomy={...factory.autonomy.snapshot(id),modelRetryAt:autonomyBrief.modelRetryAt,learningPack:{available:!!factory.learningPack.provider,active:factory.learningPack.available(factory.autonomy.settings(id))}},autonomyEnabled=autonomy.settings.enabled;
       const management=factory.management.snapshot(id);
-      return lastSafeState={...brief,publicSources:factory.publicSources.status(),workObservation:factory.workObservation.indicator(id),plugin:'dsh-become-human',run,expression:expressionStatus(factory.management.skills,id),management,revision:journal.db.prepare('SELECT total_changes() AS n').get().n+storage.ledger.rows.length,runtime:runtimeVersion,reasoningEffort:config.reasoningEffort??'provider-default',retryableInput:retryIds().length>0,localQuotaEnabled:false,modelLimitPolicy:'host-provider-defaults',used:storage.ledger.used()-storage.ledger.budget.base,cumulativeUsed:storage.ledger.used(),budgetRound:journal.value(id,'budgetRound','legacy'),budget:null,remaining:journal.value(id,'remaining',0),longRun:journal.longRunStats(id),successes:journal.value(id,'successes',0),intervalMs:factory.config.intervalMs,interactiveOnly:autonomyEnabled?false:config.interactiveOnly,lastUsage:journal.value(id,'lastUsage',null),lastUsageConfidence:journal.value(id,'lastUsageConfidence','legacy-unverified'),persona:factory.domain.persona(id).core,memory:journal.value(id,'memory','尚无简记。'),receipt:journal.value(id,'receipt',0),messages:rows,attempts,modelFailures,responseRecovery:{pending:journal.staged(id).length,committed:journal.db.prepare("SELECT count(*) AS n FROM response_stage WHERE agent=? AND state='committed'").get(id).n},deletion:{...deletionLab.status(),preview:deletionPreview?.expires>Date.now()?deletionPreview:null},safety:storage.ledger.status(),retirement:{operations:retirement.status(),preview:retirementPreview?.expires>Date.now()?retirementPreview:null},memories:factory.domain.list(id,{limit:20}),personaState:factory.domain.persona(id),goals:factory.domain.context(id).goals,reminders:factory.reminders.list(id),autonomy,modelGate:{inflight:factory.inflight,unbudgetedCalls:'denied',tools:autonomyEnabled?'public-research-and-exact-approved-report':'disabled',nativeUpload:'disabled',fork:'disabled',embedding:'disabled'},audit:journal.db.prepare('SELECT seq,kind,data FROM audit WHERE agent=? ORDER BY seq DESC LIMIT 12').all(id)};
+      return lastSafeState={...brief,publicSources:factory.publicSources.status(),workObservation:factory.workObservation.indicator(id),plugin:'dsh-become-human',run,expression:expressionStatus(factory.management.skills,id),management,revision:journal.db.prepare('SELECT total_changes() AS n').get().n+storage.ledger.rows.length,runtime:runtimeVersion,reasoningEffort:config.reasoningEffort??'provider-default',retryableInput:retryIds().length>0,localQuotaEnabled:false,modelLimitPolicy:'host-provider-defaults',used:storage.ledger.used()-storage.ledger.budget.base,cumulativeUsed:storage.ledger.used(),budgetRound:journal.value(id,'budgetRound','legacy'),budget:null,remaining:journal.value(id,'remaining',0),longRun:journal.longRunStats(id),successes:journal.value(id,'successes',0),intervalMs:factory.config.intervalMs,interactiveOnly:autonomyEnabled?false:config.interactiveOnly,lastUsage:journal.value(id,'lastUsage',null),lastUsageConfidence:journal.value(id,'lastUsageConfidence','legacy-unverified'),persona:factory.domain.persona(id).core,memory:journal.value(id,'memory','尚无简记。'),receipt:journal.value(id,'receipt',0),messages:rows,attempts,modelFailures,responseRecovery:{pending:journal.staged(id).length,committed:journal.db.prepare("SELECT count(*) AS n FROM response_stage WHERE agent=? AND state='committed'").get(id).n},safety:storage.ledger.status(),retirement:{operations:retirement.status(),preview:retirementPreview?.expires>Date.now()?retirementPreview:null},memories:factory.domain.list(id,{limit:20}),personaState:factory.domain.persona(id),goals:factory.domain.context(id).goals,reminders:factory.reminders.list(id),autonomy,modelGate:{inflight:factory.inflight,unbudgetedCalls:'denied',tools:autonomyEnabled?'public-research-and-exact-approved-report':'disabled',nativeUpload:'disabled',fork:'disabled',embedding:'disabled'},audit:journal.db.prepare('SELECT seq,kind,data FROM audit WHERE agent=? ORDER BY seq DESC LIMIT 12').all(id)};
     }
+    const developmentChecks=new Set();
     let operations=Promise.resolve();
     const mutate=(input,ownerChannel=null)=>operations=operations.catch(()=>{}).then(async()=>{
       let actionResult,mcpDiscovery;
       if(!input||typeof input!=='object')throw new Error('INVALID_REQUEST');
       if(input.op!=='pause'&&input.sessionId!==undefined&&input.sessionId!==id)throw new Error('STALE_SESSION');
+      if(input.op==='plugin-development-probe'){
+        if(ownerChannel!=='development-verifier'||input.sessionId!==id||developmentChecks.has(input.taskId))throw Error('DEVELOPMENT_APPROVAL_REQUIRED');
+        const guard=()=>{storage.guard(id);if(agent.active||agent.desired().desired!=='paused')throw Error('PAUSE_REQUIRED');};
+        guard();developmentChecks.add(input.taskId);
+        return probeDevelopment(factory,id,input,guard);
+      }
       if(input.op==='plugin-development-feedback-sync'){
         if(input.sessionId!==id)throw Error('STALE_SESSION');storage.guard(id);return syncDevelopmentFeedback(agent,input.items);
       }else if(input.op==='learning-manage'){
@@ -175,16 +181,22 @@ export async function apply(ctx,config){
         if(input.sessionId!==id)throw new Error('STALE_SESSION');if(agent.active||agent.desired().desired!=='paused')throw new Error('PAUSE_REQUIRED');
         await factory.tools.configure(id,input.settings,input.expectedRevision);
         await syncMcpPolicy(id);
-      }else if(['tool-submit','tool-cancel','tool-approve'].includes(input.op)){
+      }else if(['tool-cancel','tool-approve'].includes(input.op)){
         if(input.sessionId!==id)throw new Error('STALE_SESSION');
-        if(input.op==='tool-submit')factory.tools.submit(id,input);else if(input.op==='tool-approve')await factory.tools.approve(id,input.jobId,input);else {factory.tools.cancel(id,input.jobId,input.expectedVersion);await journal.safety?.anchor();}
+        if(input.op==='tool-approve')await factory.tools.approve(id,input.jobId,input);else {factory.tools.cancel(id,input.jobId,input.expectedVersion);await journal.safety?.anchor();}
         if(agent.desired().desired==='running'){agent.wake=true;agent.pump();}
-      }else if(['action-propose-report','action-approve','action-cancel'].includes(input.op)){
+      }else if(['action-approve','action-cancel'].includes(input.op)){
         if(input.sessionId!==id)throw new Error('STALE_SESSION');
-        if(input.op==='action-propose-report'){if(input.goal!==undefined)throw new Error('INVALID_ACTION_GOAL');actionResult=factory.actions.proposeReport(id,{requestId:input.requestId,title:input.title,noteIds:input.noteIds});}
-        else if(input.op==='action-approve'){actionResult=factory.actions.approve(id,input.actionId,{expectedVersion:input.expectedVersion,digest:input.digest});await journal.safety.anchor();}
+        if(input.op==='action-approve'){actionResult=factory.actions.approve(id,input.actionId,{expectedVersion:input.expectedVersion,digest:input.digest});await journal.safety.anchor();}
         else {actionResult=factory.actions.cancel(id,input.actionId,{expectedVersion:input.expectedVersion});await journal.safety.anchor();journal.put(id,'action-loop-error:'+input.actionId,null);if(journal.value(id,'actionLoopError',null)?.actionId===input.actionId)journal.put(id,'actionLoopError',null);}
         factory.goals.reconcile(id);if(agent.desired().desired==='running'){agent.wake=true;agent.pump();}
+      }else if(input.op==='person-speech'){
+        if(input.sessionId!==id)throw Error('STALE_SESSION');
+        if(ownerChannel!=='web')throw Error('SIGNED_CONTROL_REQUIRED');
+        storage.guard(id);factory.domain.people.change(id,input);
+      }else if(input.op==='recall-feedback'){
+        if(input.sessionId!==id)throw Error('STALE_SESSION');
+        storage.guard(id);factory.domain.feedback.change(id,input);
       }else if(factory.management.handles(input.op)){if(agent.active||agent.desired().desired!=='paused')throw new Error('PAUSE_REQUIRED');await factory.management.mutate(id,input);
       }else if(['schedule-create','schedule-update','schedule-toggle','schedule-cancel'].includes(input.op)){
         if(input.sessionId!==id)throw new Error('STALE_SESSION');if(agent.active)throw new Error('AGENT_BUSY');
@@ -241,27 +253,28 @@ export async function apply(ctx,config){
         try{factory.domain.save(id,{type:input.type,payload:input.payload,refs:[sourceId],truth:input.namespace==='fictional'?'fictional':'factual',namespace:input.namespace??'real'});}
         catch(error){journal.db.prepare('DELETE FROM source_record WHERE id=? AND agent=?').run(sourceId,id);throw error;}
       }else if(['persona-auto','persona-rollback','role-save'].includes(input.op)){throw new Error('PERSONA_AUTO_REMOVED');}
-      else if(input.op==='delete-fixture-preview'){deletionPreview=await deletionLab.create();}
-      else if(input.op==='delete-fixture-confirm'){
-        if(agent.active||agent.desired().desired!=='paused')throw new Error('PAUSE_REQUIRED');
-        await deletionLab.request(input);deletionPreview=null;
-      }
-      else if(input.op==='delete-fixture-recover'){
-        if(agent.active||agent.desired().desired!=='paused')throw new Error('PAUSE_REQUIRED');
-        await deletionLab.recover();deletionPreview=null;
+      else if(input.op==='model-source-restrict'){
+        const routes=factory.config.allowedRoutes??[];
+        if(!Array.isArray(input.routes)||input.routes.some(item=>!routes.some(route=>route.provider===item?.provider&&route.model===item?.model)))throw Error('MODEL_ROUTE_NOT_ALLOWED');
+        // Only revoke. A new generation must re-read credentials and rebuild
+        // the host adapters before a route can be enabled again.
+        const blocked=factory.blockedModelRoutes??=new Set();
+        for(const {provider,model} of input.routes)blocked.add(JSON.stringify([provider,model]));
+        return {restricted:blocked.size};
       }
       else if(input.op==='shutdown-pause'){
         await agent.suspendForShutdown();
         return {desired:'paused',sessionId:id};
       }
-      else if(input.op==='maintenance-pause-if-idle'){
+      else if(input.op==='maintenance-pause-if-idle'||input.op==='refresh-models-if-idle'){
         if(input.sessionId!==id)throw Error('STALE_SESSION');
         if(input.expectedEpoch!==agent.desired().epoch)throw Error('STALE_EPOCH');
         if(agent.active||agent.status==='running')throw Error('AGENT_BUSY');
         if(agent.desired().desired==='running'){
           if(agent.inbox.nextTurn.length||agent.inbox.nextStep.length)throw Error('AGENT_BUSY');
           if(journal.value(id,'driveMode','bounded')!=='continuous')throw Error('PAUSE_REQUIRED');
-          await agent.control('paused');
+          if(input.op==='refresh-models-if-idle')await agent.suspendForShutdown();
+          else await agent.control('paused');
         }
         return {desired:'paused',sessionId:id};
       }
@@ -354,23 +367,13 @@ export async function apply(ctx,config){
         const reader=request.body?.getReader();let parts=[],bytes=0;
         if(reader)while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>8388608){await reader.cancel();return Response.json({error:'TOO_LARGE'},{status:413});}parts.push(Buffer.from(value));}
         const text=Buffer.concat(parts).toString('utf8'),input=JSON.parse(text);if(bytes>786432&&input.op!=='media-upload')return Response.json({error:'TOO_LARGE'},{status:413});
-        const channel=input.op==='message'?verifiedOwnerChannel(ownerIngressKey,request.headers.get('x-human-owner-ingress'),text):null;
+        const channel=['message','person-speech'].includes(input.op)?verifiedOwnerChannel(ownerIngressKey,request.headers.get('x-human-owner-ingress'),text):
+          input.op==='plugin-development-probe'&&verifiedDevelopmentProof(ownerIngressKey,request.headers.get('x-human-development-proof'),text)?'development-verifier':null;
         return Response.json(await mutate(input,channel));
-      }catch(e){return Response.json({error:['INVALID_REQUEST','INVALID_MESSAGE','INVALID_PERSONA','INVALID_RECEIPT','INVALID_REQUEST_ID','REQUEST_ID_CONFLICT','ALREADY_RUNNING','AGENT_BUSY','PAUSE_REQUIRED','NO_RETRYABLE_INPUT','BUDGET_EXHAUSTED','UNKNOWN_OPERATION','NOT_DISPOSABLE_FIXTURE','INVALID_DELETE_CONFIRMATION','DELETE_PREVIEW_STALE','SESSION_RETIRED','LINKED_ARTIFACT','DELETE_PENDING','STALE_SESSION','INVALID_MEMORY','SENSITIVE_MEMORY_REFUSED','INVALID_PERSONA_FIELD','INVALID_EVIDENCE','UNSUPPORTED_CLAIM','INTERACTIVE_ONLY','STALE_EPOCH'].includes(e.message)||/^(?:EXPERIENCE_|BEHAVIOR_|COGNITION_|MATTER_|ATTENTION_|REFLECTION_|OWNER_MATTER_|RUNTIME_MATTER_|STALE_|INVALID_|BUNDLED_|SKILL_|MODEL_ROUTE_|MEMORY_|USE_LEARNING_|NOTE_|TASK_|CONFIGURATION_|PROFILE_|GOAL_|ACTION_|REPORT_|WORK_|CAPABILITY_|TOOL_|MCP_|CUSTOM_MCP_|DSH_|BROWSER_|MEDIA_|MODEL_IMAGE_)/.test(e.message)||/^(INVALID_TASK_RETRY|INVALID_AUTONOMY_SETTINGS|INVALID_SEARCH_SETTINGS|INVALID_LEARNING_SOURCE|SOURCE_URL_NOT_ALLOWED|SIGNED_CONTROL_REQUIRED|INVALID_RESOURCE_GRANT|RESOURCE_GRANT_NOT_FOUND|INVALID_LEARNING_FEEDBACK|LEARNING_NOTE_NOT_FOUND)$/.test(e.message)?e.message:'CONTROL_FAILED'},{status:400});}
+      }catch(e){return Response.json({error:['PERSON_LINK_LIMIT','DEVELOPMENT_APPROVAL_REQUIRED','DEVELOPMENT_SAMPLE_INVALID','DEVELOPMENT_SAMPLE_NOT_REGISTERED','DEVELOPMENT_SAMPLE_UNSAFE','DEVELOPMENT_SAMPLE_CHANGED','DEVELOPMENT_SAMPLE_FAILED','DEVELOPMENT_SAMPLE_MISMATCH','INVALID_REQUEST','INVALID_MESSAGE','INVALID_PERSONA','INVALID_RECEIPT','INVALID_REQUEST_ID','REQUEST_ID_CONFLICT','ALREADY_RUNNING','AGENT_BUSY','PAUSE_REQUIRED','NO_RETRYABLE_INPUT','BUDGET_EXHAUSTED','UNKNOWN_OPERATION','INVALID_DELETE_CONFIRMATION','DELETE_PREVIEW_STALE','SESSION_RETIRED','LINKED_ARTIFACT','STALE_SESSION','INVALID_MEMORY','SENSITIVE_MEMORY_REFUSED','INVALID_PERSONA_FIELD','INVALID_EVIDENCE','UNSUPPORTED_CLAIM','INTERACTIVE_ONLY','STALE_EPOCH'].includes(e.message)||/^(?:EXPERIENCE_|BEHAVIOR_|COGNITION_|MATTER_|ATTENTION_|REFLECTION_|OWNER_MATTER_|RUNTIME_MATTER_|STALE_|INVALID_|BUNDLED_|SKILL_|MODEL_ROUTE_|MEMORY_|USE_LEARNING_|NOTE_|TASK_|CONFIGURATION_|PROFILE_|GOAL_|ACTION_|REPORT_|WORK_|CAPABILITY_|TOOL_|MCP_|CUSTOM_MCP_|DSH_|BROWSER_|MEDIA_|MODEL_IMAGE_)/.test(e.message)||/^(INVALID_TASK_RETRY|INVALID_AUTONOMY_SETTINGS|INVALID_SEARCH_SETTINGS|INVALID_LEARNING_SOURCE|SOURCE_URL_NOT_ALLOWED|SIGNED_CONTROL_REQUIRED|INVALID_RESOURCE_GRANT|RESOURCE_GRANT_NOT_FOUND|INVALID_LEARNING_FEEDBACK|LEARNING_NOTE_NOT_FOUND)$/.test(e.message)?e.message:'CONTROL_FAILED'},{status:400});}
     }});
-    scoped.webServer.register({path:'/become-human',kind:'exact',handler:async(req,res)=>{
-      if(!scoped.connection.authorizeIndex(req,res))return;
-      if(req.method!=='GET'){res.writeHead(405);res.end();return;}
-      const html=await fs.readFile(new URL('./panel.html',import.meta.url));
-      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(html);
-    }});
-    scoped.webServer.register({path:'/become-human-client.js',kind:'exact',handler:async(req,res)=>{
-      const denied=scoped.connection.requestRejection(req);if(denied){res.writeHead(denied);res.end();return;}
-      const js=await fs.readFile(new URL('./client.js',import.meta.url));res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(js);
-    }});
-    scoped.webServer.tapIndex(html=>html.replace('</body>','<a href="/become-human" style="position:fixed;right:18px;bottom:14px;z-index:100000;background:#143b34;color:white;padding:10px 16px;border-radius:10px;font:14px system-ui">自主 Agent 测试</a></body>'));
     // Persist a private one-use launch URL without writing it to tool output.
-    await fs.writeFile(path.join(root,'launch.json'),JSON.stringify({url:scoped.connection.authenticatedUrl('http://127.0.0.1:'+scoped.webServer.port+'/')}));
+    await fs.writeFile(path.join(root,'launch.json'),JSON.stringify({url:await authenticatedWorkerUrl(scoped,runtimeVersion)}),{mode:0o600});
     scoped.effect(()=>async()=>{await operations.catch(()=>{});await retirement.close();await handle.dispose();});
     // Resume only after stores, tool receipts, pending owner inputs and routes
     // are reconciled. The agent retains explicit and protective pauses.

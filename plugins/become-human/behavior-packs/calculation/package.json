@@ -1,0 +1,13 @@
+{
+  "name": "dsh-human-calculation",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "在本地对给定的十进制数进行四则运算",
+  "main": "index.mjs",
+  "files": ["index.mjs", "cordis.patch.yml", "README.md", "LICENSE"],
+  "dsh": {
+    "bundle": {"patch": "./cordis.patch.yml"},
+    "human": {"plugin": {"version": 1, "title": "数值计算"}}
+  }
+}

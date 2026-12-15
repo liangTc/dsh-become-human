@@ -185,6 +185,15 @@ await test('Missing existing dependency lock refuses mutation without calling th
 await test('Recovery does not restore a different human session or start autonomous thinking',async f=>{
  let first=true;f.runtime.close=async()=>{f.closed=true;};f.runtime.start=async()=>{if(first){first=false;throw Error('WORKER_START_FAILED');}f.state.sessionId='unexpected-session';};await f.submit({action:'toggle',name:'dsh-human-example',enabled:false});await f.manager.active;assert.equal(f.manager.blocked.recovery.code,'STALE_SESSION');assert(f.closed);assert.equal(f.resumes,0);
 });
+await test('A signalled worker is stopped, a live unreachable worker still blocks changes',async f=>{
+ f.runtime.state=async()=>{throw Error('WORKER_UNAVAILABLE');};
+ f.runtime.cookie=null;f.runtime.child={exitCode:null,signalCode:null};
+ await assert.rejects(()=>f.manager.maintenanceState(),/WORKER_UNAVAILABLE/);
+ f.runtime.child.signalCode='SIGTERM';
+ assert.equal(await f.manager.maintenanceState(),undefined);
+ f.runtime.waiting=Promise.resolve();
+ await assert.rejects(()=>f.manager.maintenanceState(),/WORKER_UNAVAILABLE/);
+});
 await test('Unavailable runtime still pins recovery to the persisted session identity',async f=>{
  const identityDir=path.join(f.runtime.config.runtimeHome,'become-human');await fs.mkdir(identityDir);await fs.writeFile(path.join(identityDir,'agent.json'),JSON.stringify({sessionId:'preserved-session'}));let firstRead=true,firstStart=true;
  f.runtime.state=async()=>{if(firstRead){firstRead=false;throw Error('WORKER_UNAVAILABLE');}return f.state;};f.runtime.start=async()=>{if(firstStart){firstStart=false;throw Error('WORKER_START_FAILED');}f.state.sessionId='unexpected-session';};

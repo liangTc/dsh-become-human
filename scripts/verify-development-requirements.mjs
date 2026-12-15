@@ -41,6 +41,20 @@ async function fixture(){
 }
 async function check(name,fn){const x=await fixture();try{await fn(x);passed.push(name);console.log('ok '+passed.length+' - '+name);}finally{await x.close();}}
 try{
+await check('A failed SQLite initialization releases its file and retains the original error',async()=>{
+  const service=new PluginDevelopment({root:path.join(root,'failed-init')});
+  const file=path.join(service.root,'plugin-development.sqlite');
+  await fs.mkdir(service.root,{recursive:true});
+  const bad=Buffer.alloc(1024,42);
+  await fs.writeFile(file,bad,{flag:'wx'});
+  try{
+    await assert.rejects(service.init(),e=>e.code==='ERR_SQLITE_ERROR');
+    assert.equal(service.db,undefined);
+    assert.deepEqual(await fs.readFile(file),bad);
+    await fs.rename(file,file+'.preserved');
+    await service.init();
+  }finally{await service.close();}
+});
 await check('catalog contains only visible direct owner sources and preserves exact complete text',x=>{
   const catalog=x.select();assert.deepEqual(catalog.sources.map(row=>row.id),['owner-a']);assert.equal(catalog.sources[0].text,original);assert.equal(x.capture().sources[0].text,original);
   assert.throws(()=>x.capture({requirementKind:'owner-request',ownerSourceIds:['not-visible']}),/NOT_VISIBLE/);
@@ -108,9 +122,14 @@ await check('actual selection context records exact source catalog for later ker
 });
 await check('listing many Chinese proposals remains within the read-tool byte limit',async x=>{for(let i=0;i<12;i++)await x.service.propose({...x.spec(),requestId:'proposal-'+i,packageName:'human-proposal-'+i,need:'需求'.repeat(500),expectedOutcome:'预期'.repeat(500),scope:'范围'.repeat(500)});const list=await x.service.listForModel('human');assert.equal(list.total,12);assert.equal(list.more,true);assert(list.items.length>0);assert(Buffer.byteLength(JSON.stringify(list))<=32768);});
 await check('replaying approval after source withdrawal cannot revive its authority',async x=>{const p=await x.propose(),review=await x.review(p.id);await x.approve(p.id,review);x.db.prepare("UPDATE source_record SET status='deleted' WHERE id='owner-a'").run();await assert.rejects(x.approve(p.id,review),/SOURCE_STALE/);assert.equal(x.creates,0);});
-await check('large exact-approved prompt reaches only the internal host grant with no truncation',async x=>{
+await check('large approval is persisted once in the private workspace and referenced by the host prompt',async x=>{
   const base=x.spec(),ids=[];for(let i=0;i<3;i++){const id='long-'+i;x.add(id,'合同'.repeat(1600));ids.push(id);}x.select(ids);
-  const p=await x.service.propose({...base,requirementBasis:x.capture({requirementKind:'owner-request',ownerSourceIds:ids})}),a=await x.approve(p.id);await x.service.prepare(a);const input=x.service.get(p.id,'human').developmentInput;assert(input.text.length>12000);assert(Buffer.byteLength(input.text)<developmentPromptBytes);
+  const p=await x.service.propose({...base,requirementBasis:x.capture({requirementKind:'owner-request',ownerSourceIds:ids})}),a=await x.approve(p.id);await x.service.prepare(a);const input=x.service.get(p.id,'human').developmentInput;assert(input.text.includes('.human-development.json'));assert(!input.text.includes('合同'.repeat(15)));assert(Buffer.byteLength(input.text)<developmentPromptBytes);
+  assert.match(input.text,/description.+command/u);
+  assert.match(input.text,/权限受限或结果不明/u);
+  assert.equal(input.text.split('\n').at(-1),input.verificationCommand);
+  const spec=JSON.parse(await fs.readFile(path.join(input.workspace,'.human-development.json'),'utf8'));
+  assert.deepEqual(spec.requirementBasis.sources.map(row=>row.text),ids.map(()=>'合同'.repeat(1600)));assert.equal(spec.approvalDigest,input.approvalDigest);
   const live=new Map();let prompted=null,created=0;const controller={async create({sessionId,cwd}){created++;live.set(sessionId,{id:sessionId,header:{id:sessionId,cwd}});return {sessionId};},async rename({title}){return {title};},async prompt({content}){prompted=content[0].text;return {accepted:true};}},host=createHostCapabilities({sessionController:controller,sessions:{get:id=>live.get(id),flush:async()=>true}},{getHumanSessionId:async()=>'human'});
   try{await host.openDevelopment(input);assert.equal(created,1);assert.equal(prompted,input.text);await assert.rejects(host.openDevelopment({...input,text:'汉'.repeat(Math.ceil(developmentPromptBytes/3)+1)}),/INVALID_DEVELOPMENT_GRANT/);assert.equal(created,1);await assert.rejects(host.handle({operation:'dsh-session-create',input:{text:'a'.repeat(12001)},context:{agent:'human',jobId:'ordinary'}}),/INVALID_CAPABILITY_INPUT/);}finally{await host.close();}
 });

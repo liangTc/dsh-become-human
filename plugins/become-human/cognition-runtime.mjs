@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {initiativeId,initiativeReviewId,initiativeWaitId,initiativeLimit} from './initiative.mjs';
+import {initiativeReviewState,initiativeId,initiativeReviewId,initiativeWaitId,initiativeLimit} from './initiative.mjs';
 
 const clip=(value,max=180)=>Array.from(String(value??'')).slice(0,max).join('');
 const liveAgent=(factory,id)=>[...factory.handles].map(handle=>handle.agent).find(agent=>agent?.id===id);
@@ -13,7 +13,7 @@ export function characterBoard(factory,id,{limit=50}={}){
   const store=factory.cognition,snapshot=store.snapshot(id,{runtime:runtimeOf(factory,id)});
   const loaded=[];let total=0;
   for(let offset=0;offset<limit;offset+=100){const page=store.listMatters(id,{limit:Math.min(100,limit-offset),offset});loaded.push(...page.items);total=page.total;if(!page.hasMore)break;}
-  const normalize=item=>({...item,sourceDetails:item.source,source:item.origin});
+  const normalize=item=>({...item,reviewSchedule:initiativeReviewState(factory,id,item),sourceDetails:item.source,source:item.origin});
   const items=loaded.map(normalize);
   const itemForTask=taskId=>{const item=items.find(item=>item.refs.some(ref=>ref.type==='task'&&ref.id===taskId))??store.matterForTask(id,taskId);if(item&&!items.some(row=>row.id===item.id))items.push(normalize(item));return item;};
   if(snapshot.attention.matterId&&!items.some(item=>item.id===snapshot.attention.matterId))try{items.push(normalize(store.getMatter(id,snapshot.attention.matterId)));}catch{}
@@ -33,7 +33,7 @@ export function characterBoard(factory,id,{limit=50}={}){
     status:{...status,label:status.error?'自主异常':status.paused?'自主已暂停':status.running?'正在处理':status.desired==='running'?'等待下一事件':'已暂停',summary:status.error??status.waitReason??'按当前配置和实际运行记录更新',autonomyPaused:status.paused},
     capabilities:snapshot.self.capabilities.map(cap=>({...cap,name:cap.title??cap.id,state:cap.available?'available':'unavailable',reason:cap.unavailableReason??(cap.effect==='write'?'写操作仍需逐次批准':'仅按已配置范围使用')})),
     uncertainties:snapshot.self.uncertainties.map((value,index)=>({id:'unknown-'+index,text:typeof value==='string'?value:value.text,refs:[]}))},
-    attention:{...snapshot.attention,basis:[{text:snapshot.attention.method},{text:'执行门禁：'+(snapshot.attention.gates?.reasons?.join('、')||'当前没有已记录阻塞')}],nextReviewAt:snapshot.attention.candidates?.[0]?.nextEligibleAt??null}};
+    attention:{...snapshot.attention,basis:[{text:snapshot.attention.method},{text:'执行门禁：'+(snapshot.attention.gates?.reasons?.join('、')||'当前没有已记录阻塞')}],nextReviewAt:[...items.map(item=>item.reviewSchedule?.nextReviewAt),...(snapshot.attention.held??[]).map(item=>item.nextEligibleAt)].filter(at=>at>snapshot.attention.at).sort((a,b)=>a-b)[0]??null}};
 }
 
 export function compactCognition(agent,{limit=3,experience,origin='owner'}={}){
@@ -66,7 +66,7 @@ export function boardOptions(agent,settings,{chat=null,now=Date.now()}={}){
   const ordered=[...selection.candidates].sort((a,b)=>(b.matterId===preferred)-(a.matterId===preferred)||b.score-a.score);
   for(const row of ordered){
     if(!['conversation','question','research','other'].includes(row.kind)||row.kind==='other'&&row.origin!=='agent')continue;
-    const item=store.getMatter(agent.id,row.matterId);
+    const item=store.getMatter(agent.id,row.matterId,now);
     if(item.request_id?.startsWith('autonomy-task:'))continue;
     if(row.kind==='other'&&!item.request_id?.startsWith('initiative:'))continue;
     const linked=[...item.refs.filter(ref=>ref.type==='task').map(ref=>agent.factory.autonomy.getTask(ref.id)).filter(Boolean),...agent.factory.journal.db.prepare("SELECT id,status FROM autonomy_task WHERE agent=? AND json_extract(checkpoint,'$.matterId')=?").all(agent.id,item.id)];

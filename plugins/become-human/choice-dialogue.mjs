@@ -1,3 +1,5 @@
+import {assertCurrentRecall} from './conversation-recall.mjs';
+import {assertCurrentScene} from './scene-state.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {contextMessages,baseContextSystem} from './context.mjs';
 import {casualChatPolicy} from './conversation.mjs';
@@ -101,11 +103,15 @@ export const choiceDialoguePolicy='\n最终回复可用JSON对象：reply为实�
 export function choiceDialogueRequest(send){
   return async function choiceRequest(agent,signal,options){
     const f=agent.factory,j=f.journal,id=agent.id;
-    const workRefs=options.workRefs??new Map();
+    const recallRefs=new Map();
+    const workRefs=options.workRefs??new Map(),scenes=options.messages?.contextReport?.sceneRefs;
     const request=async(agent,signal,next)=>{
       for(const ref of next.messages?.contextReport?.workMemoryRefs??[])workRefs.set(ref.id+'@'+ref.version,ref);
+      for(const ref of next.messages?.contextReport?.recalledOwnerRefs??[])recallRefs.set(ref.sourceId,ref);
       const assertMaterialsCurrent=()=>{
         next.assertMaterialsCurrent?.();
+        if(recallRefs.size)assertCurrentRecall(agent,[...recallRefs.values()]);
+        assertCurrentScene(agent,scenes);
         assertCurrentWorkMemories(agent,workRefs.values());
       };
       assertMaterialsCurrent();
@@ -114,7 +120,7 @@ export function choiceDialogueRequest(send){
         j.endAttempt(response.rid,{state:'validation-rejected',usage:response.usage,usageConfidence:response.usage?'reported':'unknown',error:error.code??error.message,textChars:response.text.length,reasoningChars:response.reasoningChars});
         throw error;
       }
-      return workRefs.size?{...response,workMemoryRefs:[...workRefs.values()]}:response;
+      return workRefs.size||scenes?.length||recallRefs.size?{...response,...(recallRefs.size?{recalledOwnerRefs:[...recallRefs.values()]}:{}),...(workRefs.size?{workMemoryRefs:[...workRefs.values()]}:{}),...(scenes?.length?{sceneRefs:scenes}:{})}:response;
     };
     try{
       let data;try{data=JSON.parse(textOf(options.messages?.[1]));}catch{}
@@ -122,7 +128,8 @@ export function choiceDialogueRequest(send){
       const ownerSourceIds=options.admittedIds??[],enabled=!!f.relationship&&f.relationship.settings(id).enabled===true;
       if(!enabled&&!f.dialogueState)return await request(agent,signal,options);
       const relationship=enabled?f.relationship.context(id,{ownerSourceIds}):null;
-      const contract={reply:'写实际要发的话。只问名称、数量或换算，就写完整答案，停在所问的最后一个要点。要求理由、几个结果或指定结尾就给齐。闲聊按当下的关系接话。',dialogue:'可选，按本轮真实含义更新',choice:null,preferences:[]};
+      const contract={reply:'写实际要发的话。按本轮最后的有效要求决定内容和格式，原样回复时保留指定原文，不补标点或说明。闲聊按当下的关系接话。',dialogue:'可选，按本轮真实含义更新',choice:null,preferences:[]};
+      if(data.persona?.development?.traits?.length)contract.traitUse='仅当某项成长倾向确实影响本次选择时，dialogue.usedTraitKeys 可列出对应 kind:key。不要在回复中说明。';
       if(data.learningLookup?.currentOffers?.length)contract.learningFeedback='可选，只根据本轮原话及当前引子填写';
       const hasOrganizer=[...data.capabilityCatalog??[],...data.capabilityIndex??[]].some(entry=>entry.id==='change-human-reminder');
       if(hasOrganizer)contract.ownerAgenda='本人明确要求安排未来提醒或变更已有目标时，单独输出对应 capability JSON，工具回执决定是否登记成功。单纯讨论、举例或转述直接接话。';
@@ -133,18 +140,22 @@ export function choiceDialogueRequest(send){
       let reviewData=JSON.parse(textOf(messages[1])),styleRepair=false,styleReadings,styleLearningFeedback;
       const repaired={protocol:false,conversation:false};let blockingReviewRejected=false;
       for(let pass=0;pass<3;pass++){
-        const response=await request(agent,signal,{...options,...(styleRepair?{purpose:'conversation-style-repair'}:{}),messages}),parsed=parseDialogueEnvelope(response.text);
+        const response=await request(agent,signal,{...options,...(pass?{repairReason:styleRepair?'style':'dialogue'}:{}),...(styleRepair?{purpose:'conversation-style-repair'}:{}),messages}),parsed=parseDialogueEnvelope(response.text);
         // Even malformed action output belongs to the bounded routing repair.
         // Do not review it as speech or rewrite it into an unexecuted promise.
         const forbiddenStyleOutput=styleRepair&&(protocol(parsed)||requestedCapability(response.text)||requestedBoard(response.text)||parsed!==undefined&&(!plain(parsed)||Object.keys(parsed).some(key=>key!=='reply')));
         if(!forbiddenStyleOutput&&(protocol(parsed)||requestedCapability(response.text)||requestedBoard(response.text)))return response;
         let reply=parsed===undefined?response.text:plain(parsed)&&typeof parsed.reply==='string'?parsed.reply:null;
+        // An action inside a chat envelope is data. Never unwrap it into a
+        // valid top-level tool or board command for the outer routing loop.
+        const nestedAction=typeof parsed?.reply==='string'&&(requestedBoard(parsed.reply)||requestedCapability(parsed.reply));
         const availability=reviewAvailability(agent);
         if(f.conversationReview===true&&availability.available&&!parsed?.dialogue?.attributions?.length){
           reply=unwrapRequestedQuotation(reply,reviewData.input);
         }
         let contractError=forbiddenStyleOutput?Object.assign(new Error('INVALID_STYLE_REPAIR_OUTPUT'),{validationDiagnostic:{field:'reply',reason:'style-edit-cannot-request-actions-or-state-updates'}}):undefined;
-        if(!reply?.trim()||parsed===undefined&&/^\s*(?:[\[{]|```)/u.test(reply))contractError=Object.assign(new Error('INVALID_DIALOGUE_RESPONSE'),{validationDiagnostic:{field:'reply',reason:'natural-reply-required'}});
+        if(nestedAction)contractError=Object.assign(new Error('INVALID_DIALOGUE_RESPONSE'),{validationDiagnostic:{field:'reply',reason:'action-inside-reply'}});
+        if(!reply?.trim()||reply.trim()==='[WAIT]'||parsed===undefined&&/^\s*(?:[\[{]|```)/u.test(reply))contractError=Object.assign(new Error('INVALID_DIALOGUE_RESPONSE'),{validationDiagnostic:{field:'reply',reason:'natural-reply-required'}});
         if(!contractError&&leakedDialogueHeader(reply,JSON.parse(textOf(messages[1]))))contractError=Object.assign(new Error('INVALID_DIALOGUE_RESPONSE'),{validationDiagnostic:{field:'reply',reason:'internal-transport-header'}});
         let conversationIssues,dialogueQuality,socialText,omittedPostscriptUnit,personReadingEdit=false;
         let readings=styleRepair?styleReadings:preferenceReadings(parsed?.preferences,data.input??[],ownerSourceIds);

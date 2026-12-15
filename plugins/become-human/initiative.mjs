@@ -21,19 +21,43 @@ export function noteInitiativeConsidered(agent,task,now){
   }
 }
 
-export function noteInitiativeReview(agent,task,selected,plan){
+export function noteInitiativeReview(agent,task,selected,plan,now=Date.now()){
   if(selected?.behaviorId!==initiativeReviewId&&plan.decision!=='wait')return;
   const reviews=selected?[selected]:(task.checkpoint.opportunities??[]).filter(row=>row.behaviorId===initiativeReviewId&&!row.goal);
-  for(const review of reviews)if(review.behaviorInput)agent.factory.journal.put(agent.id,'initiativeReview:'+review.behaviorInput.matterId,{receiptTask:review.behaviorInput.taskId,matterVersion:review.behaviorInput.matterVersion,selectionTask:task.id});
+  const {journal,autonomy}=agent.factory;
+  const settings=autonomy.settings(agent.id);
+  for(const review of reviews){
+    const input=review.behaviorInput;
+    if(!input)continue;
+    const item=agent.factory.cognition.getMatter(agent.id,input.matterId);
+    if(item.version!==input.matterVersion)continue;
+    // A WAIT (or an interrupted close) must not permanently consume a receipt.
+    const nextReviewAt=Math.max(item.reviewAt??0,now+Math.max(item.cooldownMs,settings.wakeIntervalMs));
+    const state={receiptTask:input.taskId,matterVersion:input.matterVersion,selectionTask:task.id,
+      reviewedAt:now,nextReviewAt,reason:plan.decision==='wait'?'selection-wait':'closing'};
+    journal.put(agent.id,'initiativeReview:'+input.matterId,state);
+    journal.audit(agent.id,'initiative-review-scheduled',{taskId:task.id,matterId:input.matterId,...state});
+  }
+}
+
+export function initiativeReviewState(factory,agentId,item,now=Date.now()){
+  if(!item.request_id?.startsWith('initiative:')||['completed','dropped'].includes(item.status))return null;
+  const last=factory.journal.value(agentId,'initiativeReview:'+item.id,factory.journal.value(agentId,'lastInitiativeReview',null));
+  const task=factory.journal.db.prepare("SELECT id,updated FROM autonomy_task WHERE agent=? AND status='completed' AND json_extract(checkpoint,'$.matterId')=? AND json_extract(checkpoint,'$.behaviorResult.status')='completed' ORDER BY updated DESC,rowid DESC LIMIT 1").get(agentId,item.id);
+  const same=task&&last?.receiptTask===task.id&&last.matterVersion===item.version;
+  // Old records had no deadline. Reuse their completion time, never restart a timer on read.
+  const at=Math.max(item.reviewAt??0,item.wait?.waiting&&item.wait.condition?.kind==='time'?item.wait.condition.until:0,same?(last.nextReviewAt??task.updated+item.cooldownMs):0);
+  const blocked=item.wait?.waiting?'waiting-'+item.wait.condition.kind:!item.attentionReady?'not-ready':at>now?'review-not-due':null;
+  return {lastReceipt:task?.id??null,reviewedAt:same?last.reviewedAt??null:null,nextReviewAt:at||null,blocked,wakeOn:blocked==='waiting-time'||blocked==='review-not-due'?'time':item.wait?.waiting?item.wait.condition.kind:'scan'};
 }
 
 // Project a bounded, still-authorized receipt only for the live model request.
 // Checkpoints contain identifiers, never a second copy of the tool result.
-export function initiativeReceipt(agent,input){
+export function initiativeReceipt(agent,input,now){
   if(!input)return null;
   const {factory,id}=agent,task=factory.autonomy.getTask(input.taskId),cp=task?.checkpoint;
   if(task?.agent!==id||task.status!=='completed'||cp?.matterId!==input.matterId||cp.behaviorResult?.status!=='completed'||usesWorkMaterial(cp))return null;
-  const item=factory.cognition.getMatter(id,input.matterId);
+  const item=factory.cognition.getMatter(id,input.matterId,now);
   if(!item.attentionReady||item.version!==input.matterVersion||item.origin!=='agent'||!item.request_id.startsWith('initiative:')||item.refs.some(r=>r.type==='work-memory'))return null;
   if(factory.journal.db.prepare("SELECT 1 FROM human_matter_revision WHERE agent=? AND matter=? AND actor='owner' LIMIT 1").get(id,item.id))return null;
   const def=factory.behaviors.definition(agent,cp.behaviorId);
@@ -57,12 +81,12 @@ function registerReceiptReview(factory){
       if(!settings.enabled||factory.autonomy.quiet(settings,now))return [];
       const rows=factory.journal.db.prepare("SELECT id,version FROM human_matter WHERE agent=? AND request_id GLOB 'initiative:*' AND status='watching' ORDER BY updated,id LIMIT ?").all(agent.id,128),offers=[];
       for(const row of rows){
-      const task=factory.journal.db.prepare("SELECT id FROM autonomy_task WHERE agent=? AND status='completed' AND json_extract(checkpoint,'$.matterId')=? AND json_extract(checkpoint,'$.behaviorResult.status')='completed' ORDER BY updated DESC,id DESC LIMIT 1").get(agent.id,row.id);
-      const last=factory.journal.value(agent.id,'initiativeReview:'+row.id,factory.journal.value(agent.id,'lastInitiativeReview',null));
-      if(!task||last?.receiptTask===task.id&&last.matterVersion===row.version)continue;
-      const input={matterId:row.id,matterVersion:row.version,taskId:task.id};
-      if(initiativeReceipt(agent,input))offers.push({question:'根据已取得的回执核对原事项是否已经达到停止条件。',input});
-      if(offers.length===initiativeLimit)break;
+        const item=factory.cognition.getMatter(agent.id,row.id,now);
+        const state=initiativeReviewState(factory,agent.id,item,now);
+        if(!state?.lastReceipt||state.blocked)continue;
+        const input={matterId:row.id,matterVersion:row.version,taskId:state.lastReceipt};
+        if(initiativeReceipt(agent,input,now))offers.push({question:'根据已取得的回执核对原事项是否已经达到停止条件。',input});
+        if(offers.length===initiativeLimit)break;
       }return offers;
     },
     async execute(agent,input,{valid,task}){
@@ -85,7 +109,7 @@ export function registerInitiative(factory){
   const disposeWait=factory.behaviors.register(initiativeWaitId,{
     version:1,title:'等待一个明确条件再继续自己的事项',description:'暂时缺少条件时，给自己的事项设置可核对的恢复条件。time 等到 until 毫秒时间戳；behavior 等到 behaviorId 已注册且可用；owner-input 等到 after 之后的新主人输入。只改变该事项关注状态，不重放失败操作、不影响其他事项、不扩大权限。matterId 和 matterVersion 必须来自本轮 toolIntents。',
     inputSchema:{type:'object',properties:{matterId:shortText(64),matterVersion:{type:'integer',minimum:1},waitFor:{type:'object',properties:{kind:{type:'string',enum:['time','behavior','owner-input']},until:{type:'integer',minimum:0},behaviorId:shortText(128),after:{type:'integer',minimum:0}},required:['kind'],additionalProperties:false}},required:['matterId','matterVersion','waitFor'],additionalProperties:false},
-    opportunities(agent,{now,settings}){if(!settings.enabled||factory.autonomy.quiet(settings,now))return [];return openIntents(agent.id).some(row=>factory.cognition.getMatter(agent.id,row.id).attentionReady)?[{question:'若自己的事项需要等待明确条件，登记条件后继续考虑其他方向。'}]:[];},
+    opportunities(agent,{now,settings}){if(!settings.enabled||factory.autonomy.quiet(settings,now))return [];return openIntents(agent.id).some(row=>factory.cognition.getMatter(agent.id,row.id,now).attentionReady)?[{question:'若自己的事项需要等待明确条件，登记条件后继续考虑其他方向。'}]:[];},
     async execute(agent,input,{task,valid}){
       valid();const item=factory.cognition.getMatter(agent.id,input.matterId);
       const offered=(task.checkpoint.toolIntents??[task.checkpoint.toolIntent]).filter(Boolean).some(row=>row.matterId===item.id&&row.matterVersion===input.matterVersion);

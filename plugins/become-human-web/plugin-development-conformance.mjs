@@ -16,7 +16,7 @@ const dependencyFields=['dependencies','devDependencies','optionalDependencies',
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const entryPath=value=>{if(typeof value!=='string'||!value||path.isAbsolute(value)||value.includes('\\')||value.split('/').some(x=>x==='..')||value.includes('\0'))fail('DEVELOPMENT_PACKAGE_ENTRY_INVALID');return value.replace(/^\.\//,'');};
 
-export async function verifyPluginConformance(workspace,spec,archive){
+export async function verifyPluginConformance(workspace,spec,archive,runTests){
   const entries=archiveEntries(archive),manifest=archiveManifest(archive);
   if(manifest.name!==spec.packageName||manifest.version!==spec.packageVersion||manifest.dsh?.human?.plugin?.version!==1||manifest.dsh?.human?.development?.taskId!==spec.taskId||manifest.dsh?.human?.development?.approvalDigest!==spec.approvalDigest)fail('DEVELOPMENT_PACKAGE_MISMATCH');
   if(dependencyFields.some(key=>Object.keys(manifest[key]??{}).length||typeof manifest[key]==='boolean'&&manifest[key]))fail('DEVELOPMENT_DEPENDENCIES_UNAPPROVED');
@@ -40,11 +40,19 @@ export async function verifyPluginConformance(workspace,spec,archive){
   try{
     for(const [name,entry] of entries){const target=path.join(directory,name.slice('package/'.length));if(entry.directory){await fs.mkdir(target,{recursive:true});continue;}await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,entry.bytes,{flag:'wx'});}
     const inside=url=>{if(!url?.startsWith('file:'))return false;const relative=path.relative(directory,realpathSync(fileURLToPath(url)));return relative===''||!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative);};
+    const entryURL=pathToFileURL(path.join(directory,main)).href;
+    const testFile=path.join(workspace,'test','plugin.test.mjs'),testURL=pathToFileURL(testFile).href;
     moduleBoundary=registerHooks({resolve(specifier,context,next){
+      // Only the verifier's test entry can import this exact archived module.
+      // Relative imports from the plugin stay within the extracted package.
+      if(specifier==='human:plugin'){
+        if(context.parentURL!==testURL)fail('DEVELOPMENT_TEST_IMPORT_INVALID');
+        return {url:entryURL,shortCircuit:true};
+      }
       if(!inside(context.parentURL)||isBuiltin(specifier))return next(specifier,context);
       const resolved=next(specifier,context);if(!inside(resolved.url))fail('DEVELOPMENT_PACKAGE_IMPORT_OUTSIDE');return resolved;
     }});
-    const plugin=await import(pathToFileURL(path.join(directory,main)).href),apply=plugin.apply;
+    const plugin=await import(entryURL),apply=plugin.apply;
     // Cordis unwraps default first and validates Config itself. These loader
     // forms are outside this MVP, so never validate a different named entry.
     if(plugin.default!==undefined||plugin.Config!==undefined||apply?.Config!==undefined)fail('DEVELOPMENT_PLUGIN_ENTRY_UNSUPPORTED');
@@ -56,6 +64,7 @@ export async function verifyPluginConformance(workspace,spec,archive){
     await mount();
     const capabilities=[...tools.registry.values()].filter(x=>x.definition.id.startsWith('p.')).map(x=>x.definition),definitions={owner:manifest.name,capabilities,behaviors:[...behaviors.providers.values()].map(x=>x.definition),events:[...pluginEvents.sources.values()].map(x=>x.definition)};
     await unmount();await mount();await unmount();
+    await runTests?.(testFile);
     return {version:1,owner:manifest.name,resources:{capabilities:capabilities.map(x=>x.id),behaviors:definitions.behaviors.map(x=>x.id),events:definitions.events.map(x=>x.source)},definitionsSha256:hash(definitions),archiveValidated:true,actualRegistries:true,disposed:true,reregistered:true,businessSemanticsVerified:false};
   }finally{
     moduleBoundary?.deregister();

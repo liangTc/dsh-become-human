@@ -78,6 +78,7 @@ export class HumanOnboarding {
     instance.config.provider??=selection.provider;instance.config.model??=selection.model;
    }catch{instance.loadError??='MODEL_SELECTION_MISSING';}
   }
+  instance.config.restoreModelSelection=identityPresent;
   instance.legacy=instance.existing&&!stored;
   if(instance.loadError&&instance.existing)instance.legacy=true;
   if(stored?.phase==='creating'&&!instance.loadError)await instance.persist({...stored,phase:'failed',error:'SETUP_INTERRUPTED'});
@@ -87,7 +88,7 @@ export class HumanOnboarding {
  attach(runtime,control){this.runtime=runtime;this.controlRuntime=control;}
  get required(){return !this.legacy&&this.saved?.phase!=='complete';}
  get supported(){return !this.loadError&&supportedPlatform(process.platform)&&Number(process.versions.node.split('.')[0])>=24&&supportedHostVersion(this.hostProfile,this.runtimeVersion)&&this.issues.every(issue=>!['INVALID_SETUP_PATHS','INVALID_SETUP_PROFILE'].includes(issue.code));}
- async refresh(){
+ async refresh(sourceSnapshot){
   const issues=[];
   if(!supportedPlatform(process.platform))issues.push({code:'UNSUPPORTED_KEY_PLATFORM',message:'此系统缺少受支持的本地密钥保护方式。'});
   if(Number(process.versions.node.split('.')[0])<24)issues.push({code:'UNSUPPORTED_NODE_VERSION',message:'请使用 Node.js 24 或以上版本启动 DSH。'});
@@ -96,16 +97,16 @@ export class HumanOnboarding {
   if(!path.isAbsolute(c.sourceHome??'')||!path.isAbsolute(c.runtimeHome??'')||path.resolve(c.sourceHome)===path.resolve(c.runtimeHome))issues.push({code:'INVALID_SETUP_PATHS',message:'运行目录配置无效，请检查已有高级配置。'});
   if(!profileName(c.sourceProfile)||!profileName(c.runtimeProfile))issues.push({code:'INVALID_SETUP_PROFILE',message:'当前 profile 名称不符合运行模块要求。'});
   try{
-   const source=await readSourceModelConfiguration(c);this.models=source.models;this.defaultRoute=source.defaultRoute;
+   const source=sourceSnapshot??await readSourceModelConfiguration(c);this.models=source.models;this.defaultRoute=source.defaultRoute;this.hostDefaultRoute=source.hostDefaultRoute;
    if(!this.models.length)issues.push({code:'MODEL_ROUTE_REQUIRES_SETUP',message:'请先在 DSH 模型设置中配置原生 DeepSeek API 或兼容的第三方模型，再点击“重新检查”。'});
    else if(!this.models.some(model=>model.credentialReady))issues.push({code:'MODEL_CREDENTIAL_MISSING',message:'已发现模型，但尚未取得可用凭据。请在 DSH 模型设置中补全 API 密钥后重新检查。'});
-  }catch(error){this.models=[];this.defaultRoute=null;const code=codeOf(error);issues.push({code,message:({SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID:'DSH 原生 DeepSeek API Key 配置无效或包含不支持的字段，请在 DSH 模型设置中修正后重新检查。',SOURCE_NATIVE_ADAPTER_UNSUPPORTED:'当前宿主中的原生 DeepSeek 适配器不兼容，请检查 DSH 与插件的版本后重试。',SOURCE_MODEL_ROUTE_CONFLICT:'第三方提供商 ID 与原生 DeepSeek 的 deepseek-official 冲突，请在 DSH 中为第三方提供商换用其他 ID 后重新检查。',SOURCE_CREDENTIALS_INVALID:'当前 DSH 凭据配置无法读取，请在 DSH 中修正后重新检查。',SOURCE_PROFILE_NOT_FOUND:'未找到当前 DSH profile，请核对宿主配置后重新检查。'})[code]??'暂时无法读取当前 DSH profile 的模型配置，请完成 DSH 模型设置后重新检查。'});}
+  }catch(error){this.models=[];this.defaultRoute=null;this.hostDefaultRoute=null;const code=codeOf(error);issues.push({code,message:({SOURCE_NATIVE_MODEL_CONFIGURATION_INVALID:'DSH 原生 DeepSeek API Key 配置无效或包含不支持的字段，请在 DSH 模型设置中修正后重新检查。',SOURCE_NATIVE_ADAPTER_UNSUPPORTED:'当前宿主中的原生 DeepSeek 适配器不兼容，请检查 DSH 与插件的版本后重试。',SOURCE_MODEL_ROUTE_CONFLICT:'第三方提供商 ID 与原生 DeepSeek 的 deepseek-official 冲突，请在 DSH 中为第三方提供商换用其他 ID 后重新检查。',SOURCE_CREDENTIALS_INVALID:'当前 DSH 凭据配置无法读取，请在 DSH 中修正后重新检查。',SOURCE_PROFILE_NOT_FOUND:'未找到当前 DSH profile，请核对宿主配置后重新检查。'})[code]??'暂时无法读取当前 DSH profile 的模型配置，请完成 DSH 模型设置后重新检查。'});}
   if(this.loadError)issues.push({code:this.loadError,message:({SETUP_SESSION_MISSING:'现有会话标识文件缺失，已停止启动以免创建另一会话。请检查数据或恢复备份。',SETUP_SESSION_INVALID:'现有会话标识无法读取，已停止启动。请检查数据或恢复备份。',SETUP_SESSION_CHANGED:'未完成的设置对应会话已变化，已停止继续写入。请检查运行诊断。',MODEL_SELECTION_MISSING:'已找到原会话，但无法恢复它原来的模型选择。请补全已有高级模型配置后重启。'})[this.loadError]??'首次设置记录无法读取。现有会话不会被覆盖，请检查数据与运行诊断。'});
   this.issues=issues;this.resettable=await this.canReset();return this.describe();
  }
  describe(){
   const saved=this.saved,phase=this.legacy?'legacy':saved?.phase??(this.error?'failed':'welcome');
-  return {required:this.required,phase,revision:saved?.revision??1,models:this.models,defaultRoute:this.defaultRoute,environment:{supported:this.supported,node:process.versions.node,dsh:this.runtimeVersion,sourceProfile:this.config.sourceProfile,issues:this.issues},error:this.loadError??saved?.error??this.error??null,existing:this.existing,canReset:this.resettable,...(saved?.input&&saved.phase!=='complete'?{pending:{...saved.input}}:{})};
+  return {required:this.required,phase,modelSync:this.modelSync,revision:saved?.revision??1,models:this.models,defaultRoute:this.defaultRoute,hostDefaultRoute:this.hostDefaultRoute,environment:{supported:this.supported,node:process.versions.node,dsh:this.runtimeVersion,sourceProfile:this.config.sourceProfile,issues:this.issues},error:this.loadError??saved?.error??this.error??null,existing:this.existing,canReset:this.resettable,...(saved?.input&&saved.phase!=='complete'?{pending:{...saved.input}}:{})};
  }
  async canReset(){try{return !this.loadError&&this.required&&this.saved?.phase==='failed'&&!this.saved.sessionId&&!this.runtime?.waiting&&!(this.runtime?.child&&this.runtime.child.exitCode===null&&this.runtime.child.signalCode===null)&&!await exists(path.join(this.config.runtimeHome,'become-human'));}catch{return false;}}
  async reset(input){
@@ -140,7 +141,7 @@ export class HumanOnboarding {
   Object.assign(this.config,{provider:selection.provider,model:selection.model});Object.assign(this.runtime.config,{provider:selection.provider,model:selection.model});
   try{
    let state;
-   if(this.runtime.cookie&&this.runtime.child?.exitCode===null)state=await this.runtime.state();else{this.runtime.closed=false;await this.runtime.start();state=await this.runtime.state();}
+   if(this.runtime.cookie&&this.runtime.child?.exitCode===null&&this.runtime.child.signalCode==null)state=await this.runtime.state();else{this.runtime.closed=false;await this.runtime.start();state=await this.runtime.state();}
    if(!state.sessionId||state.retiring)fail('SETUP_RUNTIME_NOT_READY');
    if(this.saved.sessionId&&this.saved.sessionId!==state.sessionId)fail('SETUP_SESSION_CHANGED');
    if(state.desired!=='paused'||state.agentBusy)fail('SETUP_PAUSE_REQUIRED');

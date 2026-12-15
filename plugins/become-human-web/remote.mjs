@@ -153,6 +153,22 @@ export class RemoteGateway {
     this.summarizeParts(item);fresh=await this.runtime.state('runtime-status');const after=this.partGuard(row,item,part,fresh);if(after)this.discardParts(item,after);
     const final=this.db.prepare('SELECT state FROM delivery WHERE channel=? AND session=? AND seq=?').get(row.id,row.session,item.seq);if(final?.state==='sent')this.events.append(row.session,crypto.randomUUID(),'delivery-sent',{origin:row.id,messageSeq:item.seq,status:'success',segmented:true});
   }
+  withDeliveryTrace(session,timeline){
+    const bySeq=new Map();
+    for(const item of timeline.items??[])for(const seq of item.trace?.messageSeqs??[])bySeq.set(seq,item.trace);
+    if(!bySeq.size)return timeline;
+    // Transport acceptance and manual owner confirmation are separate evidence.
+    const rows=this.db.prepare("SELECT seq,state,count(*) AS n FROM delivery WHERE session=? AND seq IN (SELECT value FROM json_each(?)) GROUP BY seq,state").all(session,JSON.stringify([...bySeq.keys()]));
+    for(const {seq,state,n} of rows){
+      const trace=bySeq.get(seq);
+      if(!trace)continue;
+      const outcome=state==='sent'?'accepted':state==='rejected'?'rejected':state==='unknown'?'unknown':'unconfirmed';
+      trace.deliveryCounts??={};
+      trace.deliveryCounts[outcome]=(trace.deliveryCounts[outcome]??0)+n;
+      trace.delivery=Object.keys(trace.deliveryCounts).length===1?outcome:'mixed';
+    }
+    return timeline;
+  }
   async save(input){
     if(!idOk(input.id)||!(['telegram','dsh-im'].includes(input.kind)||this.adapters.has(input.kind))||!input.config||typeof input.config!=='object')throw new Error('INVALID_CHANNEL');
     const config=structuredClone(input.config);
@@ -182,6 +198,7 @@ export class RemoteGateway {
   }
   status(){const wakeBlock=this.wakeBlock();return {sessionMode:'single',replyEnabled:this.preference('reply-enabled'),wakeBlocked:wakeBlock.blocked,wakeBlock,lastError:this.lastError??(this.preference('last-remote-error')||null),adapters:[...this.adapters.keys()],channels:this.db.prepare('SELECT id,kind,enabled,error FROM channel').all(),deliveries:this.db.prepare('SELECT channel,state,count(*) AS count FROM delivery GROUP BY channel,state').all(),deliveryParts:this.db.prepare('SELECT channel,state,count(*) AS count FROM delivery_part GROUP BY channel,state').all(),deliveryUnit:'canonical-message',externalRecall:'not_supported'};}
   async receive(channelId,envelope){
+    if(this.maintenance)await this.controls.catch(()=>{});
     const work=async()=>{
       const row=this.channel(channelId);if(!row?.enabled)throw new Error('CHANNEL_DISABLED');
       if(row.kind==='telegram'){if(String(envelope.senderId)!==row.config.ownerId||String(envelope.chatId)!==row.config.ownerId||envelope.privateChat!==true)throw new Error('PRIVATE_OWNER_REQUIRED');}

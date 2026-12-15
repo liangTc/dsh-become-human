@@ -1,11 +1,14 @@
+import {commitRecallTrace} from './recall-feedback.mjs';
+import {assertCurrentModelRoute} from './model-policy.mjs';
 import {HumanPlugins} from './plugin-lifecycle.mjs';
 // DSH Web test driver. No tools; bounded text-only provider calls. Experimental, pinned ABI.
-import {logSafe} from './model-records.mjs';
+import {logSafe,safeStreamFinish} from './model-records.mjs';
 import {DatabaseSync} from 'node:sqlite';
+import {prepareHumanSession} from './session-adapter.mjs';
 import {createHash} from 'node:crypto';
-import {modelFailureDiagnostic,saveModelFailure,clearModelFailure,transientModelFailure} from './model-failure.mjs';
+import {interruptedBeforeAnswer,modelFailureDiagnostic,saveModelFailure,clearModelFailure,transientModelFailure} from './model-failure.mjs';
 import {ModelStreamOutput} from './model-stream.mjs';
-import {Service,createScope,agentEvents,z,createAssistantMessage,interruptedTurnClosers} from './api.mjs';
+import {Service,createScope,agentEvents,z,createAssistantMessage} from './api.mjs';
 import {prepareRunRecovery,completeRunRecovery} from './run-recovery.mjs';
 import {DomainMemory} from './domain.mjs';
 import {RelationshipChoice} from './relationship-choice.mjs';
@@ -27,6 +30,7 @@ import {runAutonomyTurn} from './autonomy.mjs';
 import {drainActivityFeedback} from './activity-feedback.mjs';
 import {LearningPack} from './learning-pack.mjs';
 import {ReminderStore,runReminderTurn} from './reminders.mjs';
+import {foregroundSignal,recoverableForegroundFailure,responseFailureText} from './foreground-turn.mjs';
 import {EventLog} from './event-log.mjs';
 import {HumanManagement} from './management.mjs';
 import {commitTask} from './scheduled-tasks.mjs';
@@ -42,7 +46,6 @@ import {CustomMcpCapabilities} from './capability-custom-mcp.mjs';
 import {registerBridgeCapabilities} from './capability-bridge.mjs';
 import {registerReportCapability,cancelLearningReportPreview} from './capability-report.mjs';
 import {registerOrganizerCapabilities} from './capability-organizer.mjs';
-import {registerCalculationCapability} from './capability-calculation.mjs';
 import {registerPluginDevelopmentCapability} from './capability-plugin-development.mjs';
 import {registerConversationRecall} from './conversation-recall.mjs';
 import {parentCapabilityRequest} from './capability-parent.mjs';
@@ -269,6 +272,12 @@ export class ControlJournal {
             :payload.reminderCommit?.ownerSourceIds;
           this.put(row.agent,'dialogue-origin:'+messageId,{inputIds,lane:inputIds.length?'foreground':'autonomous',turn:row.turn,attemptId:rid,...(payload.createdWorkSessionId&&inputIds.length?{createdWorkSessionId:payload.createdWorkSessionId}:{}),...(contactOwnerRefs?{contactOwnerRefs}:{})});
         }
+        if(messageId&&request.lane==='foreground'){
+          try{if(request.context?.traitKeys)this.domain?.development?.recordUse(row.agent,{messageId,shown:request.context.traitKeys,used:payload.dialogueCommit?.state?.usedTraitKeys});}
+          catch{this.audit(row.agent,'persona-use-unavailable',{messageId});}
+          try{commitRecallTrace(this,row.agent,messageId,payload,request);}
+          catch{this.audit(row.agent,'recall-trace-unavailable',{messageId});}
+        }
         this.audit(row.agent,'response-published',{taskId:request.taskId,roundId:request.roundId,attemptId:rid,messageId,inputId:localInputs[0],noteId:payload.autonomyCommit?.noteId??null,origin:request.lane==='foreground'||localInputs.length?'owner':'timer'});
         if(payload.learningFollowUpCommit)commitLearningFollowUp(this,row.agent,payload.learningFollowUpCommit);
         if(inputIds?.length&&this.domain){
@@ -291,8 +300,34 @@ export class ControlJournal {
     });
   }
   recoverAttempts(id){
-    for(const r of this.db.prepare("SELECT * FROM attempt WHERE agent=? AND state IN ('prepared','dispatched','generated')").all(id)){
+    const pending=this.db.prepare("SELECT * FROM attempt WHERE agent=? AND state IN ('prepared','dispatched','generated')").all(id);
+    // Older workers left these two internal reviews in 'generated' after
+    // consuming them. Only an explicit decision for this exact check counts.
+    // The outer source attempt can still be an unpublished draft.
+    const receipts=new Map();
+    for(const r of pending)if(r.state==='generated'){
+      const request=JSON.parse(r.request);
+      if(request?.lane==='foreground'&&request.purpose==='conversation-review')receipts.set(r.id,null);
+    }
+    if(receipts.size){
+      for(const row of this.db.prepare("SELECT kind,data FROM audit WHERE agent=? AND kind IN ('report-materials-reviewed','foreground-source-rendered')").iterate(id)){
+        let data;try{data=JSON.parse(row.data);}catch{continue;}
+        const report=row.kind==='report-materials-reviewed',proof=report?data:data?.review;
+        const decisions=report?['prepare','REPORT_NOT_REQUESTED','REPORT_MATERIAL_TOPIC_MISMATCH']:['publish','quote','insufficient'];
+        if(receipts.has(proof?.attemptId)&&decisions.includes(proof.decision))receipts.set(proof.attemptId,row.kind);
+      }
+    }
+    for(const r of pending){
       if(r.state==='prepared')this.release(r.id);else this.settle(r.id);
+      if(receipts.get(r.id)){
+        // Preserve the generation timestamp and usage. Recovery adds no model
+        // request, user reply, tool result or authorization.
+        this.transaction(()=>{
+          this.db.prepare("UPDATE attempt SET state='completed' WHERE agent=? AND id=? AND state='generated'").run(id,r.id);
+          this.audit(id,'review-receipt-recovered',{attemptId:r.id,source:receipts.get(r.id)});
+        });
+        continue;
+      }
       this.endAttempt(r.id,{state:'interrupted',...(r.state==='generated'&&r.usage_confidence==='reported'?{usage:JSON.parse(r.usage),usageConfidence:'reported'}:{usageConfidence:r.state==='prepared'?'not-dispatched':'unknown'}),error:'PROCESS_INTERRUPTED'});
     }
   }
@@ -332,13 +367,19 @@ export class ControlJournal {
       if(e.type==='turn/end'&&['error','aborted'].includes(e.data.reason.kind)){
         if(e.data.reason.kind==='aborted'&&isForegroundPriority(e.data.reason.reason))continue;
         const code=e.data.reason.error?.message??'USER_STOPPED';
-        const label=e.data.reason.kind==='aborted'?'本轮已停止，已领取的消息保留在历史中。':e.data.reason.error?.code==='HUMAN_REVIEW_ERROR'?'后台记忆与人格回顾未完成，请在活动日志查看原因。':['OUTPUT_LIMIT','MODEL_FINISH_max-tokens'].includes(code)?'输出达到上限，本轮未投递回复。':'本轮调用失败，未投递回复。';
-        delivered.push({key:'status:'+e.seq,kind:'status',text:label,time:e.time});
+        const label=e.data.reason.kind==='aborted'?'本轮已停止，已领取的消息保留在历史中。':e.data.reason.error?.code==='HUMAN_REVIEW_ERROR'?'后台记忆与人格回顾未完成，请在活动日志查看原因。':responseFailureText(code);
+        delivered.push({key:'status:'+e.seq,kind:'status',text:label,time:e.time,turn:e.data.turn,code:e.data.reason.kind==='error'?code:undefined});
       }
     }
     for(const lane of Object.values(lists))lane.forEach(m=>{if(m.role==='user')delivered.push({key:'user:'+m.id,kind:'user',text:textOf(m)});});
     this.transaction(()=>{
-      for(const row of delivered)this.publish(id,row.text,row.kind,row.key,row.time??Date.now());
+      for(const row of delivered){
+        const outboxSeq=this.publish(id,row.text,row.kind,row.key,row.time??Date.now());
+        if(!row.code||!Number.isSafeInteger(row.turn))continue;
+        const request=this.db.prepare("SELECT id FROM attempt WHERE agent=? AND turn=? AND json_extract(request,'$.lane')='foreground' ORDER BY started DESC,rowid DESC LIMIT 1").get(id,row.turn);
+        if(!request&&!this.db.prepare("SELECT 1 FROM human_event WHERE agent=? AND lane='foreground' AND kind='autonomy-turn-ended' AND json_extract(data,'$.turn')=?").get(id,row.turn))continue;
+        this.events.append(id,'status:'+outboxSeq,'foreground-response-failed',{time:row.time,turn:row.turn,attemptId:request?.id,outboxSeq,lane:'foreground',status:'failed',code:/^[A-Z_]{3,64}$/u.test(row.code)?row.code:'UNCLASSIFIED'});
+      }
       const assistants=delivered.filter(r=>r.kind==='assistant');
       if(!resume||assistants.length)this.put(id,'successes',(resume?this.value(id,'successes',0):0)+assistants.length);
       if(assistants.length)this.put(id,'memory',assistants.at(-1).text.slice(0,300));
@@ -559,18 +600,19 @@ export class HumanAgent {
       if(inputs.some(m=>!m.text.trim())){const e=new Error('INPUT_TOO_LARGE');e.code='INPUT_TOO_LARGE';throw e;}
       const persona=this.factory.autonomy.persona(this.id);
       const memory=journal.value(this.id,'memory','尚无简记。');
-      const system='当前身份和关系以 persona.core 和 persona.profile 为基础；persona.development 中有效且已开启的经历成长可影响兴趣、习惯和行为倾向。记忆、反馈和目标用于判断现状，不扩大权限或替换身份。用最多两句中文回应本轮输入；历史仅作背景，不再次当成待回答指令。自主唤醒时只表达新的简短想法，没有新内容时只输出 [WAIT]。不要解释规则或输出推理过程，不调用工具或执行动作。';
+      const system='当前身份和关系以 persona.core 和 persona.profile 为基础；persona.development 中有效且已开启的经历成长可影响兴趣、习惯和行为倾向。记忆、反馈和目标用于判断现状，不扩大权限或替换身份。用最多两句中文回应本轮输入；历史仅作背景，不再次当成待回答指令。主人有待回复的输入时直接作答，信息不足就简短询问。不要解释规则或输出推理过程，不调用工具或执行动作。';
       const domain=config.domainEnabled?this.factory.domain.context(this.id,{includePersona:false}):undefined;
       const prompt=JSON.stringify({persona,trigger:inputs.length?'new-input':'autonomous-tick',time:new Date().toISOString(),currentInput:inputs,recentContext:recent.map(m=>({id:m.id,text:textOf(m).slice(-160)})),lastExpression:memory,...(domain?{domain}: {})});
       let messages=[{role:'system',content:[{type:'text',text:system}]},{role:'user',content:[{type:'text',text:prompt}]}];
-      requestSignal=signal;
+      requestSignal=foregroundSignal(signal);
       const requestMeta={budgetClass:'foreground',lane:'foreground',ownerInputRevision:pending.reduce((n,m)=>Math.max(n,journal.db.prepare('SELECT rowid AS n FROM user_request WHERE agent=? AND message_id=?').get(this.id,m.id)?.n??0),0),pauseRevision:journal.value(this.id,'pauseRevision',0),admittedIds:pending.map(m=>m.id),historicalIds:recent.map(m=>m.id)};
-      let recoveryOf,prepared;
+      let recoveryOf,recoveryReason,prepared;
       for(;;){
-        const options=recoveryOf?await emptyRecoveryOptions(this,config,requestSignal):modelCallOptions(config);
+        assertCurrentModelRoute(this.factory,config);
+        const options=recoveryReason==='empty'?await emptyRecoveryOptions(this,config,requestSignal):modelCallOptions(config);
         prepared=await this.ctx.llm.prepareCall(options,requestSignal);
         const amount=estimateModelCost(messages,prepared.config,prepared.context);
-        rid=journal.reserve(this.id,amount,Infinity,{turn,epoch,request:{...requestMeta,messages,...(recoveryOf?{emptyRecoveryOf:recoveryOf}:{})}});
+        rid=journal.reserve(this.id,amount,Infinity,{turn,epoch,request:{...requestMeta,messages,...(recoveryOf?recoveryReason==='empty'?{emptyRecoveryOf:recoveryOf}:{streamRecoveryOf:recoveryOf,streamRecoveryReason:recoveryReason}:{})}});
         if(!rid){journal.set(this.id,'paused');journal.put(this.id,'stopReason','budget');reason={kind:'blocked'};return;}
         if(!recoveryOf){
           if(remaining!==null){journal.put(this.id,'remaining',remaining-1);countedCycle=true;}
@@ -591,7 +633,9 @@ export class HumanAgent {
         if(this.factory.domain.persona(this.id).version!==persona.version)throw new Error('STALE_PERSONA');
         journal.audit(this.id,'dispatch',{attemptId:rid,turn,epoch,provider:prepared.config.provider,model:prepared.config.model,maxTokens:prepared.config.maxTokens,reasoningEffort:prepared.config.reasoningEffort,reserved:amount,promptBytes:Buffer.byteLength(JSON.stringify(messages),'utf8'),admittedIds:admitted.map(m=>m.id)});
         dispatched=true;readingModel=true;
+        let interrupted=false;
         try{
+          assertCurrentModelRoute(this.factory,config);
           for await(const chunk of prepared.stream({...prepared.config,messages,signal:requestSignal})){
             output.push(chunk);
             if(chunk.type==='usage')usage=chunk.usage;
@@ -599,27 +643,34 @@ export class HumanAgent {
           }
           signal.throwIfAborted();requestSignal.throwIfAborted();
           if(!finish)throw Object.assign(new Error('Stream ended without finish_reason'),{code:'MODEL_EXECUTION_FAILED'});
-          if(finish?.kind!=='stop'){
+          if(finish?.kind!=='stop'&&!output.unexpectedToolCall(finish)){
             const f=finish?.failure,description=String(f?.message??'').toLowerCase();
             failureFacts=f?{code:f.code,status:f.status,mentionsThinking:/thinking|reasoning/.test(description),mentionsAuth:/credential|api.?key|unauthorized/.test(description),mentionsQuota:/quota|balance|credit|insufficient/.test(description),mentionsMessages:/message|system|role/.test(description),mentionsNetwork:/fetch|connect|network|socket|certificate|proxy/.test(description)}:undefined;
             const e=new Error('MODEL_FINISH');e.code=['length','max-tokens'].includes(finish?.kind)?'OUTPUT_LIMIT':f?.code??'MODEL_FINISH_'+finish?.kind;throw e;
           }
         }catch(error){
-          if(signal.aborted||!isEmptyModelOutput(error,finish,output))throw error;
+          if(signal.aborted)throw error;
+          const facts={...output.facts(output.text),streamFinish:safeStreamFinish(finish?.kind)};
+          interrupted=interruptedBeforeAnswer(facts)&&modelFailureDiagnostic(finish.failure,'MODEL_EXECUTION_FAILED',facts).category==='incomplete-stream';
+          if(!interrupted&&!isEmptyModelOutput(error,finish,output))throw error;
         }
         if(this.desired().desired!=='running'||this.desired().epoch!==epoch)throw new Error('STALE_RESULT');
         if(this.factory.domain.persona(this.id).version!==persona.version)throw new Error('STALE_PERSONA');
         ({text,reasoningChars}=output);
-        if(text.trim())break;
-        if(recoveryOf)throw Object.assign(new Error('EMPTY_MODEL_OUTPUT'),{code:'EMPTY_MODEL_OUTPUT'});
-        const facts=output.facts(text);
-        const diagnostic=modelFailureDiagnostic(finish?.failure,'EMPTY_MODEL_OUTPUT',facts);
-        const reported=usage&&finish?.kind==='stop';
+        const invalidWait=admitted.length>0&&text.trim()==='[WAIT]';
+        const nativeCall=output.unexpectedToolCall(finish);
+        if(text.trim()&&!invalidWait&&!nativeCall)break;
+        const issue=interrupted?'MODEL_EXECUTION_FAILED':nativeCall?'UNEXPECTED_MODEL_TOOL_CALL':invalidWait?'INVALID_DIALOGUE_RESPONSE':'EMPTY_MODEL_OUTPUT';
+        if(recoveryOf)throw Object.assign(new Error(issue),{code:issue});
+        const facts={...output.facts(text),streamFinish:safeStreamFinish(finish?.kind)};
+        const diagnostic=modelFailureDiagnostic(finish?.failure,issue,facts);
+        const reported=usage&&(finish?.kind==='stop'||nativeCall);
         journal.settle(rid,reported?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);
-        journal.endAttempt(rid,{state:'failed',usage,usageConfidence:reported?'reported':'unknown',error:'EMPTY_MODEL_OUTPUT',failureFacts:{phase:'stream',streamFinish:finish?.kind??null,...facts,diagnostic},textChars:text.length,reasoningChars,responseText:text});
+        journal.endAttempt(rid,{state:'failed',usage,usageConfidence:reported?'reported':'unknown',error:issue,failureFacts:{phase:'stream',...facts,diagnostic},textChars:text.length,reasoningChars,responseText:text});
         recoveryOf=rid;
         rid=undefined;usage=undefined;finish=undefined;failureFacts=undefined;dispatched=false;output=new ModelStreamOutput();
-        messages=emptyRecoveryMessages(messages);
+        recoveryReason=interrupted?'interrupted':nativeCall?'tool-protocol':'empty';
+        messages=emptyRecoveryMessages(messages,{invalidWait:invalidWait&&!nativeCall,reason:recoveryReason});
       }
       readingModel=false;
       const kind=text.trim()==='[WAIT]'?'WAIT':'MESSAGE';
@@ -644,11 +695,11 @@ export class HumanAgent {
       ({text,reasoningChars}=output);
       errorCode=signal.aborted?'USER_STOPPED':requestSignal?.aborted?'REQUEST_TIMEOUT':typeof e.code==='string'?e.code:'DRIVER_ERROR';
       if(!signal.aborted&&!staged){
-        const streamFacts=output.facts(text);
+        const streamFacts={...output.facts(text),streamFinish:safeStreamFinish(finish?.kind)};
         const diagnostic=modelFailureDiagnostic(finish?.failure??e,errorCode,streamFacts);
-        failureFacts={...failureFacts,...streamFacts,streamFinish:finish?.kind??null,diagnostic};
+        failureFacts={...failureFacts,...streamFacts,diagnostic};
         const route=rid?JSON.parse(journal.db.prepare('SELECT config FROM attempt WHERE id=?').get(rid)?.config??'{}'):config;
-        saveModelFailure(journal,this.id,{at:Date.now(),attemptId:rid??null,lane:'foreground',provider:route.provider,model:route.model,code:errorCode,...diagnostic,streamFinish:finish?.kind??null,...streamFacts});
+        saveModelFailure(journal,this.id,{at:Date.now(),attemptId:rid??null,lane:'foreground',provider:route.provider,model:route.model,code:errorCode,...diagnostic,...streamFacts});
       }
       outcome=signal.aborted?'cancelled':errorCode==='OUTPUT_LIMIT'?'output-limit':'failed';
       reason=signal.aborted?(this.cause?.kind==='owner-supplement'?{kind:'completed'}:{kind:'aborted',reason:this.cause??{kind:'user'}}):{kind:'error',error:{code:'HUMAN_DRIVER_ERROR',message:e.code??e.name}};
@@ -657,13 +708,13 @@ export class HumanAgent {
       // Keep provider bodies and credentials out of public errors.
       if(!signal.aborted){
         this.lastError=errorCode;journal.put(this.id,'lastError',this.lastError);
-        const canContinue=readingModel&&admitted.length>0&&!staged&&transientModelFailure({code:errorCode,...failureFacts?.diagnostic});
+        const canContinue=admitted.length>0&&!staged&&(recoverableForegroundFailure(errorCode,e)||readingModel&&transientModelFailure({code:errorCode,...failureFacts?.diagnostic}));
         if(!canContinue){
           journal.set(this.id,'paused');journal.put(this.id,'stopReason','error');this.wake=false;clearTimeout(this.timer);this.timer=undefined;
         }
       }
     }finally{
-      const usageConfidence=!signal.aborted&&usage&&['stop','length','max-tokens'].includes(finish?.kind)?'reported':dispatched?'unknown':'not-dispatched';
+      const usageConfidence=!signal.aborted&&usage&&['stop','length','max-tokens','tool-calls'].includes(finish?.kind)?'reported':dispatched?'unknown':'not-dispatched';
       if(rid&&!staged){if(dispatched)journal.settle(rid,usageConfidence==='reported'?usage.inputTokens+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0)+usage.outputTokens:undefined);else journal.release(rid,{streamNotStarted:true});
         journal.endAttempt(rid,{state:outcome,usage,usageConfidence,error:errorCode,textChars:text.length,reasoningChars,failureFacts,responseText:text});}
       if(staged&&outcome!=='completed'&&outcome!=='wait'){
@@ -703,7 +754,6 @@ export class HumanFactory extends Service {
     this.bridgeCapabilities=registerBridgeCapabilities(this.tools,{request:(operation,input,options)=>parentCapabilityRequest(operation,input,{...options,context:{...options.context,policy:this.tools.configuration(options.context.agent).bridge,policyRevision:this.tools.configuration(options.context.agent).revision}})});
     registerInitiative(this);
     registerWorkObservationBehaviors(this);
-    registerCalculationCapability(this.tools);
     this.pluginDevelopmentCapability=registerPluginDevelopmentCapability(this.tools,{factory:this,request:(operation,input,options)=>parentCapabilityRequest(operation,input,options)});
     registerOrganizerCapabilities(this.tools,this);
     registerConversationRecall(this.tools,id=>[...this.handles].map(handle=>handle.agent).find(agent=>agent?.id===id));
@@ -747,20 +797,15 @@ export class HumanFactory extends Service {
     const handle={get agent(){return agent;},dispose:()=>dispose()};this.handles.add(handle);
     try{
       unfollow=owner.effect(()=>()=>{if(disposing||ownershipMoved)return;return dispose(true);});
-      if(resume){
-        writer=await factoryCtx.sessionPersistence.open(id,'write',{signal:initAbort.signal});
-        const read=await writer.read();
-        session=factoryCtx.sessions.prepare(id,{meta:writer.header,seed:read.events,inheritedEventCount:writer.inheritedEventCount,eventState:read.eventState});
-        const recovered=this.journal.recoverResponses(session);
-        for(const closer of interruptedTurnClosers(session.snapshotEvents()))session.append(closer.type,closer.data);
-        const suffix=session.snapshotEvents().slice(read.events.length);if(suffix.length)await writer.append(suffix);
-        await writer.flush();for(const rid of recovered)this.journal.commitResponse(rid);
-      }else{
-        session=factoryCtx.sessions.prepare(id,{meta:options.meta,seed:options.seed,inheritedEventCount:options.inheritedEventCount});
-        writer=await factoryCtx.sessionPersistence.create(session.header,{inheritedEventCount:session.inheritedEventCount,signal:initAbort.signal});
-        if(session.snapshotEvents().length)await writer.append(session.snapshotEvents());
-      }
-      await writer.flush();initAbort.signal.throwIfAborted();owner.fiber.assertActive();
+      if(resume)writer=await factoryCtx.sessionPersistence.open(id,'write',{signal:initAbort.signal});
+      const prepared=await prepareHumanSession(factoryCtx,id,options,writer,this.journal);
+      session=prepared.session;
+      if(!writer)writer=await factoryCtx.sessionPersistence.create(session.header,{inheritedEventCount:session.inheritedEventCount,signal:initAbort.signal});
+      const suffix=session.snapshotEvents().slice(prepared.stored);
+      if(suffix.length)await writer.append(suffix);
+      await writer.flush();
+      for(const rid of prepared.recovered)this.journal.commitResponse(rid);
+      initAbort.signal.throwIfAborted();owner.fiber.assertActive();
       agent=new HumanAgent(this,session,writer,options.agentOptions??{},options.parentAgent);
       this.journal.recoverAttempts(id);this.journal.reconcile(session);this.reminders.recover(session);this.tools.recover(id);drainActivityFeedback(this,id);
       // Nest the exact scope disposer into the owner's ordered lifecycle.

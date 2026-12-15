@@ -1,3 +1,4 @@
+import {verificationFailureCodes} from './plugin-development-bootstrap.mjs';
 import {developmentPromptBytes} from './plugin-development-limits.mjs';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -66,6 +67,22 @@ export function activeSessionTurn(events){
 // Keep provider messages, request ids, headers and payloads inside the host log.
 // DSH exposes stable routing codes in turn/end; do not guess by matching model
 // prose or copy a provider's free-form failure into the plugin manager.
+// DSH assistant/attempt represents a request without a surface message.
+// A missing counter is unknown, never a zero-cost request. Inspections use
+// the complete snapshot, so polling the same session cannot double count.
+export function developmentUsage(events,verificationCalls=0){
+  const rows=events.filter(event=>['assistant/message','assistant/attempt'].includes(event.type));
+  const value=(row,key)=>row.data?.usage?.[key];
+  const valid=n=>Number.isSafeInteger(n)&&n>=0;
+  const sum=key=>{
+    if(!rows.length||!rows.every(row=>valid(value(row,key))))return null;
+    const total=rows.reduce((n,row)=>n+value(row,key),0);
+    return valid(total)?total:null;
+  };
+  const coveredRequests=rows.filter(row=>valid(value(row,'inputTokens'))&&valid(value(row,'outputTokens'))).length;
+  return {scope:'host-development',requests:rows.length,coveredRequests,inputTokens:sum('inputTokens'),outputTokens:sum('outputTokens'),
+    cacheReadTokens:sum('cacheReadTokens'),cacheWriteTokens:sum('cacheWriteTokens'),verificationCalls,corrections:Math.max(0,verificationCalls-1)};
+}
 export function developmentTurnFailure(events){
   if(!Array.isArray(events))return null;
   const end=events.findLast(event=>event.type==='turn/end'),start=events.findLast(event=>event.type==='turn/start');
@@ -90,6 +107,48 @@ export function developmentTurnFailure(events){
   else if(code==='EMPTY_RESPONSE')classified='DEVELOPMENT_MODEL_EMPTY_RESPONSE';
   else if(['ABORTED','CANCELLED'].includes(code))classified='DEVELOPMENT_HOST_CANCELLED';
   return {...detail,kind:'error',code:classified};
+}
+
+// A new invocation supersedes any previous proof, even if the new
+// invocation failed, was interrupted or has no paired result yet.
+function developmentVerification(events,saved){
+  const calls=new Map();
+  let latest;
+  for(const event of events){
+    const data=event.data;
+    if(event.type!=='tool/call'||!['pwsh','bash'].includes(data?.name)||!Number.isSafeInteger(event.seq)||event.seq<0)continue;
+    let args;try{args=JSON.parse(data.arguments);}catch{continue;}
+    if(args?.command!==saved.verification_command||args.run_in_background===true||args.sandbox_permissions!==undefined||
+       args.workdir!==undefined&&(typeof args.workdir!=='string'||path.resolve(args.workdir)!==saved.workspace))continue;
+    const id=data.callId;
+    calls.set(id,calls.has(id)?null:event);
+    if(!latest||event.seq>latest.seq)latest=event;
+  }
+  const result={verificationCalls:calls.size,verificationReceipts:[]};
+  const id=latest?.data.callId;
+  if(!id||typeof id!=='string'||calls.get(id)!==latest)return result;
+  const matches=events.filter(event=>{
+    const message=event.data?.message;
+    return event.type==='tool/result'&&Number.isSafeInteger(event.seq)&&event.seq>latest.seq&&message?.role==='tool'&&
+      message.source?.kind==='tool'&&message.source.callId===id&&message.toolCallId===id;
+  });
+  if(matches.length!==1)return result;
+  const [event]=matches,message=event.data.message,content=message.content;
+  const output=typeof content==='string'?content:Array.isArray(content)?content.filter(p=>p?.type==='text').map(p=>p.text).join('\n'):'';
+  if(output.length>128000||/\[still running|\[sandbox:|output truncated/i.test(output))return result;
+  const lines=output.trimEnd().split(/\r?\n/);
+  if(message.isError||event.data.error||/\[exit code:|\[signal:|\[timed out/i.test(output)){
+    // DSH may leave isError=false on a nonzero child exit. Only consume
+    // the final diagnostic immediately preceding the shell's exit marker.
+    const code=/^\[exit code: -?[1-9]\d*\]$/.test(lines.at(-1))?lines.at(-2):undefined;
+    result.verificationIssue=verificationFailureCodes.includes(code)?code:'DEVELOPMENT_VERIFICATION_FAILED';
+    return result;
+  }
+  const receipts=lines.filter(line=>line.startsWith('HUMAN_PLUGIN_VERIFIED '));
+  if(receipts.length===1){
+    try{result.verificationReceipts.push({callSeq:latest.seq,resultSeq:event.seq,tool:latest.data.name,receipt:JSON.parse(receipts[0].slice(22))});}catch{}
+  }
+  return result;
 }
 
 export const normalizeHostCapabilitySettings=normalizeSessionGrants;
@@ -346,23 +405,8 @@ export function createHostCapabilities(ctx,{getHumanSessionId,receiptDirectory}=
       const view=await hostRead(()=>inspectSession(saved.session_id,scoped.signal));assertCurrent(scoped.signal,expected);
       if(!ordinaryHostSession(view?.meta)||view.meta.id!==saved.session_id||typeof view.meta.cwd!=='string'||path.resolve(view.meta.cwd)!==saved.workspace)fail('DEVELOPMENT_WORKSPACE_UNVERIFIED');
       if(!Array.isArray(view.events))fail('DSH_SESSION_READ_UNAVAILABLE');
-      const calls=new Map(),receipts=[];
-      for(const event of view.events){
-        if(event.type==='tool/call'&&['pwsh','bash'].includes(event.data?.name)){
-          let args;try{args=JSON.parse(event.data.arguments);}catch{continue;}
-          if(args.command!==saved.verification_command||args.run_in_background===true||args.sandbox_permissions!==undefined||args.workdir!==undefined&&path.resolve(args.workdir)!==saved.workspace)continue;
-          calls.set(event.data.callId,event);
-        }
-        if(event.type!=='tool/result')continue;
-        const message=event.data?.message,call=calls.get(message?.toolCallId);
-        if(!call||message.role!=='tool'||message.source?.kind!=='tool'||message.source.callId!==message.toolCallId||message.isError||event.data.error||event.seq<=call.seq)continue;
-        const content=message.content,output=typeof content==='string'?content:Array.isArray(content)?content.filter(p=>p.type==='text').map(p=>p.text).join('\n'):'';
-        if(output.length>128000||/\[exit code:|\[still running|\[signal:|\[timed out|\[sandbox:|output truncated/i.test(output))continue;
-        const lines=output.split(/\r?\n/).filter(line=>line.startsWith('HUMAN_PLUGIN_VERIFIED '));
-        if(lines.length!==1)continue;
-        try{receipts.push({callSeq:call.seq,resultSeq:event.seq,tool:call.data.name,receipt:JSON.parse(lines[0].slice(22))});}catch{}
-      }
-      return {sessionId:saved.session_id,activeTurn:activeSessionTurn(view.events),ended:view.events.some(e=>e.type==='turn/end'),terminalFailure:developmentTurnFailure(view.events),verificationReceipts:receipts.slice(-8)};
+      const {verificationCalls,...verification}=developmentVerification(view.events,saved);
+      return {sessionId:saved.session_id,activeTurn:activeSessionTurn(view.events),ended:view.events.some(e=>e.type==='turn/end'),terminalFailure:developmentTurnFailure(view.events),usage:developmentUsage(view.events,verificationCalls),...verification};
     }finally{scoped.release();}
   }
   async function sessionWrite(operation,input,context,signal,expected){

@@ -5,6 +5,14 @@ import {BlockAssembler} from '@deepseek-ai/dsh-llm';
 export class ModelStreamOutput {
   #blocks = new BlockAssembler();
   #reasoning = new Map();
+  #nativeCalls = false;
+
+  // Human requests text and supplies no native functions. Even when an
+  // adapter also sends visible text, a tool turn is not a final answer.
+  // Keep only the signal. Never assemble, replay or log provider arguments.
+  unexpectedToolCall(finish) {
+    return finish?.kind==='tool-calls'||finish?.kind==='stop'&&this.#nativeCalls;
+  }
   streamCounts = {text:0, reasoning:0, finish:0, usage:0, other:0};
   textDeltaChars = 0;
   finalTextChars = 0;
@@ -34,6 +42,9 @@ export class ModelStreamOutput {
         break;
       default:
         this.streamCounts.other++;
+        if (chunk.type==='tool-call-delta' ||
+            chunk.type==='block-start' && chunk.blockType==='tool-call' ||
+            chunk.type==='block-end' && chunk.block?.type==='tool-call') this.#nativeCalls=true;
         if (chunk.type === 'block-start' && chunk.blockType === 'text') {
           this.#blocks.push({type:'block-start', index, blockType:'text'});
         }
@@ -62,6 +73,6 @@ export class ModelStreamOutput {
 
   facts(text) {
     return {textChars:text.length, reasoningChars:this.reasoningChars, textDeltaChars:this.textDeltaChars,
-      finalTextChars:this.finalTextChars, streamCounts:this.streamCounts};
+      finalTextChars:this.finalTextChars, streamCounts:this.streamCounts,...(this.#nativeCalls?{nativeToolOutput:true}:{})};
   }
 }

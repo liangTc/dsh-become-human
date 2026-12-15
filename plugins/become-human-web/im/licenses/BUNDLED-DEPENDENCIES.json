@@ -1,11 +1,11 @@
 {
-  "auditDate": "2026-12-11",
+  "auditDate": "2026-12-15",
   "scope": "Actual Apache release IM host/client and standalone plugin verifier build inputs; external runtime dependencies are not bundled.",
   "inputsManifest": "../BUILD-MANIFEST.json",
   "verifierBuild": {
     "file": "plugin-development-verifier.bundle.mjs",
-    "sha256": "f7391d78e825a5883673564a64e05be7ad31debdf50511ecacc3ce86c6eb7721",
-    "bytes": 639465
+    "sha256": "eb5c4ef9758674ff33587b92d4353027cce3975f771b5279628771ee59f94c42",
+    "bytes": 645251
   },
   "metafiles": [
     {
@@ -14,11 +14,11 @@
     },
     {
       "name": "im-client",
-      "sha256": "b4ec4d84edb399b5588bfef6cff13e0a007024c1905c904b2688ea819a3292f1"
+      "sha256": "700d6cf6dbe510f12b2be4a5e6994cb118dc16d05592855dd01ae504e8a86da3"
     },
     {
       "name": "plugin-verifier",
-      "sha256": "4c1b48db2bed2d4c89ae4019a4f3e4d75c1c9415a3597428d843ee30513ba1fd"
+      "sha256": "5b79fa686a9c24d168a406f7a94f3c01d10f178a37bdb3796e4429301c9de68d"
     }
   ],
   "packages": [

@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 // Model-interpreted feedback affects outreach only after the reply has committed.
 
 import {createHash} from 'node:crypto';
@@ -128,12 +129,12 @@ function publishedOffer(journal,domain,id,offer,barrier,now){
 // weeks of activity or falling back to an older one when a source is withdrawn.
 export function currentLearningOffer(journal,domain,id,now=Date.now()){
   const offer=ledger(journal,id,now).offers.at(-1);
-  const row=publishedOffer(journal,domain,id,offer,journal.value(id,'memoryContextBarrierAt',0),now);
+  const row=publishedOffer(journal,domain,id,offer,derivedBarrier(journal,id),now);
   return row&&{messageId:row.messageId,noteId:row.noteId,title:row.title,text:row.text,offeredAt:row.at};
 }
 
 export function learningEngagementSnapshot(journal,domain,id,now=Date.now()){
-  const stored=ledger(journal,id,now),barrier=journal.value(id,'memoryContextBarrierAt',0);
+  const stored=ledger(journal,id,now),barrier=derivedBarrier(journal,id);
   const valid=stored.offers.map(offer=>publishedOffer(journal,domain,id,offer,barrier,now)).filter(Boolean);
   const replyWindow=valid.length?ownerRows(journal,domain,id,valid[0].at,now):{rows:[],coverageSince:now},evaluated=valid.map(offer=>{
     // Use the next row in the stable ledger order, including equal timestamps,

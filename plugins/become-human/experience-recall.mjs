@@ -1,3 +1,4 @@
+import {topicAlternatives} from './recall-query.mjs';
 // Retrieval only: lexical and structural matches expose candidates to the
 // model. They do not decide what to do or prove a strategy is useful.
 const normalize=value=>String(value??'').normalize('NFKC').toLowerCase();
@@ -12,7 +13,7 @@ export function experienceFocus(task,data={}){
 }
 export function recallExperience(store,agent,{query='',behaviorIds=[],roots=[],limit=8,strategyLimit=3}={}){
   if(typeof query!=='string'||!Array.isArray(behaviorIds)||!Array.isArray(roots)||!Number.isSafeInteger(limit)||limit<1||limit>64||!Number.isSafeInteger(strategyLimit)||strategyLimit<0||strategyLimit>16)throw Error('INVALID_EXPERIENCE_QUERY');
-  const requested=terms(query),behaviors=new Set(behaviorIds),wantedRoots=new Set(roots),focused=!!(requested.size||behaviors.size||wantedRoots.size);
+  const requested=new Set([...terms(query),...topicAlternatives(query)]),behaviors=new Set(behaviorIds),wantedRoots=new Set(roots),focused=!!(requested.size||behaviors.size||wantedRoots.size);
   const lexical=value=>{const found=terms(value);let hits=0;for(const term of requested)if(found.has(term))hits++;return hits/Math.sqrt(Math.max(1,found.size));};
   const rank=row=>{const r=row.data.receipt;return 20*(wantedRoots.has(row.data.root)?1:0)+5*(behaviors.has(r.behaviorId)?1:0)+lexical([r.question,r.expected,r.behaviorResult?.summary,r.reason].filter(Boolean).join(' '));};
   const compare=(a,b)=>b.score-a.score||b.row.created-a.row.created||a.row.id.localeCompare(b.row.id);

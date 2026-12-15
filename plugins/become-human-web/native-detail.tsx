@@ -4,6 +4,13 @@ import React,{useEffect,useRef} from 'react';
 export default function Detail({title,onClose,children}:any){
  const ref=useRef<HTMLElement>(null),close=useRef(onClose);close.current=onClose;
  useEffect(()=>{const previous=document.activeElement as HTMLElement;ref.current?.querySelector<HTMLElement>('button')?.focus();return()=>{if(previous?.isConnected)previous.focus({preventScroll:true});};},[]);
+ // A successful approval removes the focused button during the detail refresh.
+ // Keep Escape and Tab inside the top dialog when the browser drops focus.
+ useEffect(()=>{
+   if(document.activeElement!==document.body||!ref.current)return;
+   const dialogs=document.querySelectorAll('.human-native .hn-dialog');
+   if(dialogs[dialogs.length-1]===ref.current)ref.current.querySelector<HTMLElement>('.hn-dialog-header button')?.focus({preventScroll:true});
+ });
  return <div className="hn-modal" role="presentation"><section ref={ref} role="dialog" aria-modal="true" aria-label={title} className="hn-dialog" onKeyDown={event=>{
    if((event.target as HTMLElement).closest('[role="dialog"]')!==ref.current)return;
    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close.current();}

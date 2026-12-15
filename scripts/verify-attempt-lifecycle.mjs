@@ -149,12 +149,26 @@ await test('legacy foreground repairs a stopped or adapter-signaled empty respon
  assert.equal(journal.get(id).desired,'running');
  assert.deepEqual(events.filter(e=>e.type==='assistant/message').map(e=>e.data.message.content[0].text),Array(3).fill('只回复这一次。'));
  assert.equal(journal.db.prepare("SELECT count(*) n FROM attempt WHERE state='failed'").get().n,5);
+ const lost=[{type:'reasoning-delta',text:'undelivered thought'},{type:'finish',reason:{kind:'error',failure:{code:'PI_AI_ERROR',message:'generation failed'}}}];
+ attempts.push(lost,[reply,stop],lost,lost);
+ for(let n=0;n<2;n++){
+   queue.push(message());await HumanAgent.prototype.drive.call(agent,new AbortController().signal);
+   assert.equal(journal.get(id).desired,'running');
+   assert.equal(requests,10+2*n);
+   const [retry,original]=journal.db.prepare('SELECT id,request,error,failure_facts FROM attempt ORDER BY rowid DESC LIMIT 2').all();
+   assert.equal(JSON.parse(retry.request).streamRecoveryOf,original.id);
+   assert.equal(JSON.parse(retry.request).streamRecoveryReason,'interrupted');
+   assert.equal(JSON.parse(original.failure_facts).diagnostic.category,'incomplete-stream');
+   assert.equal(original.error,'MODEL_EXECUTION_FAILED');
+   assert(!JSON.stringify([retry,original]).includes('undelivered thought'));
+ }
+ assert.equal(events.filter(e=>e.type==='assistant/message').length,4);
  const preempted=new AbortController();
  agent.factory.allowCall=async()=>preempted.abort();
  queue.push(message());
  const used=journal.get(id).used;
  await HumanAgent.prototype.drive.call(agent,preempted.signal);
- assert.equal(requests,8);
+ assert.equal(requests,12);
  assert.equal(journal.get(id).used,used);
  assert.equal(journal.db.prepare("SELECT usage_confidence FROM attempt WHERE state='cancelled'").get().usage_confidence,'not-dispatched');
 });
@@ -207,6 +221,30 @@ await test('Background review failure is not presented as a missing owner reply'
  assert.equal(rows.length,1);assert.match(rows[0].text,/后台记忆与人格回顾/);assert.doesNotMatch(rows[0].text,/未投递回复/);
  events.push({seq:2,time:Date.now(),type:'turn/end',data:{turn:2,reason:{kind:'error',error:{code:'HUMAN_DRIVER_ERROR',message:'MODEL_EXECUTION_FAILED'}}}});
  f.journal.reconcile(session);assert.match(f.journal.db.prepare("SELECT text FROM outbox WHERE agent=? ORDER BY seq DESC LIMIT 1").get(f.id).text,/未投递回复/);
+});
+await test('Legacy material and source review receipts prevent false interruption without claiming a public reply',async f=>{
+ const ids=Array.from({length:10},(_,i)=>{
+  const r=f.generated('Synthetic '+i,i!==1);
+  if(i!==7)f.journal.db.prepare("UPDATE attempt SET request=json_set(request,'$.purpose','conversation-review') WHERE id=?").run(r.rid);
+  return r.rid;
+ });
+ for(const [i,decision] of ['prepare','REPORT_NOT_REQUESTED','REPORT_MATERIAL_TOPIC_MISMATCH'].entries())f.journal.audit(f.id,'report-materials-reviewed',{attemptId:ids[i],decision});
+ for(const [i,decision] of ['publish','quote','insufficient'].entries())f.journal.audit(f.id,'foreground-source-rendered',{attemptId:ids[6],review:{attemptId:ids[i+3],decision}});
+ f.journal.audit(f.id,'report-materials-reviewed',{attemptId:ids[7],decision:'prepare'});
+ f.journal.audit(randomUUID(),'report-materials-reviewed',{attemptId:ids[8],decision:'prepare'});
+ f.journal.audit(f.id,'foreground-source-rendered',{review:{attemptId:ids[9],decision:'unavailable'}});
+ const before=ids.map(id=>f.row(id));
+ for(let i=0;i<2;i++){
+  const j=f.reopen();j.recoverAttempts(f.id);
+  for(const [index,id] of ids.entries()){
+   const row=f.row(id);
+   if(index>=6){assert.equal(row.state,'interrupted');assert.equal(row.error,'PROCESS_INTERRUPTED');continue;}
+   assert.equal(row.state,'completed');assert.equal(row.error,null);
+   for(const key of ['started','ended','usage','usage_confidence','text_chars'])assert.equal(row[key],before[index][key],key);
+  }
+  assert.equal(j.db.prepare("SELECT count(*) n FROM outbox WHERE agent=?").get(f.id).n,0);
+  assert.equal(j.db.prepare("SELECT count(*) n FROM audit WHERE agent=? AND kind='review-receipt-recovered'").get(f.id).n,6);
+ }
 });
 await test('Consumed read survives real SQLite close/reopen; uncommitted natural reply remains interruptible',async f=>{const r=await f.dialogue([call('fixture-read'),'Natural result.']),before=f.row(f.ids[0]),used=f.journal.get(f.id).used;assert.equal(before.state,'completed');assert.equal(f.row(r.rid).state,'generated');f.reopen().recoverAttempts(f.id);assert.deepEqual(f.row(f.ids[0]),before);assert.equal(f.row(r.rid).state,'interrupted');assert.equal(f.journal.get(f.id).used,used);assert.equal(f.executions,1);});
 await test('Rejected protocol remains rejected after cold reopen and is not executed',async f=>{await f.dialogue(['```json\n'+call('fixture-read')+'\n```',call('fixture-read'),'Done.']);const a=f.row(f.ids[0]);assert.equal(a.state,'validation-rejected');assert.equal(a.error,'INVALID_CAPABILITY_REQUEST');f.reopen().recoverAttempts(f.id);assert.deepEqual(f.row(f.ids[0]),a);assert.equal(f.executions,1);});

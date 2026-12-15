@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {derivedBarrier} from './memory-barrier.mjs';
 import {developmentInput} from './knowledge-signals.mjs';
 import {structured} from './learning.mjs';
 import {admittedOwnerSource} from './domain.mjs';
@@ -7,6 +9,53 @@ export const topicMemoryPolicy=Object.freeze({version:2,maxRecords:256,retention
 const closingForms=new Set(['standalone','open-invitation','offers-options']);
 export const knownClosing=value=>closingForms.has(value)?value:undefined;
 export const contactOpeningPolicy='question 是内部选题。交流有了值得说的内容，说完就可以停；想听对方谈一个具体问题时也可以问。不要为了给对方留接口，又让对方在你列出的选项中表态。social.topicMemory 的 question 是原计划；closing 是对已发表正文的描述，standalone 表示话说到这里就完整了，open-invitation 表示邀对方接话，offers-options 表示请对方做选择。旧记录有时没有 closing，可结合 recent 中仍可见的原话判断。留意这几次都是怎样开的口，按这一次的用意自然变化。自己的话和随后有主人来信，均不能证明主人答了某题或喜欢某个选项。';
+
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const plain=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
+export function learningBasis(note){
+  if(!note||note.sourceValid===false)return null;
+  const source=note.data?.source;
+  if(!source?.url||!source.digest)return null;
+  let url;
+  try{
+    url=new URL(source.url);
+    if(!['https:','http:'].includes(url.protocol))return null;
+    url.hash='';for(const key of [...url.searchParams.keys()])if(/^utm_|^(?:gclid|fbclid)$/iu.test(key))url.searchParams.delete(key);
+    url.searchParams.sort();
+  }catch{return null;}
+  const quotes=[...new Set((note.data.claims??[]).map(row=>plain(row.quote)).filter(Boolean))].sort();
+  if(!quotes.length)return null;
+  return {kind:'material',source:digest(url.href),version:digest(source.digest),information:digest(quotes)};
+}
+export function contactBasis(agent,task,receipts,ids){
+  const accepted=new Set(ids);
+  const basis=[];
+  for(const row of receipts){
+    if(!accepted.has(row.id))continue;
+    if(['read-source-excerpt','saved-learning-note'].includes(row.kind)){
+      const proof=learningBasis(agent.factory.autonomy.note(agent.id,row.id));if(proof)basis.push(proof);
+    }else if(['owner-speech','saved-report'].includes(row.kind)){
+      basis.push({kind:row.kind,source:digest([row.kind,row.id]),information:digest([row.at,row.kind==='owner-speech'?row.text:row.id])});
+    }
+  }
+  return basis.slice(0,12);
+}
+// Only the durable contact ledger counts. A changed question/title, query
+// tracker or new note id is not evidence of a new finding.
+export function alreadyShared(journal,id,basis,now=Date.now(),cooldownMs=14400000){
+  if(!basis?.length)return false;
+  const contacts=journal.value(id,'socialContacts',[]);
+  return basis.every(item=>{
+    const latest=item.kind==='material'?journal.value(id,'lastSharedMaterial:'+item.source,null):null;
+    if(latest&&(latest.version===item.version||latest.information===item.information))return true;
+    return contacts.some(row=>row.at<=now&&now-row.at<(item.kind==='material'?topicMemoryPolicy.retentionMs:cooldownMs)&&row.basis?.some(old=>old.source===item.source&&
+      (old.information===item.information||item.version&&item.version===old.version)));
+  });
+}
+export function materialAlreadyShared(journal,id,note,now){
+  const proof=learningBasis(note);
+  return proof?alreadyShared(journal,id,[proof],now):false;
+}
 
 const usable=(domain,id,ref)=>ref==='initial'||typeof ref==='string'&&!!domain?.sourceUsable(id,ref);
 
@@ -39,7 +88,7 @@ function storedRecords(journal,id,now){
 }
 
 export function topicMemorySnapshot(journal,domain,id,now=Date.now()){
-  const barrier=journal.value(id,'memoryContextBarrierAt',0);
+  const barrier=derivedBarrier(journal,id);
   const records=storedRecords(journal,id,now).filter(row=>row.at>barrier&&usable(domain,id,row.ownerAnchor));
   const topics=records.slice(-6).reverse();
   let latestOwnerAt=null;
@@ -61,7 +110,12 @@ export function topicMemorySnapshot(journal,domain,id,now=Date.now()){
 
 // Called inside the durable response transaction, after the contact is recorded.
 export function commitTopicMemory(journal,id,contact){
-  if(!['chat','care'].includes(contact.kind)||developmentInput(contact.question))return;
+  if(developmentInput(contact.question))return;
+  for(const item of contact.basis??[])if(item.kind==='material'&&/^[a-f0-9]{64}$/u.test(item.source)){
+    const key='lastSharedMaterial:'+item.source,last=journal.value(id,key,null);
+    if(!last||last.at<contact.at)journal.put(id,key,{at:contact.at,version:item.version,information:item.information});
+  }
+  if(!['chat','care'].includes(contact.kind))return;
   const saved=journal.value(id,'socialTopicMemory',null);
   if(saved?.version===topicMemoryPolicy.version&&saved.records.some(row=>row.messageId===contact.messageId))return;
   const latestAt=Math.max(contact.at,...(saved?.records??[]).map(row=>row.at),...journal.value(id,'socialContacts',[]).map(row=>row.at));

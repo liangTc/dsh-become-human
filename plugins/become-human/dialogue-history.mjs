@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 import {developmentInput} from './knowledge-signals.mjs';
 import {contactOwnerSourcesUsable} from './topic-memory.mjs';
 import {admittedOwnerSource} from './domain.mjs';
@@ -62,7 +63,7 @@ export function recentDialogue(agent,{lane='executor',admittedIds=[],assistantAl
   if(retainedReplyIds!==null&&(!Array.isArray(retainedReplyIds)||retainedReplyIds.length>288||new Set(retainedReplyIds).size!==retainedReplyIds.length||retainedReplyIds.some(id=>typeof id!=='string'||!id.length||id.length>160)))throw new Error('INVALID_DIALOGUE_HISTORY_SELECTION');
   const retained=retainedReplyIds===null?null:new Set(retainedReplyIds);
   const {journal,domain}=agent.factory,id=agent.id,events=agent.session.snapshotEvents();
-  const barrier=journal.value(id,'memoryContextBarrierAt',0),owners=new Map(),assistants=[],runs=new Map();
+  const barrier=derivedBarrier(journal,id),owners=new Map(),assistants=[],runs=new Map();
   let run='initial',serial=0;
   for(let index=0;index<events.length;index++){
     const event=events[index];

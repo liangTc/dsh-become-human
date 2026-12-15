@@ -7,9 +7,13 @@ import {randomUUID,createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ReleaseInstallHost,verifyArchiveFiles} from './verify-release-install.mjs';
 
-const {values}=parseArgs({options:{home:{type:'string'},exe:{type:'string'},tgz:{type:'string'},output:{type:'string'}}});
+const {values}=parseArgs({options:{'model-sync':{type:'boolean'},home:{type:'string'},exe:{type:'string'},tgz:{type:'string'},output:{type:'string'}}});
 const home=await fs.realpath(values.home),exe=values.exe?await fs.realpath(values.exe):undefined,tgz=await fs.realpath(values.tgz),output=path.resolve(values.output),platform=exe?'desktop':'web';
-assert(home.includes(path.sep+'stable-release'+path.sep+'install-homes'+path.sep));
+const homes=await fs.realpath(path.resolve(import.meta.dirname,'../.dsh-verify/stable-release/install-homes'));
+assert(home.startsWith(homes+path.sep)&&path.resolve(values.home)===home);
+assert(['fresh','upgrade'].includes(path.basename(home))&&/^human-release-install-[A-Za-z0-9_-]+$/.test(path.basename(path.dirname(home))));
+const manifest=JSON.parse(await fs.readFile(path.join(home,'profiles',platform,'package.json'),'utf8'));
+assert.equal(manifest.name,'human-release-acceptance');assert(manifest.private&&manifest.dependencies?.['dsh-become-human-web']);
 const browserRequire=createRequire(process.env.BH_BROWSER_DEPENDENCY_ANCHOR);
 const {_electron,chromium}=browserRequire('playwright');
 await fs.mkdir(output,{recursive:true});
@@ -28,7 +32,7 @@ try{
  if(exe){
   const env={...host.env,APPDATA:path.join(output,'appdata'),LOCALAPPDATA:path.join(output,'localappdata'),TEMP:output,TMP:output};delete env.ELECTRON_RUN_AS_NODE;
   application=await _electron.launch({executablePath:exe,cwd:path.dirname(exe),env,args:['--user-data-dir='+path.join(output,'user-data')],timeout:90000});
-  report.native=await application.evaluate(({app,BrowserWindow})=>{for(const w of BrowserWindow.getAllWindows()){w.webContents.setBackgroundThrottling(false);w.showInactive();}return {version:app.getVersion(),userData:app.getPath('userData'),dshHome:process.env.DSH_HOME};});
+  report.native=await application.evaluate(({app,BrowserWindow})=>{for(const w of BrowserWindow.getAllWindows()){w.webContents.setBackgroundThrottling(false);w.hide();}return {version:app.getVersion(),userData:app.getPath('userData'),dshHome:process.env.DSH_HOME};});
   assert.equal(await fs.realpath(report.native.dshHome),home);assert(report.native.userData.startsWith(output));report.hostVersion=report.native.version;
   application.on('window',watch);for(const p of application.windows())watch(p);page=await application.firstWindow();
  }else{
@@ -40,7 +44,10 @@ try{
  const end=Date.now()+120000;
  while(Date.now()<end){if(application)page=application.windows().filter(p=>!p.isClosed()).at(-1)??page;if(await page.locator('[aria-label="Human"], [aria-label="Human，有新消息"], [title="Human"]').first().isVisible().catch(()=>false))break;await delay(500);}
  report.title=await page.title();report.pageScheme=new URL(page.url()).protocol;
- if(await page.getByText('预览版说明',{exact:true}).isVisible().catch(()=>false))await page.getByRole('button',{name:'继续',exact:true}).click();
+ // DSH can mount the preview notice after its navigation is already visible.
+ await page.addLocatorHandler(page.getByText('预览版说明',{exact:true}),async()=>{
+  await page.getByRole('button',{name:'继续',exact:true}).click();
+ },{times:1});
  await page.locator('[aria-label="Human"], [aria-label="Human，有新消息"], [title="Human"]').first().click();
  await page.locator('.human-native').waitFor();
  await page.getByRole('textbox',{name:'发送给 Human 的消息'}).waitFor();
@@ -48,6 +55,58 @@ try{
  const composer=page.getByRole('textbox',{name:'发送给 Human 的消息'});await composer.fill('稳定版桌面草稿验收');assert.equal(await composer.inputValue(),'稳定版桌面草稿验收');await composer.fill('');
  report.checks.push('Chat draft is editable without submitting a model request');
  await page.screenshot({path:path.join(output,'desktop-chat.png'),fullPage:true});
+ if(values['model-sync']){
+   await page.locator('.human-native').getByRole('tab',{name:'设置',exact:true}).click();
+   await page.locator('#hn-nav-model:visible').click();
+   const section=page.locator('#hn-section-model:visible');
+   const model=section.locator('select[aria-label="默认模型"],select[aria-label="聊天模型"]').first();
+   const prior=await model.inputValue();
+   assert.equal(JSON.parse(prior).provider,host.provider);
+   const marker=randomUUID();
+   await page.evaluate(value=>window.__modelMarker=value,marker);
+   const details=section.getByText('查看 DSH 内置第三方目录',{exact:true});
+   await details.click();
+   const browse=section.getByRole('combobox',{name:'内置第三方提供商'});
+   await browse.selectOption('deepseek');
+   const entries=section.getByRole('list',{name:'内置模型'});
+   await entries.getByText('未添加',{exact:true}).first().waitFor();
+   report.catalogProviders=await browse.locator('option').count();
+   assert(report.catalogProviders>0);
+   assert.equal(await model.inputValue(),prior);
+   const file=path.join(host.profile,'cordis.patch.yml'),before=await fs.readFile(file,'utf8');
+   const yaml=createRequire(path.join(host.profile,'node_modules/dsh-become-human-web/package.json'))('yaml');
+   const patch=yaml.parse(before),providers=patch.find(item=>item.id==='llm-pi-ai').config.providers;
+   const testProfile=providers[host.provider];
+   assert.equal(new URL(testProfile.baseURL).hostname,'127.0.0.1');assert.equal(testProfile.apiKeyEnv,'BH_QA_SYNTHETIC_API_KEY');
+   assert(!Object.hasOwn(providers,'deepseek'));
+   const started=Date.now();
+   providers.deepseek={apiKeyEnv:testProfile.apiKeyEnv,baseURL:testProfile.baseURL};
+   const modified=JSON.stringify(patch);
+   try{
+     await fs.writeFile(file,modified);
+     await entries.getByText('已配置',{exact:true}).first().waitFor({timeout:25000});
+     const waitForProvider=async enabled=>page.waitForFunction(({enabled})=>{
+       const picker=document.querySelector('#hn-section-model select[aria-label="默认模型"],#hn-section-model select[aria-label="聊天模型"]');
+       return picker&&[...picker.options].some(o=>!o.disabled&&o.value&&JSON.parse(o.value).provider==='deepseek')===enabled;
+     },{enabled},{timeout:25000});
+     await waitForProvider(true);
+     report.syncMs=Date.now()-started;
+     assert.equal(await model.inputValue(),prior);
+     await entries.evaluate(el=>el.closest('details').scrollIntoView({block:'center'}));
+     await page.screenshot({path:path.join(output,'model-catalog.png'),fullPage:true});
+     assert.equal(await fs.readFile(file,'utf8'),modified);
+     await fs.writeFile(file,before);
+     await entries.getByText('未添加',{exact:true}).first().waitFor({timeout:25000});
+     await waitForProvider(false);
+     assert.equal(await model.inputValue(),prior);assert.equal(await page.evaluate(()=>window.__modelMarker),marker);
+     assert(!host.calls.length);
+     report.checks.push('Offline built-ins, add and remove, pinned selection, no reload, no model calls');
+     report.modelSync=true;
+   }finally{
+     if(await fs.readFile(file,'utf8')===modified)await fs.writeFile(file,before);
+   }
+   await details.click();
+ }
  await page.locator('.human-native').getByText('插件',{exact:true}).first().click();
  await page.locator('.human-native').getByText('能力开发',{exact:true}).click();
  const development=page.getByRole('region',{name:'能力开发',exact:true});await development.waitFor();

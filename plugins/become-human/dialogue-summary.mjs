@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {recentDialogue} from './dialogue-history.mjs';
 import {developmentInput,retrievalTerms} from './knowledge-signals.mjs';
@@ -88,7 +89,7 @@ export class RollingDialogueSummary {
   }
   validChunk(agent,chunk,scope,eligibleTurns){
     if(!plain(chunk)||chunk.scope!==scope||!Array.isArray(chunk.turns)||!chunk.turns.length||!Array.isArray(chunk.sources)||!chunk.sources.length)return false;
-    const barrier=this.journal.value(agent.id,'memoryContextBarrierAt',0),sources=new Map();
+    const barrier=derivedBarrier(this.journal,agent.id),sources=new Map();
     for(const ref of chunk.sources){const source=this.canonical(agent,ref);if(!source||source.hash!==ref.hash||source.order!==ref.order||source.time!==ref.time||source.time<=barrier)return false;sources.set(ref.id,source);}
     for(const turn of chunk.turns){
       if(!Array.isArray(turn.sourceIds)||!turn.sourceIds.length||turn.sourceIds.some(id=>!sources.has(id)))return false;
@@ -124,7 +125,7 @@ export class RollingDialogueSummary {
     const chunks=record?.scope===scope?record.chunks.filter(chunk=>this.validChunk(agent,chunk,scope,eligibleTurns)):[],covered=new Set(chunks.flatMap(chunk=>chunk.turns.map(turn=>turn.id))),retiredThroughSeq=record?.scope===scope?record.retiredThroughSeq??0:0,uncovered=expired.filter(turn=>!covered.has(turn.id)&&Math.max(...turn.rows.map(row=>row.order))>retiredThroughSeq);
     return {scope,recentTurnLimit,record,chunks,expired,uncovered,eligibleTurns,invalidChunks:record?.scope===scope?record.chunks.length-chunks.length:0,boundedRawTurns:groups.length,olderNativeRepliesOutsideScan:rows.coverage?.olderNativeRepliesOutsideScan??0};
   }
-  basis(agent,state){return hash({scope:state.scope,expectedVersion:state.record?.revision??0,recentTurnLimit:state.recentTurnLimit,barrier:this.journal.value(agent.id,'memoryContextBarrierAt',0),uncovered:state.uncovered.map(turn=>({id:turn.id,sources:turn.rows.map(row=>({id:row.id,role:row.role,hash:row.hash,order:row.order}))}))});}
+  basis(agent,state){return hash({scope:state.scope,expectedVersion:state.record?.revision??0,recentTurnLimit:state.recentTurnLimit,barrier:derivedBarrier(this.journal,agent.id),uncovered:state.uncovered.map(turn=>({id:turn.id,sources:turn.rows.map(row=>({id:row.id,role:row.role,hash:row.hash,order:row.order}))}))});}
   prepare(agent,{admittedIds=[],recentTurnLimit}={}){
     this.admitted(agent);if(!distinct(admittedIds)||admittedIds.some(id=>!ident(id)))fail('INVALID_DIALOGUE_SUMMARY_INPUT');
     const state=this.archive(agent,{admittedIds,recentTurnLimit}),held=this.journal.value(agent.id,holdKey(state.scope),null);

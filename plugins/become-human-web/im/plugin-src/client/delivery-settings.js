@@ -618,7 +618,7 @@ export function DeliveryTargetSettingsPage({
   accessRpcCall,
   onBack,
 }) {
-  return h('section',null,h('button',{type:'button',onClick:onBack},'返回渠道'),h('h3',null,'统一会话投递'),h('p',null,'配对成功后，所有启用的本人渠道共用一个 Session 并同步新消息。投递目标由真实私聊的配对过程确定，不能单独绑定其他会话。'),h('a',{href:'/become-human'},'打开自主 Agent 配对与投递状态'));
+  return h('section',null,h('button',{type:'button',onClick:onBack},'返回渠道'),h('h3',null,'统一会话投递'),h('p',null,'配对成功后，所有启用的本人渠道共用一个 Session 并同步新消息。投递目标由真实私聊的配对过程确定，不能单独绑定其他会话。'),h('a',{href:'/?human=1&humanView=settings&humanSetting=channel'},'打开 Human 手机连接'));
   const definition = CHANNEL_DEFINITIONS[channel];
   const [activeTabId, setActiveTabId] = React.useState(BOT_SETTINGS_TABS[0].id);
   const [phase, setPhase] = React.useState('loading');

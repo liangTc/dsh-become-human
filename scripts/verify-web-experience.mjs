@@ -86,4 +86,15 @@ await check('A stale poll cannot replace the runtime after a control response',a
  let release;const stale=new Promise(resolve=>{release=resolve;});const next={sessionId:'same-session',desired:'running',management:{revision:4},messages:[]};
  const f=clientFixture((input,operation)=>operation==='read'?stale:next);const pending=f.client.refresh();await f.client.control({op:'start'});release({...f.state,desired:'paused'});await pending;assert.equal(f.client.snapshot.state,next);f.client.dispose();
 });
+await check('The production controllers exclude manual submissions and deletion experiments',async()=>{
+ const source=file=>readFile(new URL('../plugins/'+file,import.meta.url),'utf8');
+ for(const name of ['become-human-web/manager.mjs','become-human/index.mjs']){
+  const content=await source(name);
+  assert.doesNotMatch(content,/tool-submit|action-propose-report|delete-fixture-|DeletionLab|become-human-client\.js|become-human-remote\.js/);
+  for(const op of ['tool-approve','tool-cancel','action-approve','action-cancel','session-delete-preview'])assert.ok(content.includes(op),op);
+ }
+ const files=JSON.parse(await source('become-human/package.json')).files;
+ for(const file of ['panel.html','client.js','deletion.mjs','p0-contract.json','capability-calculation.mjs','behavior-packs/calculation'])assert(!files.includes(file),file);
+ assert(files.includes('native-client.js'));
+});
 console.log(JSON.stringify({passed:cases.length,cases},null,2));

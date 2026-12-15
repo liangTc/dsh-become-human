@@ -9,7 +9,7 @@ function candidates(agent){
   return engine.list(agent.id,{status:'active',limit:8}).filter(goal=>goal.sourceValid&&goal.revisionCount<3&&goal.steps.some(unstarted)&&!goal.steps.some(step=>['failed','running','awaiting-approval'].includes(step.status))&&!engine.eligible(agent.id,goal.steps.find(step=>step.status!=='completed'),settings));
 }
 export function goalPlanningContext(agent){
-  const goals=candidates(agent).map(goal=>({id:goal.id,version:goal.version,description:goal.description,expectedValue:goal.expectedValue,acceptance:goal.acceptance,sourceRefs:goal.refs,steps:goal.steps.map(step=>({id:step.id,kind:step.kind,question:step.question,status:step.status,behaviorId:step.behaviorId,replaceable:unstarted(step),receipt:step.behaviorReceipt??step.receipt??null}))}));
+  const goals=candidates(agent).map(goal=>({id:goal.id,version:goal.version,description:goal.description,continuation:goal.continuation,expectedValue:goal.expectedValue,acceptance:goal.acceptance,sourceRefs:goal.refs,steps:goal.steps.map(step=>({id:step.id,kind:step.kind,question:step.question,status:step.status,behaviorId:step.behaviorId,replaceable:unstarted(step),receipt:step.behaviorReceipt??step.receipt??null}))}));
   if(!goals.length)return null;
   const behaviors=[...agent.factory.behaviors.providers.keys()].filter(id=>!['propose-personal-intent','complete-personal-intent','defer-personal-intent',goalPlanningId].includes(id)).map(id=>agent.factory.behaviors.definition(agent,id)).filter(Boolean).slice(0,32);
   return {goals,behaviors,scope:'Replace only never-started steps for the same objective. Keep actual completed receipts. Proposed changes pause this goal for owner activation; they grant no execution or write permission.'};

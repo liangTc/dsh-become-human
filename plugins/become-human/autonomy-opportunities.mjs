@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {syncCapabilityBehaviors,behaviorTaskReady} from './capability-behaviors.mjs';
+import {initiativeWaitId} from './initiative.mjs';
 import {choiceOpportunity,checkpointForOpportunity} from './behavior-selection.mjs';
 import {boardOptions,matterAllowed} from './cognition-runtime.mjs';
 import {isLearningActivity,learningCheckpointPolicy,resetLearningPlan,selectionSchemaVersion,LearningPack} from './learning-pack.mjs';
@@ -31,7 +32,7 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   syncCapabilityBehaviors(agent.factory,id);signal.throwIfAborted();
   const lastUserEvent=agent.session.snapshotEvents().findLast(e=>e.type==='user/message'),lastUser=lastUserEvent?{id:lastUserEvent.data.id,time:lastUserEvent.time}:null;
   const anchor=lastUser?.id??'initial:'+store.persona(id,'selection').version,social=socialStatus(j,agent.factory.domain,id,settings,now,lastUser),chat=socialCandidate(j,agent.factory.domain,id,settings,now,lastUser);
-  const userTime=lastUser?.time??j.value(id,'autonomyActivatedAt',now),contactReady=!store.quiet(settings,now)&&now-Math.max(j.value(id,'lastAutonomousContact',0),userTime)>=settings.contactCooldownMs&&(!settings.socialEnabled||social.canContact);
+  const userTime=lastUser?.time??j.value(id,'autonomyActivatedAt',now),contactReady=!social.contactHold&&!store.quiet(settings,now)&&now-Math.max(j.value(id,'lastAutonomousContact',0),userTime)>=settings.contactCooldownMs&&(!settings.socialEnabled||social.canContact);
   const after=j.value(id,'pendingTaskCursor',null);
   const rows=store.pendingTasks?.(id,{after,limit:32})??[store.pending(id)].filter(Boolean);
   const personaVersion=rows.length?store.persona(id,'selection').version:null;
@@ -82,7 +83,10 @@ export async function candidate(agent,signal,settings,now=Date.now()){
   collectContactOpportunities(agent,{settings,now,offer,contactReady,anchor});
   // One scheduler scan advances event visibility, even when a provider has no
   // useful action. Read-only status queries never change this cursor.
-  for(const next of agent.factory.behaviors?.opportunities(agent,{now,settings,events:store.events(id,{advance:true})})??[])offer(next);
+  for(const next of agent.factory.behaviors?.opportunities(agent,{now,settings,events:store.events(id,{advance:true})})??[]){
+    if(next.behaviorId===initiativeWaitId&&!board.toolIntents.length)continue;
+    offer(next);
+  }
   const profile=store.persona(id,'selection').profile;
   const choice=choiceOpportunity(opportunities,{journal:j,agentId:id,toolIntents:board.toolIntents,toolIntent:board.toolIntent,toolFocus:[profile?.goals,profile?.interests,...board.toolIntents.map(row=>row.question)].flat().filter(Boolean).join('\n')});
   const waiting=store.waitingSelection?.(id);

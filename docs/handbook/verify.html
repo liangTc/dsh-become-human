@@ -11,7 +11,7 @@ npm run docs:build</code></pre>
 <h2 id="diagnosis">现象与检查顺序</h2>
 <dl><dt>装完找不到插件或页面</dt><dd>先核对安装位置、任务结果和节点启停。再核对包名、Cordis patch、页面 nodeId、客户端文件是否在 tgz 内。v2 后台必须实际注册清单所声明的方法。</dd>
 <dt><code>EXTENSION_NAMESPACE_REQUIRED</code> 或 <code>EXTENSION_NODE_CONFLICT</code></dt><dd>检查打包后的 Cordis patch。新节点需要唯一的 <code>human-extension.*</code> ID。同步修改页面引用的 <code>nodeId</code> 后重新打包。</dd>
-<dt><code>INVALID_TOOL_INPUT</code></dt><dd>0.7.3 Web 手动提交的 RPC 返回错误码，字段详情为空。复制本次调用的输入，在下方用宿主校验器定位必填、类型或多余字段问题。</dd>
+<dt><code>INVALID_TOOL_INPUT</code></dt><dd>在日志中查看该轮的工具参数校验记录。按下方示例用宿主校验器和脱敏输入复现，区分缺少必填项、类型错误和多余字段。</dd>
 <dt>包已下载，安装结果却是 <code>EXTENSION_BEHAVIOR_REGISTRATION_FAILED</code></dt><dd>核对安装任务的恢复结果和启用节点。先查代码注册的 owner 是否等于包名；声明了接管行为或 v2 页面时，再核对行为 ID、页面方法名称与读写模式。</dd>
 <dt>定时到了，却没有对话</dt><dd>按顺序看定时记录、事件、候选、模型选择和执行回执。安静时段、额度、WAIT、已完成的一次性计划或专门的联系策略，都可能解释现象。「节拍观察」只产生本地回执。</dd>
 <dt>升级后旧任务停住</dt><dd>查看提供方是否启用、定义版本是否改变、事件是否过期。恢复相同定义可沿用检查点；含义改变时显式重新规划。</dd>

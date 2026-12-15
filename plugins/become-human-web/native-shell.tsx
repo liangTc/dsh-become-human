@@ -34,13 +34,12 @@ export function DraftPrompt({ui}:any){const context=useDraftNavigation(),{Detail
 
 export const settingsSections=[
  {id:'persona',title:'人物与关系',group:'常用',description:'定义角色和相处方式。',keywords:'名字 角色 人格 主人 档案 爱好 关系 相处 偏移'},
- {id:'autonomy',title:'自主行为',group:'常用',description:'决定什么时候主动做事，以及最多花多少。',keywords:'自主 唤醒 闲聊 学习 主动联系 静默 频率 时区 额度 token 轮次 退避'},
+ {id:'autonomy',title:'自主行为',group:'常用',description:'设置活动时间、主动联系和用量上限。',keywords:'自主 唤醒 闲聊 学习 主动联系 静默 频率 时区 预算 额外额度 授权 补额 token 轮次 退避'},
  {id:'model',title:'模型与对话',group:'常用',description:'选择模型，调整聊天节奏。',keywords:'API 模型 对话 回复 分条 思考'},
  {id:'channel',title:'手机连接',group:'常用',description:'连接你的手机，与网页共享同一段对话。',keywords:'微信 IM 渠道 配对 绑定 手机'},
  {id:'memory',title:'记忆整理',group:'常用',description:'设置记忆整理、保留与上下文使用方式。',keywords:'记忆 整理 来源 搜索 学习 归档'},
  {id:'capability',title:'工具连接',group:'能力',description:'管理 MCP 和 DSH 会话授权，设置工作目录与观察范围。',keywords:'工具 能力 MCP DSH 会话 权限 工作 目录 观察'},
  {id:'skills',title:'Skills 技能',group:'能力',description:'添加和管理可复用的方法与提示。',keywords:'skills skill 技能 导入 humanizer'},
- {id:'permission',title:'额外额度',group:'常用',description:'审批自主活动的额外额度申请，查看已有授权。',keywords:'授权 补额 token 轮次'},
  {id:'data',title:'数据与安全',group:'维护',description:'管理数据保留、导出和备份。',keywords:'数据 保留 备份 迁移 导出 删除 价格 费用'},
  {id:'update',title:'版本与更新',group:'维护',description:'检查新版本、一键安装和恢复更新。',keywords:'版本 更新 升级 安装 beta 正式版 恢复'}
 ];
@@ -55,11 +54,9 @@ export const resourceSections=[
  {id:'organization',title:'整理结果',group:'资料',description:'查看摘要、归档与原记忆，需要时恢复。',keywords:'摘要 整理 记忆 冷热 来源'}
 ];
 export const taskSections=[
- {id:'overview',title:'任务看板',group:'任务与进度',description:'集中查看实际任务、目标步骤和执行结果；点开任务即可查看结果和执行记录。',keywords:'看板 总览 任务 子任务 状态 进度 失败 执行 结果'},
+ {id:'overview',title:'任务看板',group:'任务与进度',description:'查看进度和结果。需要你确认的操作会列在「需处理」中。',keywords:'看板 总览 任务 子任务 状态 进度 失败 执行 结果'},
  {id:'goals',title:'目标',group:'任务与进度',description:'把希望当前人物推进的事情拆成步骤，跟踪证据、成果与验收。',keywords:'目标 步骤 计划 研究 验收 补证'},
  {id:'tasks',title:'定时任务',group:'任务与进度',description:'创建一次性提醒或周期任务，明确何时触发、需要做什么。',keywords:'提醒 定时 cron 时间 周期'},
- {id:'actions',title:'报告与文件',group:'执行与产物',description:'预览生成内容，批准需要写入本地的报告，并查看实际结果。',keywords:'报告 文件 产物 批准 写入'},
- {id:'tools',title:'工具执行',group:'执行与产物',description:'调用已启用的工具，预览并批准写操作，查看任务结果与回执。',keywords:'网页 工具 MCP DSH 会话 url 读取 对比 变化 批准'},
  {id:'attention',title:'关注事项',group:'任务与进度',description:'整理你和 Agent 关注的问题、承诺与方向，并选择下一次关注。',keywords:'事项 看板 注意力 待办 问题 承诺'},
 ];
 export function moveTab(event:React.KeyboardEvent){
@@ -77,6 +74,19 @@ export function SectionWorkspace({kind,sections,active,onSelect,children,headerA
   const [query,setQuery]=useState(''),current=sections.find((item:any)=>item.id===active)??sections[0],navigation=useDraftNavigation();
   const normalized=query.trim().toLowerCase(),visible=sections.filter((item:any)=>(item.title+' '+item.description+' '+item.keywords).toLowerCase().includes(normalized));
   const groups=Array.from(new Set(visible.map((item:any)=>item.group)));
+  if(sections===taskSections)return <div className="hn-task-workspace">
+    <nav role="tablist" aria-label="任务分类" className="hn-task-nav">
+      {sections.map((item:any)=><button key={item.id} type="button" role="tab" id={'hn-nav-'+item.id}
+        aria-selected={active===item.id} aria-controls={'hn-section-'+item.id} tabIndex={active===item.id?0:-1}
+        onKeyDown={moveTab} onClick={()=>onSelect(item.id)}>{item.title}</button>)}
+    </nav>
+    <div key={current.id} className="hn-settingbody" role="tabpanel" id={'hn-section-'+current.id} aria-labelledby={'hn-nav-'+current.id}>
+      <div className="hn-setting-inner">
+        {current.id!=='overview'&&<header className="hn-page-heading"><div><h2>{current.title}</h2><p>{current.description}</p></div>{headerActions}</header>}
+        <SectionContext.Provider value={{title:current.title,reset:()=>navigation?.navigate(onReset)}}><div className="hn-page-body">{children}</div></SectionContext.Provider>
+      </div>
+    </div>
+  </div>;
   return <div className="hn-settings hn-section-workspace">
     <aside className="hn-setting-sidebar"><h2>{kind}</h2><label className="hn-nav-search"><span className="hn-sr-only">查找{kind}</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" value={query} placeholder={'查找'+kind} onChange={e=>setQuery(e.target.value)}/></label>
       <nav className="hn-settingnav" role="tablist" aria-label={kind+'分类'} aria-orientation="vertical">{groups.map((group:any)=>{const entries=visible.filter((item:any)=>item.group===group),links=entries.map((item:any)=><button type="button" key={item.id} role="tab" id={'hn-nav-'+item.id} aria-controls={'hn-section-'+item.id} aria-selected={active===item.id} tabIndex={active===item.id?0:-1} onKeyDown={moveTab} onClick={()=>onSelect(item.id)}><span>{item.title}</span></button>);return <div className="hn-nav-group" key={group}>{groups.length>1&&<p>{group}</p>}{links}</div>;})}{!visible.length&&<p className="hn-nav-empty">没有匹配项，试试“模型”或“记忆”。</p>}</nav>

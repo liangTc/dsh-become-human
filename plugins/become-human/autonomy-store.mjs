@@ -20,7 +20,7 @@ function budgetNoticeText(request){
   if(request.suggestedTokens>0)parts.push('约 '+Math.ceil(request.suggestedTokens).toLocaleString('en-US')+' token 的可用额度');
   if(request.suggestedRequests>0)parts.push(request.suggestedRequests+' 次请求');
   if(request.suggestedRounds>0)parts.push(request.suggestedRounds+' 轮自主活动');
-  return '【自主额度申请】自主活动正在等待额度，本次预计还需 '+parts.join('、')+'。请在 Human 的“自主与额度”中查看并决定是否补充；这是准入预估，不是实际扣费，与你聊天仍可用。';
+  return '【自主额度申请】本次自主活动预计还需 '+parts.join('、')+'。你可以在「设置 → 自主行为 → 额外额度」决定是否补充。等待期间仍可聊天，实际用量以服务商记录为准。';
 }
 export function learningMemoryPayload(result,source){
   const {text:summary,...summaryProjection}=claimTextProjection(result.claims,{maxChars:400});
@@ -142,7 +142,7 @@ export class AutonomyStore {
   correctionSources(id){return this.db.prepare("SELECT data FROM learning_note WHERE agent=? AND status='corrected' ORDER BY created DESC LIMIT 20").all(id).map(r=>JSON.parse(r.data)).filter(n=>n&&this.correction(id,n.source.requestedUrl??n.source.url)).map(n=>({url:n.source.requestedUrl??n.source.url,title:n.title,topic:('根据纠正反馈重新核对原学习问题：'+(n.researchQuestion||n.title)).slice(0,240),discovery:n.source.discovery??null}));}
   candidateKey(checkpoint){
     if(checkpoint.candidate?.kind==='behavior-choice'&&Array.isArray(checkpoint.opportunities)){
-      return hash({choice:checkpoint.opportunities.map(row=>row.opportunityId).sort(),events:[...(checkpoint.eventIds??[])].sort()});
+      return hash({choice:checkpoint.opportunities.map(row=>row.opportunityId).sort(),intents:checkpoint.toolIntents?.map(row=>[row.matterId,row.matterVersion]),events:[...(checkpoint.eventIds??[])].sort()});
     }
     return hash({kind:checkpoint.candidate?.kind,question:checkpoint.candidate?.question,source:checkpoint.source?{url:checkpoint.source.requestedUrl??checkpoint.source.url,digest:checkpoint.source.digest}:checkpoint.sourceSpec?{url:checkpoint.sourceSpec.url}:null,noteId:checkpoint.noteId??null,anchor:checkpoint.anchor??null,correction:checkpoint.correction?.revision??null,...(checkpoint.behaviorId?{behaviorId:checkpoint.behaviorId,behaviorFingerprint:checkpoint.behaviorFingerprint,behaviorInput:checkpoint.behaviorInput??null}: {})});
   }

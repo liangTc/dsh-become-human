@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 import {activityOutcome} from './activity-outcome.mjs';
 import {usesWorkMaterial} from './work-observation.mjs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -61,7 +62,7 @@ export class CognitionStore {
     if(ref.type==='work-memory'){let record;try{record=this.factory?.workObservation?.get(agent,ref.id);}catch{}return {...ref,exists:record?.exists===true,valid:record?.valid===true,status:record?.status??'missing',label:'工作观察记忆'};}
     if(ref.type==='topic'){
       const stored=this.journal.value(agent,'socialTopicMemory',null)?.records??[],legacy=this.journal.value(agent,'socialContacts',[]),row=[...stored,...legacy].find(r=>r.messageId===ref.id);
-      const valid=!!row&&(!row.ownerAnchor||this.sourceValid(agent,row.ownerAnchor))&&row.at>this.journal.value(agent,'memoryContextBarrierAt',0);
+      const valid=!!row&&(!row.ownerAnchor||this.sourceValid(agent,row.ownerAnchor))&&row.at>derivedBarrier(this.journal,agent);
       return {type:ref.type,id:ref.id,exists:!!row,valid,status:valid?'recorded':'unavailable'};
     }
     const table=linkTypes[ref.type];if(!table||!this.table(table))return {...ref,exists:false,valid:false,status:'missing'};
@@ -93,12 +94,12 @@ export class CognitionStore {
     else {const at=value.kind==='time'?value.until:value.after;if(!Number.isSafeInteger(at)||at<0||at>this.now(agent)+366*DAY)fail('INVALID_MATTER_WAIT');}
     return {...value};
   }
-  waitState(agent,value){
+  waitState(agent,value,now=this.now(agent)){
     if(!value)return {waiting:false,condition:null};
     let satisfied=false;
-    if(value.kind==='time')satisfied=this.now(agent)>=value.until;
+    if(value.kind==='time')satisfied=now>=value.until;
     else if(value.kind==='behavior'){try{satisfied=!!this.factory?.behaviors?.definition({id:agent,factory:this.factory},value.behaviorId);}catch{/* A broken optional provider leaves only this intention waiting. */}}
-    else if(value.kind==='owner-input'&&this.table('source_record'))satisfied=this.db.prepare("SELECT id FROM source_record WHERE agent=? AND kind='user' AND namespace='real' AND status='active' AND occurred>? AND occurred<=? ORDER BY occurred DESC LIMIT 128").all(agent,value.after,this.now(agent)).some(row=>this.sourceValid(agent,row.id)&&!this.domain.sourceIsDevelopmentTest?.(agent,row.id));
+    else if(value.kind==='owner-input'&&this.table('source_record'))satisfied=this.db.prepare("SELECT id FROM source_record WHERE agent=? AND kind='user' AND namespace='real' AND status='active' AND occurred>? AND occurred<=? ORDER BY occurred DESC LIMIT 128").all(agent,value.after,now).some(row=>this.sourceValid(agent,row.id)&&!this.domain.sourceIsDevelopmentTest?.(agent,row.id));
     return {waiting:!satisfied,condition:value,satisfied};
   }
   checked(agent,input,base={}){
@@ -112,7 +113,7 @@ export class CognitionStore {
     next.tags=next.tags.map(tag=>tag.trim());return next;
   }
   public(row){const {data,request_hash,...result}=row;return result;}
-  getMatter(agent,id){const row=this.raw(agent,id),links=row.links.map(ref=>this.linkState(agent,ref)),wait=this.waitState(agent,row.waitFor);return {...this.public(row),wait,why:row.reason,links,refs:links,goalId:links.find(ref=>ref.type==='goal')?.id??null,taskId:links.findLast(ref=>ref.type==='task')?.id??null,source:{kind:this.source(row.origin),actor:row.origin,confirmed:row.origin==='owner'},sourceKind:this.source(row.origin),proposal:row.origin==='agent',attentionReady:row.status==='watching'&&!wait.waiting&&!!row.reason&&!!row.expectedOutcome&&!!row.stopCondition&&links.every(ref=>ref.valid)};}
+  getMatter(agent,id,now){const row=this.raw(agent,id),links=row.links.map(ref=>this.linkState(agent,ref)),wait=this.waitState(agent,row.waitFor,now);return {...this.public(row),wait,why:row.reason,links,refs:links,goalId:links.find(ref=>ref.type==='goal')?.id??null,taskId:links.findLast(ref=>ref.type==='task')?.id??null,source:{kind:this.source(row.origin),actor:row.origin,confirmed:row.origin==='owner'},sourceKind:this.source(row.origin),proposal:row.origin==='agent',attentionReady:row.status==='watching'&&!wait.waiting&&!!row.reason&&!!row.expectedOutcome&&!!row.stopCondition&&links.every(ref=>ref.valid)};}
   hasMatterCapacity(agent){
     return this.db.prepare("SELECT count(*) n FROM human_matter WHERE agent=? AND status NOT IN ('completed','dropped')").get(agent).n<cognitionPolicy.activeLimit;
   }
@@ -201,11 +202,11 @@ export class CognitionStore {
   attentionCandidates(agent,input={}){
     this.admitted(agent);const now=input.now??this.now(agent);if(!Number.isSafeInteger(now)||now<0)fail('INVALID_ATTENTION_TIME');const gate=this.gates(agent,{...input,now});
     const rows=this.db.prepare("SELECT id FROM human_matter WHERE agent=? AND status='watching' ORDER BY created,id LIMIT ?").all(agent,cognitionPolicy.activeLimit),eligible=[],held=[];
-    for(const {id} of rows){const item=this.getMatter(agent,id),last=this.db.prepare("SELECT max(created) at FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.decision')='focus'").get(agent,id)?.at??0,latest=this.latestReflectionForMatter(agent,item),reasons=[];
+    for(const {id} of rows){const item=this.getMatter(agent,id,now),last=this.db.prepare("SELECT max(created) at FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.decision')='focus'").get(agent,id)?.at??0,latest=this.latestReflectionForMatter(agent,item),reasons=[];
       const resumeTask=input.resumeTaskId&&this.taskLinkedToMatter(agent,item.id,input.resumeTaskId)?this.db.prepare("SELECT id FROM autonomy_task WHERE agent=? AND id=? AND status IN ('ready','suspended','waiting-budget')").get(agent,input.resumeTaskId):null,resuming=!!resumeTask&&!!this.db.prepare("SELECT 1 FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.taskId')=? AND json_extract(data,'$.decision')='focus' LIMIT 1").get(agent,id,input.resumeTaskId);
       if(item.wait.waiting)reasons.push('waiting-condition');else if(!item.attentionReady)reasons.push('evidence-or-contract-unavailable');if(last&&last+item.cooldownMs>now&&!resuming)reasons.push('cooldown');if(item.reviewAt!==null&&item.reviewAt>now)reasons.push('review-not-due');if(latest?.recommendation?.action==='stop-and-review'&&!latest.review)reasons.push('reflection-review-required');
       const age=Math.min(20,Math.floor(Math.max(0,now-item.created)/DAY)),due=item.dueAt===null?0:item.dueAt<=now?25:item.dueAt-now<=DAY?15:0,owner=item.origin==='owner'?10:0,score=item.priority+age+due+owner;
-      const candidate={matterId:item.id,title:item.title,kind:item.kind,priority:item.priority,score,scoreParts:{priority:item.priority,age,due,owner},reason:item.reason,why:item.reason,expectedOutcome:item.expectedOutcome,stopCondition:item.stopCondition,nextAction:item.nextAction,links:item.links,refs:item.links,origin:item.origin,sourceKind:item.sourceKind,nextEligibleAt:Math.max(last?last+item.cooldownMs:0,item.reviewAt??0)||null,reflection:latest?{id:latest.id,recommendation:latest.recommendation,suggestion:latest.suggestion,review:latest.review}:null};
+      const candidate={matterId:item.id,title:item.title,kind:item.kind,priority:item.priority,score,scoreParts:{priority:item.priority,age,due,owner},reason:item.reason,why:item.reason,expectedOutcome:item.expectedOutcome,stopCondition:item.stopCondition,nextAction:item.nextAction,links:item.links,refs:item.links,origin:item.origin,sourceKind:item.sourceKind,nextEligibleAt:Math.max(last?last+item.cooldownMs:0,item.reviewAt??0,item.wait.waiting&&item.wait.condition?.kind==='time'?item.wait.condition.until:0)||null,reflection:latest?{id:latest.id,recommendation:latest.recommendation,suggestion:latest.suggestion,review:latest.review}:null};
       if(reasons.length)held.push({...candidate,reasons});else eligible.push(candidate);
     }
     const lastFocus=id=>this.db.prepare("SELECT max(created) at FROM human_cognition_decision WHERE agent=? AND json_extract(data,'$.matterId')=? AND json_extract(data,'$.decision')='focus'").get(agent,id)?.at??0;

@@ -41,7 +41,13 @@ npm run release:source
 
 构建输出为 `dist/packages/dsh-become-human-web-0.7.0.tgz`，同目录保存 `.sha256` 与 `release-manifest.json`。构建 manifest 中的 `candidate` 和 `published:false` 保留构建时状态；公开发布状态以 GitHub Release 为准。发布沿用已验收的同一份 tgz，不因文档或发布状态变化重打包。
 
-验收后执行 `npm run verify:readiness`。门禁仅读取 `.dsh-verify/stable-release/evidence-index.json` 明确列出的证据，核对安装包哈希、源码指纹、实际宿主版本、真实模型结果、界面检查和 24 小时运行记录，输出 `dist/release-readiness.json`。缺项或失败返回非零退出码。准备过程中可运行 `node scripts/release-readiness.mjs --allow-pending` 生成进度报告；此参数不改变 `ready` 判定，也不放宽发布条件。
+**2026-12-14 起使用显式对照包。** 上文版本号仅对应历史验收。将候选和上一正式版的路径、各自已核对的 SHA-256 以及本轮证据目录传给门禁。旧包必须是更低版本的正式包，安装记录中必须能核对两次实际安装及顺序。
+
+```powershell
+npm run verify:readiness -- --tgz $candidate --sha256 $candidateHash --old $previous --old-sha256 $previousHash --evidence $evidenceDir
+```
+
+门禁仅读取证据目录的 `evidence-index.json` 明确列出的证据，核对安装包哈希、源码指纹、实际宿主版本、真实模型结果、界面检查和 24 小时运行记录，输出 `dist/release-readiness.json`。缺项或失败返回非零退出码。准备过程中可在上述命令末尾增加 `--allow-pending` 生成进度报告；此参数不改变 `ready` 判定，也不放宽发布条件。
 
 在独立测试 DSH_HOME 中，用该包的绝对路径安装；不要把示例中的占位路径直接执行。Desktop 在「插件 → 添加插件」选择同一个包。Web 的安装和启动均固定宿主与包管理器，不修改全局工具：
 

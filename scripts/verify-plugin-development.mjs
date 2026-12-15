@@ -84,13 +84,36 @@ await test('Rejected exact proposals stay rejected and unresolved packages canno
   await x.service.reject({id:x.proposal.id,sessionId:'human-main'});
   const replay=await x.service.propose({...x.proposal,requestId:'request-3'});assert.equal(replay.id,x.proposal.id);assert.equal(replay.status,'rejected');assert.equal((await x.service.list('human-main')).items.length,1);
 }));
+await test('R08 rejecting a capability gap survives a restart and a new request identifier',()=>using(async x=>{
+  await x.service.reject({id:x.proposal.id,sessionId:'human-main'});
+  await x.service.close();
+  const reopened=await new PluginDevelopment({root:path.dirname(x.service.root),hostCapabilities:x.host,extensions:x.extensions,getHumanSessionId:async()=>'human-main'}).init();
+  try{
+    const replay=await reopened.propose({...x.proposal,requestId:'request-after-restart'});
+    assert.equal(replay.id,x.proposal.id);assert.equal(replay.status,'rejected');
+    await reopened.advance();assert.equal((await reopened.list('human-main')).items.length,1);
+    assert.equal(x.creates,0);assert.equal(x.installs,0);
+  }finally{await reopened.close();}
+}));
 await test('Verified host execution and matching archive proceed through host installer once',()=>using(async x=>{
   await x.approve();await x.tick();const {receipt}=await x.artifacts();assert.equal(receipt.passed,1);
   await x.tick();assert.equal(x.installs,1);assert.equal(x.service.get(x.proposal.id,'human-main').status,'installing');
-  await x.tick();assert.equal(x.installs,1);x.jobs.get('development-'+x.proposal.id).status='completed';assert.equal((await x.tick()).status,'completed');
+  await x.tick();assert.equal(x.installs,1);x.jobs.get('development-'+x.proposal.id).status='completed';assert.equal((await x.tick()).status,'installed-pending-verification');
 }));
 await test('Assistant-only success cannot substitute for a host test receipt',()=>using(async x=>{
   await x.approve();await x.tick();await x.artifacts();x.observation={sessionId:'dev',activeTurn:null,ended:true,verificationReceipts:[],testsPassed:true};assert.equal((await x.tick()).status,'needs-verification');assert.equal(x.installs,0);
+}));
+await test('Verification failures explain why installation was withheld and a corrected run stays in the same session',()=>using(async x=>{
+  await x.approve();await x.tick();
+  x.observation={sessionId:'dev',activeTurn:null,ended:true,verificationReceipts:[],verificationIssue:'DEVELOPMENT_TEST_EVIDENCE_INVALID'};
+  const blocked=await x.tick();
+  assert.equal(blocked.status,'needs-verification');assert.equal(blocked.error,'DEVELOPMENT_TEST_EVIDENCE_INVALID');
+  assert.equal(x.installs,0);assert.equal(x.creates,1);
+  x.observation={sessionId:'dev',activeTurn:null,ended:true,verificationReceipts:[],verificationIssue:'DEVELOPMENT_PRIVATE_UNKNOWN'};
+  assert.equal((await x.service.refresh({id:x.proposal.id,sessionId:'human-main'})).error,'DEVELOPMENT_HOST_TEST_RECEIPT_REQUIRED');
+  await x.artifacts();
+  const fixed=await x.service.refresh({id:x.proposal.id,sessionId:'human-main'});
+  assert.equal(fixed.status,'installing');assert.equal(fixed.error,undefined);assert.equal(x.creates,1);assert.equal(x.installs,1);
 }));
 await test('Confirmed model access failure is saved accurately without repeating a task or installation',()=>using(async x=>{
   await x.approve();await x.tick();const digest=x.service.get(x.proposal.id,'human-main').approvalDigest;
@@ -105,7 +128,7 @@ await test('Owner can re-observe failed, cancelled and interrupted development; 
     assert.equal((await x.tick()).status,status);
     const unchanged=await x.service.refresh({id:x.proposal.id,sessionId:'human-main'});assert.equal(unchanged.status,status);assert.equal(unchanged.error,code);assert.equal(x.creates,1);assert.equal(x.installs,0);
     await x.artifacts();const corrected=await x.service.refresh({id:x.proposal.id,sessionId:'human-main'});assert.equal(corrected.status,'installing');assert.equal(corrected.developmentSessionId,'dev');assert.equal(corrected.approvalDigest,approval);assert.equal(corrected.hostFailure,undefined);assert.equal(x.creates,1);assert.equal(x.installs,1);
-    x.jobs.get('development-'+x.proposal.id).status='completed';assert.equal((await x.tick()).status,'completed');
+    x.jobs.get('development-'+x.proposal.id).status='completed';assert.equal((await x.tick()).status,'installed-pending-verification');
   });
 });
 await test('Owner refresh never replays an unknown or terminal installation',()=>using(async x=>{
@@ -138,7 +161,7 @@ await test('Retirement and update barriers preserve approved work without creati
 await test('Temporary runtime loss before installation defers; accepted installation remains observable offline',()=>using(async x=>{
   await x.approve();await x.tick();await x.artifacts();x.service.getHumanState=async()=>{throw Error('offline');};assert.equal((await x.tick()).error,'DEVELOPMENT_RUNTIME_UNAVAILABLE');assert.equal(x.installs,0);
   x.service.getHumanState=async()=>({sessionId:'human-main'});assert.equal((await x.tick()).status,'installing');assert.equal(x.installs,1);
-  x.service.getHumanState=async()=>{throw Error('runtime restarting during install');};x.jobs.get('development-'+x.proposal.id).status='completed';assert.equal((await x.tick()).status,'completed');assert.equal(x.installs,1);
+  x.service.getHumanState=async()=>{throw Error('runtime restarting during install');};x.jobs.get('development-'+x.proposal.id).status='completed';assert.equal((await x.tick()).status,'installed-pending-verification');assert.equal(x.installs,1);
 }));
 await test('Archive changed after tests cannot be installed',()=>using(async x=>{
   await x.approve();await x.tick();const {workspace}=await x.artifacts();await fs.appendFile(path.join(workspace,'plugin.tgz'),'changed');assert.equal((await x.tick()).error,'DEVELOPMENT_ARTIFACT_CHANGED');assert.equal(x.installs,0);
@@ -171,8 +194,30 @@ await test('Host development grant uses explicit cwd, durable create-once and ge
     assert.equal((await host.inspectDevelopment(input)).verificationReceipts.length,1);
     result.data.message.source.kind='model';assert.equal((await host.inspectDevelopment(input)).verificationReceipts.length,0);result.data.message.source.kind='tool';
     result.data.message.content[0].text+='\n[exit code: 1]';assert.equal((await host.inspectDevelopment(input)).verificationReceipts.length,0);
+    const failure='[stderr]\nDEVELOPMENT_TEST_EVIDENCE_INVALID\n[exit code: 1]';
+    result.data.message.content[0].text=failure;
+    assert.equal((await host.inspectDevelopment(input)).verificationIssue,'DEVELOPMENT_TEST_EVIDENCE_INVALID');
+    result.data.message.source.kind='model';assert.equal((await host.inspectDevelopment(input)).verificationIssue,undefined);result.data.message.source.kind='tool';
+    result.data.message.content[0].text='[stderr]\nDEVELOPMENT_PRIVATE_UNKNOWN\n[exit code: 1]';
+    const unknown=await host.inspectDevelopment(input);assert.equal(unknown.verificationIssue,'DEVELOPMENT_VERIFICATION_FAILED');assert(!JSON.stringify(unknown).includes('PRIVATE_UNKNOWN'));
+    result.data.message.content[0].text='DEVELOPMENT_TEST_FAILED';assert.equal((await host.inspectDevelopment(input)).verificationIssue,undefined);
+    result.data.message.content[0].text=failure;
     events.push({type:'turn/end',seq:4,data:{turn:1,reason:{kind:'error',error:{code:'AUTH',message:'403: private-provider-text Bearer private-test-key',requestId:'private-request-id'}}}});
     const failed=await host.inspectDevelopment(input);assert.equal(failed.terminalFailure.code,'DEVELOPMENT_MODEL_ACCESS_DENIED');assert(!JSON.stringify(failed).includes('private'));
+    events.pop();
+    const pass='HUMAN_PLUGIN_VERIFIED '+JSON.stringify({taskId:input.taskId});
+    result.data.message.content[0].text=pass;
+    const repeat=(seq,id)=>({type:'tool/call',seq,data:{...events[0].data,callId:id}});
+    const answer=(seq,id,text)=>({type:'tool/result',seq,data:{message:{role:'tool',source:{kind:'tool',callId:id},toolCallId:id,content:text}}});
+    events.push(repeat(4,'call-2'));
+    assert.equal((await host.inspectDevelopment(input)).verificationReceipts.length,0,'a later verification cannot borrow an earlier success');
+    events.push(answer(5,'call-2',failure));
+    const second=await host.inspectDevelopment(input);
+    assert.equal(second.verificationReceipts.length,0);assert.equal(second.verificationIssue,'DEVELOPMENT_TEST_EVIDENCE_INVALID');
+    events.push(repeat(6,'call-3'),answer(7,'call-3',pass));
+    const corrected=await host.inspectDevelopment(input);
+    assert.equal(corrected.verificationReceipts.length,1);assert.equal(corrected.verificationReceipts[0].callSeq,6);
+    assert.equal(corrected.verificationIssue,undefined);assert.equal(corrected.usage.verificationCalls,3);
     await host.close();host=create();await host.openDevelopment(input);assert.equal(created,1);assert.equal(prompted,1);
     await assert.rejects(host.openDevelopment({...input,text:'changed'}),/DEVELOPMENT_GRANT_CHANGED/);
   }finally{await host.close();}
@@ -204,6 +249,45 @@ for(const [name,options,manifestChange,expected] of [
   await fs.writeFile(path.join(workspace,'test/plugin.test.mjs'),"import test from 'node:test';import assert from 'node:assert/strict';test('model says okay',()=>assert.ok(true));");
   const run=spawnSync(process.execPath,['-e',verificationBootstrap,path.join(workspace,'.human-verify.mjs'),task.verifierSha256],{cwd:workspace,encoding:'utf8',windowsHide:true});
   assert.notEqual(run.status,0);assert(run.stderr.includes(expected),run.stderr);assert(!run.stdout.includes('HUMAN_PLUGIN_VERIFIED'));await assert.rejects(fs.access(path.join(workspace,'.human-test-receipt.json')));assert.equal(x.installs,0);
+}));
+await test('Only the approved test entry can import the actual packaged plugin, including its relative modules',()=>using(async x=>{
+  await x.approve();await x.tick();
+  const {workspace,manifest}=await x.artifacts(),task=x.service.get(x.proposal.id,'human-main');
+  const source="import {measure} from './helper.mjs';"+pluginCode.replace('[...input.text].length','measure(input.text)');
+  const bundle=archive(manifest,{source,extraEntries:[['package/helper.mjs','export const measure=text=>[...text].length;']]});
+  await fs.writeFile(path.join(workspace,'plugin.tgz'),bundle);
+  await fs.writeFile(path.join(workspace,'index.mjs'),"throw Error('WRONG_WORKSPACE_ENTRY')");
+  await fs.writeFile(path.join(workspace,'test/sibling.mjs'),"import 'human:plugin';");
+  await fs.writeFile(path.join(workspace,'test/plugin.test.mjs'),`import test from 'node:test';
+import assert from 'node:assert/strict';
+import {apply} from 'human:plugin';
+test('packed code handles non-BMP input',async()=>{
+  let descriptor,cleanup,disposed=false;
+  await apply({effect(fn){cleanup=fn()},humanPlugins:{contractVersion:1,register(name,plugin){descriptor=plugin.capabilities[0].descriptor;return {dispose(){disposed=true;}}}}});
+  assert.deepEqual(await descriptor.execute({text:'字🌸a'}),{length:3});
+  await cleanup();assert(disposed);
+  await assert.rejects(import('./sibling.mjs'),/DEVELOPMENT_TEST_IMPORT_INVALID/);
+});`);
+  const run=spawnSync(process.execPath,['-e',verificationBootstrap,path.join(workspace,'.human-verify.mjs'),task.verifierSha256],{cwd:workspace,encoding:'utf8',windowsHide:true});
+  assert.equal(run.status,0,run.stderr+(await fs.readFile(path.join(workspace,'.human-test.tap'),'utf8').catch(()=>'' )).slice(-600));
+  const receipt=JSON.parse(await fs.readFile(path.join(workspace,'.human-test-receipt.json')));
+  assert.equal(receipt.artifactSha256,hash(bundle));assert.equal(receipt.passed,1);assert.equal(receipt.failed,0);
+  assert.equal(receipt.conformance.reregistered,true);assert(!((await fs.readdir(workspace)).some(k=>k.startsWith('.human-conformance-'))));
+}));
+await test('A failed test and a test suite with no executed cases have distinct diagnostics and invalidate an old success',()=>using(async x=>{
+  await x.approve();await x.tick();
+  const {workspace}=await x.artifacts(),task=x.service.get(x.proposal.id,'human-main');
+  for(const [body,code] of [
+    ["test('assertion',()=>assert.equal(2,3));",'DEVELOPMENT_TEST_CASE_FAILED'],
+    ["test.skip('nothing ran',()=>assert.fail());",'DEVELOPMENT_TEST_EVIDENCE_INVALID']
+  ]){
+    await fs.writeFile(path.join(workspace,'test/plugin.test.mjs'),"import test from 'node:test';import assert from 'node:assert/strict';"+body);
+    const run=spawnSync(process.execPath,['-e',verificationBootstrap,path.join(workspace,'.human-verify.mjs'),task.verifierSha256],{cwd:workspace,encoding:'utf8',windowsHide:true});
+    assert.notEqual(run.status,0);assert.equal(run.stderr.trim().split(/\r?\n/).at(-1),code);
+    assert(!run.stdout.includes('HUMAN_PLUGIN_VERIFIED'));
+    await assert.rejects(fs.access(path.join(workspace,'.human-test-receipt.json')),{code:'ENOENT'});
+  }
+  assert.equal(x.installs,0);
 }));
 await test('Shared archive parser rejects Windows aliases and file-directory collisions',async()=>{
   for(const name of ['package/INDEX.MJS','package//helper.mjs','package/helper.mjs.','package/helper.mjs ','package/CON.txt','package/Lpt1.js','package/a:b','package/index.mjs/child'])assert.throws(()=>archiveEntries(archive({}, {extraEntries:[[name,'export default 1;']]})),/EXTENSION_ARCHIVE_INVALID/,name);

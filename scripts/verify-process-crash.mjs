@@ -15,7 +15,7 @@ const {ControlJournal,HumanFactory}=await import('../plugins/become-human/driver
 const {DomainMemory}=await import('../plugins/become-human/domain.mjs');
 const {HumanManagement}=await import('../plugins/become-human/management.mjs');
 const {GoalEngine}=await import('../plugins/become-human/goals.mjs');
-const {DeletionLab}=await import('../plugins/become-human/deletion.mjs');
+const {DeletionLab}=await import('./deletion-fixture.mjs');
 const {ActionStore}=await import('../plugins/become-human/actions.mjs');
 const {ToolExecutor}=await import('../plugins/become-human/tool-executor.mjs');
 const {SafetyLedger,GuardedJsonl}=await import('../plugins/become-human/safety.mjs');
@@ -43,16 +43,40 @@ async function responseHarness(root,checkpoint,wait){
  const ctx=new Context(),fibers=[];let calls=0;
  for(const plugin of [Sessions,Agents,Projections])fibers.push(await ctx.plugin(plugin));
  fibers.push(await ctx.plugin(Jsonl,{root:path.join(root,'native'),compression:'none'}));fibers.push(await ctx.plugin(Llm));
- class Adapter extends LlmAdapter{async *stream(){calls++;yield {type:'text-delta',index:0,text:wait?'[WAIT]':'SYNTHETIC_CRASH_REPLY'};yield {type:'usage',usage:{inputTokens:20,outputTokens:4,totalTokens:24}};yield {type:'finish',reason:{kind:'stop'}};}}
+ class Adapter extends LlmAdapter{async *stream(){calls++;yield {type:'text-delta',index:0,text:wait&&calls===1?'[WAIT]':'SYNTHETIC_CRASH_REPLY'};yield {type:'usage',usage:{inputTokens:20,outputTokens:4,totalTokens:24}};yield {type:'finish',reason:{kind:'stop'}};}}
   const unregister=ctx.llm.registerAdapter(['synthetic-process-crash'],new Adapter());fibers.push(await ctx.plugin(HumanFactory,{journal:path.join(root,'journal.sqlite'),provider:'synthetic-process-crash',model:'fixture',tokenBudget:20000,intervalMs:15000,maxCycles:1,maxTokens:512,responseCheckpoint:checkpoint}));
  return {ctx,get journal(){return ctx.becomeHuman.journal;},get calls(){return calls;},async close(){for(const fiber of fibers.reverse())await fiber.dispose();unregister();}};
 }
+// A stored autonomous WAIT is valid across upgrades. Recreate the former
+// checkpoint shape directly, without manufacturing a pending owner question.
+async function legacyWait(h,a,point){
+ const j=h.journal,id=a.id,turn=1,step=1;
+ j.set(id,'running');j.put(id,'remaining',0);
+ const epoch=j.get(id).epoch;
+ a.session.append('turn/start',{turn});a.session.append('step/start',{turn,step});await a.flush();
+ const rid=j.reserve(id,256,Infinity,{turn,epoch,request:{lane:'autonomous',admittedIds:[]}});
+ j.dispatchAttempt(rid,{provider:'synthetic-process-crash',model:'fixture'});
+ j.stageResponse(id,rid,turn,epoch,'WAIT',{data:null,textChars:6,reasoningChars:0,usage:{inputTokens:20,outputTokens:4}});
+ if(point==='after-stage')barrier(dir,phase);
+ await a.flush();if(point==='after-native')barrier(dir,phase);
+ a.session.append('step/end',{turn,step});a.session.append('turn/end',{turn,reason:{kind:'completed'}});await a.flush();
+ if(point==='after-close')barrier(dir,phase);
+ throw Error('WAIT_FIXTURE_MISSED_BARRIER');
+}
 async function responseWorker(recover){
-  const wait=phase.startsWith('wait-'),stale=phase.startsWith('stale-'),continuous=phase.startsWith('continuous-'),point=phase.replace(/^(wait-|stale-|continuous-)/u,'');let h;
- h=await responseHarness(dir,async(label,a)=>{if(label===point){if(stale)h.journal.set(a.id,'paused');barrier(dir,phase);}},wait);
-  if(!recover){const handle=await h.ctx.agents.create({sessionId:'synthetic-crash-session'}),a=handle.agent;a.send({id:'synthetic-input',role:'user',source:{kind:'process-crash-fixture'},content:[{type:'text',text:'A disposable crash fixture, not a real owner fact.'}]},'next-turn',false);await a.flush();a.requestedCycles=continuous?0:1;a.wake=true;await a.control('running');await delay(12000);await a.whenIdle();throw Error('RESPONSE_BARRIER_NOT_REACHED:'+JSON.stringify({desired:a.desired(),lastError:a.lastError,attempts:h.journal.db.prepare('SELECT state,error FROM attempt').all()}));}
+  const wait=phase.startsWith('wait-'),repair=phase.startsWith('repair-'),stale=phase.startsWith('stale-'),continuous=phase.startsWith('continuous-'),point=phase.replace(/^(wait-|repair-|stale-|continuous-)/u,'');let h;
+ h=await responseHarness(dir,async(label,a)=>{if(label===point){if(stale)h.journal.set(a.id,'paused');barrier(dir,phase);}},repair);
+  if(!recover){const handle=await h.ctx.agents.create({sessionId:'synthetic-crash-session'}),a=handle.agent;if(wait)return legacyWait(h,a,point);a.send({id:'synthetic-input',role:'user',source:{kind:'process-crash-fixture'},content:[{type:'text',text:'A disposable crash fixture, not a real owner fact.'}]},'next-turn',false);await a.flush();a.requestedCycles=continuous?0:1;a.wake=true;await a.control('running');await delay(12000);await a.whenIdle();throw Error('RESPONSE_BARRIER_NOT_REACHED:'+JSON.stringify({desired:a.desired(),lastError:a.lastError,attempts:h.journal.db.prepare('SELECT state,error FROM attempt').all()}));}
  const handle=await h.ctx.agents.resume({resumeSessionId:'synthetic-crash-session'}),a=handle.agent,events=a.session.snapshotEvents(),count=events.filter(e=>e.type==='assistant/message').length;
-  assert.equal(h.calls,0);assert.equal(a.desired().desired,continuous?'running':'paused');assert.equal(count,wait||stale?0:1);assert.equal(events.filter(e=>e.type==='turn/start').length,events.filter(e=>e.type==='turn/end').length);const stage=h.journal.db.prepare('SELECT * FROM response_stage').get(),attempt=h.journal.db.prepare('SELECT * FROM attempt').get();assert.equal(stage.state,stale?'discarded':'committed');assert.equal(stage.payload,'null');assert.equal(attempt.state,stale?'interrupted':wait?'wait':'completed');assert.equal(h.journal.db.prepare('SELECT count(*) n FROM outbox WHERE kind=?').get(wait?'wait':'assistant').n,stale?0:1);await handle.dispose();await h.close();
+  assert.equal(h.calls,0);assert.equal(a.desired().desired,continuous?'running':'paused');assert.equal(count,wait||stale?0:1);assert.equal(events.filter(e=>e.type==='turn/start').length,events.filter(e=>e.type==='turn/end').length);const stage=h.journal.db.prepare('SELECT * FROM response_stage').get(),attempt=h.journal.db.prepare('SELECT * FROM attempt WHERE id=?').get(stage.id);
+  if(repair){
+    const failed=h.journal.db.prepare("SELECT * FROM attempt WHERE state='failed'").all();
+    assert.equal(failed.length,1);assert.equal(failed[0].error,'INVALID_DIALOGUE_RESPONSE');
+    assert.equal(JSON.parse(attempt.request).emptyRecoveryOf,failed[0].id);
+    assert.equal(events.filter(e=>e.type==='user/message').length,1);
+    assert.equal(h.journal.db.prepare("SELECT count(*) n FROM outbox WHERE kind='wait'").get().n,0);
+  }
+  assert.equal(stage.state,stale?'discarded':'committed');assert.equal(stage.payload,'null');assert.equal(attempt.state,stale?'interrupted':wait?'wait':'completed');assert.equal(h.journal.db.prepare('SELECT count(*) n FROM outbox WHERE kind=?').get(wait?'wait':'assistant').n,stale?0:1);await handle.dispose();await h.close();
  const again=await responseHarness(dir,undefined,wait),second=await again.ctx.agents.resume({resumeSessionId:'synthetic-crash-session'});assert.equal(second.agent.session.snapshotEvents().filter(e=>e.type==='assistant/message').length,count);assert.equal(again.calls,0);await second.dispose();await again.close();return {nativeReplies:count,providerCallsOnRecovery:0,repeatedRecoveryNoDuplicates:true,stagedBodyRemoved:true,staleFenced:stale,wait};
 }
 async function deleteWorker(recover){
@@ -111,7 +135,7 @@ const root=await fs.mkdtemp(path.join(process.env.BH_TEST_TMP??os.tmpdir(),'bh-o
 function child(args){const child=spawn(process.execPath,[self,...args],{windowsHide:true,stdio:['ignore','pipe','pipe']});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);const done=new Promise(resolve=>child.on('close',(code,signal)=>resolve({code,signal,stdout,stderr})));return {child,done,get output(){return {stdout,stderr};}};}
 async function check(group,point){if(process.env.BH_TEST_GROUP&&process.env.BH_TEST_GROUP!==group||process.env.BH_TEST_CASE&&process.env.BH_TEST_CASE!==group+'-'+point)return;const local=path.join(root,group+'-'+point);await fs.mkdir(local);await fs.writeFile(path.join(local,'fixture.json'),JSON.stringify({scope:'process-crash-fixture'}));let running;try{running=child(['crash',group,point,local]);const until=Date.now()+40000;let reached;while(Date.now()<until){try{reached=await readJson(path.join(local,'barrier.json'));break;}catch(error){if(error.code!=='ENOENT')throw error;}if(running.child.exitCode!==null)throw Error('Child exited before barrier: '+JSON.stringify(await running.done));await delay(30);}assert(reached,'Crash barrier timed out: '+JSON.stringify(running.output));assert.equal(reached.pid,running.child.pid);assert.equal(reached.label,point);assert(running.child.kill('SIGKILL'));const killed=await running.done;assert(killed.code!==0||killed.signal,'Child was not force-terminated');const recovery=child(['recover',group,point,local]),timer=setTimeout(()=>recovery.child.kill('SIGKILL'),40000);let result;try{result=await recovery.done;}finally{clearTimeout(timer);}assert.equal(result.code,0,result.stderr||result.stdout);const evidence=JSON.parse(result.stdout.trim().split('\n').at(-1));cases.push({name:group+'-'+point,passed:true,termination:{pid:reached.pid,...killed,stdout:undefined,stderr:undefined},evidence});}catch(error){if(running?.child.exitCode===null)running.child.kill('SIGKILL');cases.push({name:group+'-'+point,passed:false,error:error.stack});}console.log(JSON.stringify(cases.at(-1)));}
 for(const point of ['before-commit','after-commit'])await check('goal',point);
-for(const point of ['after-stage','after-native','after-close','wait-after-stage','wait-after-native','wait-after-close','stale-after-stage','continuous-after-stage','continuous-after-native'])await check('response',point);
+for(const point of ['after-stage','after-native','after-close','wait-after-stage','wait-after-native','wait-after-close','repair-after-stage','repair-after-native','repair-after-close','stale-after-stage','continuous-after-stage','continuous-after-native'])await check('response',point);
 for(const point of ['after-intent','during-purge','after-purge'])await check('delete',point);
 for(const point of ['inside-intent','after-intent','after-stage','after-publish','after-receipt'])await check('action',point);
 for(const point of ['after-register','after-write'])await check('export',point);

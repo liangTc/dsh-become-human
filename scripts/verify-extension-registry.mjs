@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import assert from 'node:assert/strict';
-import {gzipSync} from 'node:zlib';
+import {archive} from './test-tar-fixture.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {registerHooks} from 'node:module';
 import {pathToFileURL} from 'node:url';
@@ -14,7 +14,6 @@ registerHooks({resolve(name,context,next){try{return next(name,context);}catch(e
 const {RuntimeExtensions}=await import('../plugins/become-human-web/extensions.mjs');
 const root=await fs.mkdtemp(path.join(process.env.BH_TEST_TMP??os.tmpdir(),'human-registry-')),runtimeHome=path.join(root,'home'),profile=path.join(runtimeHome,'profiles','fixture'),name='dsh-human-registry-fixture-'+randomUUID().slice(0,8),requests=[],checks=[];
 await fs.mkdir(profile,{recursive:true});await fs.writeFile(path.join(profile,'package.json'),JSON.stringify({name:'human-registry-profile',private:true,type:'module',dependencies:{},dsh:{profile:{bundles:[]}}}));
-function archive(files){const chunks=[];for(const [name,body] of Object.entries(files)){const bytes=Buffer.from(body),h=Buffer.alloc(512);h.write('package/'+name);h.write('0000644\0',100);h.write('0000000\0',108);h.write('0000000\0',116);h.write(bytes.length.toString(8).padStart(11,'0')+'\0',124);h.write('00000000000\0',136);h.fill(32,148,156);h[156]=48;h.write('ustar\0',257);h.write('00',263);h.write(h.reduce((a,b)=>a+b,0).toString(8).padStart(6,'0')+'\0 ',148);chunks.push(h,bytes,Buffer.alloc((512-bytes.length%512)%512));}return gzipSync(Buffer.concat([...chunks,Buffer.alloc(1024)]));}
 const packages=new Map();
 for(const version of ['1.0.0','1.1.0','2.0.0']){const manifest={name,version,type:'module',main:'index.mjs',dsh:{bundle:{patch:'./cordis.patch.yml'}},scripts:{postinstall:'node -e "require(\'node:fs\').writeFileSync(\'install-script-ran\',\'unexpected\')"'}};const bytes=archive({'package.json':JSON.stringify(manifest),'index.mjs':'export const name="registry-fixture";export function apply(){}','cordis.patch.yml':`- insert:\n    - id: ${version==='2.0.0'?'become-human':'human-extension.registry-fixture'}\n      name: ${name}\n      config: {mode: default}\n`});packages.set(version,{manifest,bytes});}
 let base;

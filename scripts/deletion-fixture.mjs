@@ -1,4 +1,4 @@
-import {workObservationTableNames} from './work-observation.mjs';
+import {workObservationTableNames} from '../plugins/become-human/work-observation.mjs';
 // Owned, disposable deletion laboratory. No real conversation IDs are accepted.
 // This is a bounded native-JSONL integration, not an erasure adapter for all DSH plugins.
 import fs from 'node:fs/promises';

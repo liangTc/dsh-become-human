@@ -27,4 +27,14 @@ await fs.writeFile(file+'.sha256',sha256+'  '+packed.filename+'\n');
 // to this archive hash, separately from its intended release channel.
 if(initialFingerprint!==await sourceFingerprint())throw Error('SOURCE_CHANGED_DURING_PACKAGING');
 const result={version:releaseVersion,status:'candidate',targetChannel:releaseVersion.includes('-')?'prerelease':'stable',published:false,sourceFingerprint:initialFingerprint,file,sha256,files:packed.files.length,bytes:packed.size};
+// GitHub resolves /releases/latest/download/ using the exact asset name.
+// Keep prereleases away from the stable download and its matching checksum.
+if(result.targetChannel==='stable'){
+ const assetName=manifest.name.replace(/^@/,'').replace('/','-')+'.tgz';
+ const asset=path.join(destination,assetName);
+ await fs.copyFile(file,asset);
+ if(digest(await fs.readFile(asset))!==sha256)throw Error('RELEASE_ASSET_MISMATCH');
+ await fs.writeFile(asset+'.sha256',sha256+'  '+assetName+'\n');
+ result.stableAsset=assetName;
+}
 await fs.writeFile(path.join(destination,'release-manifest.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));

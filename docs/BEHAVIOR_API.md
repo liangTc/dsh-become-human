@@ -1,6 +1,6 @@
 # 行为扩展接口
 
-Human 0.7.3 中，新插件在 **Human 独立运行环境** 通过 `ctx.humanPlugins.register(owner, descriptor)` 注册行为和事件。下文的行为描述符也适用于直接使用 `humanBehaviors` 和 `humanEvents` v1 的已有插件。需要整包示范可看[节拍观察](examples/human-pulse-example/README.md)，包的注册、卸载和错误码见[生命周期参考](PLUGIN_LIFECYCLE.md)。扩展代码以该后台用户的本机权限运行。
+Human 0.7.4 中，新插件在 **Human 独立运行环境** 通过 `ctx.humanPlugins.register(owner, descriptor)` 注册行为和事件。下文的行为描述符也适用于直接使用 `humanBehaviors` 和 `humanEvents` v1 的已有插件。需要整包示范可看[节拍观察](examples/human-pulse-example/README.md)，包的注册、卸载和错误码见[生命周期参考](PLUGIN_LIFECYCLE.md)。扩展代码以该后台用户的本机权限运行。
 
 ### 内部执行模块与外部扩展的区别
 
@@ -63,7 +63,7 @@ experience-recall.mjs 按当前问题、行为和目标关联筛选有效经历�
 
 ### Web 安装与配置
 
-进入 **Human → 插件 → 安装与管理**。在这里安装、更新、启停或移除扩展，编辑节点配置，并查看最近一次操作的结果。声明 public-sources 编辑器的扩展提供来源表单，其他扩展使用高级 JSON。
+进入 **Human → 插件 → 安装与管理**。在这里安装、更新、启停或移除扩展，编辑节点配置，并查看最近一次操作的结果。声明 `public-sources` 编辑器的扩展提供来源表单。通用表单支持布尔值、字符串和数字，复杂字段保留原值，需要插件提供专属配置页面才能编辑。
 
 可以选择浏览器所在电脑上的 `.tgz` 文件（上传上限 5 MiB），也可以填写明确版本的 `包名@1.2.3` 或服务器上的 `.tgz` 绝对路径。远程访问 Web 时，这两种文件位置可能在不同机器。选定可信的安装包后，勾选信任并点击「安装并应用」。安装完成后在列表中核对包名与版本。[页面与安装示例](EXTENSION_PAGES.md)
 
@@ -232,7 +232,7 @@ const dispose = ctx.humanBehaviors.register('organize-ideas', {
 
 ## 验证边界
 
-`scripts/verify-behavior-core.mjs` 使用隔离 SQLite 与合成模型适配器检查选择、非学习执行、目标推进、结果回顾、取消和来源失效；它不证明真实模型能够稳定判断价值。本地真实模型已完成非学习数值计算的两步目标及暂停重启恢复；测试结果不进入人格成长。第三方行为安装、不同 MCP 服务、真实会话选择和长期人格变化需要后续实测。
+`scripts/verify-behavior-core.mjs` 使用隔离 SQLite 与合成模型适配器检查选择、非学习执行、目标推进、结果回顾、取消和来源失效。它不能证明真实模型能够稳定判断价值。早期真实模型曾以数值计算示例完成两步目标及暂停重启恢复，测试结果不进入人格成长。当前源码已将数值计算移到可选插件 [dsh-human-calculation](../plugins/become-human/behavior-packs/calculation/README.md)，默认不注册。第三方行为安装、不同 MCP 服务、真实会话选择和长期人格变化需要另行实测。
 
 
 ### beta.21 选择来源与验证范围
@@ -243,9 +243,9 @@ const dispose = ctx.humanBehaviors.register('organize-ideas', {
 
 ## 声明式来源配置与诊断（beta.22）
 
-在扩展 package.json 的 `dsh.human.configEditors` 声明 `[{"nodeId":"human-extension.your-node","kind":"public-sources","version":1}]`。节点必须属于本包；不支持的编辑器类型或版本回退到高级 JSON。界面不判断特定包名，也不接受远程脚本作为表单。
+在扩展 package.json 的 `dsh.human.configEditors` 声明 `[{"nodeId":"human-extension.your-node","kind":"public-sources","version":1}]`。节点必须属于本包。当前只识别 `public-sources` 第 1 版，界面不判断特定包名，也不接受远程脚本作为表单。
 
-此编辑器适用于 `config: {sources: [{id,title,url,intervalMs,format,emitInitial,enabled}], reviewWithModel}`：每节点最多八个来源。表单支持名称、公开地址、分钟间隔、单来源启停和高级选项；未知顶层配置与其他节点保留。来源行的未知字段会拒绝，避免把拼错字段当作已生效。`enabled` 是适配器配置，调用 humanSources.register 时必须先去除；参考示例 0.3.0。手动 JSON 仍受相同服务端校验；配置冲突、私有地址、重复启用标识等在停机前拒绝。
+此编辑器适用于 `config: {sources: [{id,title,url,intervalMs,format,emitInitial,enabled}], reviewWithModel}`，每节点最多八个来源。表单支持名称、公开地址、分钟间隔、单来源启停和高级选项，未知顶层配置与其他节点保留。来源行不接受未知字段。`enabled` 是适配器配置，调用 `humanSources.register` 时必须先去除，参考示例 0.3.0。配置冲突、私有地址、重复启用标识等会在停机前拒绝。
 
 Web 状态卡显示等待、读取中、成功、失败和停用，保留最近成功与下次检查时间。读取成功不代表事实核验或模型已关注。“立即检查”按当前来源指纹排队，每来源一分钟最多一次，重复在途请求共享读取；限频跨重启保留。它不调用模型，不恢复暂停的自主活动；已开启的自主驱动仍按原门禁决定如何处理后续变化。
 

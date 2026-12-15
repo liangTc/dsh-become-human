@@ -7,6 +7,8 @@ import {defaultQuietHours} from './runtime/quiet-hours.mjs';
 import {DEFAULT_PERSONA_PRESET_ID} from './runtime/preset-config.mjs';
 
 type Route={provider:string;model:string;providerLabel?:string;modelLabel?:string;adapter?:'deepseek-native'|'pi-ai';credentialReady:boolean};
+export const hostDefaultLabel=(setup:any,item:Route)=>item.provider===setup?.hostDefaultRoute?.provider&&item.model===setup?.hostDefaultRoute?.model?' · DSH 默认':'';
+export const modelLabel=(item:Route)=>item.modelLabel&&item.modelLabel!==item.model?item.modelLabel+' ('+item.model+')':item.model;
 type Choices={provider:string;model:string;personaPreset:string;budgetPreset:string;ownerName:string;timeZone:string;startAutonomy:boolean;quietStart:number;quietEnd:number};
 const personas=personaCatalog.presets,budgets=budgetCatalog.presets;
 const steps=['选择模型','人物与额度','确认并启动'];
@@ -21,8 +23,80 @@ const initialChoices=(setup:any):Choices=>{
 };
 const number=(value:number)=>value.toLocaleString('zh-CN');
 
+// Ask only for the manager's sync state while a model picker is visible.
+// The full application snapshot is fetched only after a relevant change.
+type CatalogItem={id:string;name:string};
+type CatalogProvider=CatalogItem&{count:number};
+
+// Catalog entries are help text, never a source of enabled routes.
+export function BuiltinModelCatalog({api,models}:{api:any;models:Route[]}){
+ const [expanded,setExpanded]=useState(false),[providers,setProviders]=useState<CatalogProvider[]>([]);
+ const [provider,setProvider]=useState(''),[entries,setEntries]=useState<CatalogItem[]|null>(null);
+ const [error,setError]=useState(false),[query,setQuery]=useState('');
+ useEffect(()=>{
+  if(!expanded)return;
+  let live=true;
+  setError(false);
+  if(provider)setEntries(null);
+  api.read({kind:'model-catalog',...(provider?{provider}:{})}).then((data:any)=>{
+    if(!live)return;
+    if(!provider){
+      if(!data.providers?.length){setError(true);return;}
+      setProviders(data.providers);
+      setProvider(data.providers.find((item:CatalogProvider)=>models.some(model=>model.provider===item.id))?.id??data.providers[0]?.id??'');
+    }else if(provider===data.provider)setEntries(data.models);
+  }).catch(()=>{if(live)setError(true);});
+  return ()=>{live=false;};
+ },[expanded,api,provider]);
+ const configured=models.filter(item=>item.provider===provider);
+ const byId=new Map(configured.map(item=>[item.model,item]));
+ const text=query.trim().toLowerCase();
+ const matches=entries?.filter(item=>(item.id+' '+item.name).toLowerCase().includes(text));
+ return <details className="hn-model-catalog" onToggle={event=>setExpanded(event.currentTarget.open)}>
+  <summary>查看 DSH 内置第三方目录</summary>
+  {expanded&&<>
+   <p className="hn-help">这里只列出当前 DSH 自带的预设。请在 DSH 的模型设置中添加提供商并保存，Human 会自动同步。</p>
+   {error?<p className="hn-help" role="alert">暂时无法读取宿主目录。收起后可重新打开。</p>:providers.length?<>
+    <select className="hn-input" aria-label="内置第三方提供商" value={provider} onChange={event=>{
+      if(event.target.value===provider)return;
+      setProvider(event.target.value);
+      setEntries(null);
+      setQuery('');
+    }}>
+     {providers.map(item=><option key={item.id} value={item.id}>{item.name} ({item.id}) · {item.count} 个模型{models.some(row=>row.provider===item.id)?' · 已添加':''}</option>)}
+    </select>
+    {entries&&entries.length>12&&<input className="hn-input" type="search" aria-label="筛选内置模型" placeholder="搜索名称或模型 ID" value={query} onChange={event=>setQuery(event.target.value)}/>}
+    {!matches?<p role="status">正在读取模型…</p>:matches.length?<ul aria-label="内置模型">{matches.map(({id,name})=>{
+     const row=byId.get(id);
+     return <li key={id}><span>{name}{id!==name&&<small>{id}</small>}</span><span>{row?.credentialReady?'已配置':row?'凭据待配置':configured.length?'未选用':'未添加'}</span></li>;
+    })}</ul>:<p className="hn-help">{text?'没有符合条件的模型。':'此预设没有内置模型清单。'}</p>}
+   </>:<p role="status">正在读取目录…</p>}
+  </>}
+ </details>;
+}
+
+export function useModelUpdates(api:any){
+ useEffect(()=>{
+  if(!api?.read||!api?.refresh)return;
+  let live=true,inflight=false;
+  const poll=async()=>{
+   if(!live||inflight||document.hidden||api.closed)return;
+   inflight=true;
+   try{
+    const sync=await api.read({kind:'model-sync'}),prior=api.snapshot?.state?.setup?.modelSync;
+    if(live&&sync&&(sync.state!==prior?.state||sync.checkedAt!==prior?.checkedAt||sync.code!==prior?.code))await api.refresh();
+   }catch{/* The normal refresh reports connection errors. */}
+   finally{inflight=false;}
+  };
+  const timer=window.setInterval(poll,1000);
+  window.addEventListener('focus',poll);document.addEventListener('visibilitychange',poll);
+  return ()=>{live=false;clearInterval(timer);window.removeEventListener('focus',poll);document.removeEventListener('visibilitychange',poll);};
+ },[api]);
+}
+
 export default function Onboarding({api,s,busy,ui,error='',transportError=''}:any){
  const {Button,Field,Input,Select,Check,Band}=ui,setup=s.setup;
+ useModelUpdates(api);
  const [choices,setChoices]=useState<Choices>(()=>initialChoices(setup));
  const manualRoute=useRef(false);
  const [step,setStep]=useState(()=>setup.pending?2:0),[validation,setValidation]=useState(''),[reviewRevision,setReviewRevision]=useState(setup.revision);
@@ -76,9 +150,10 @@ export default function Onboarding({api,s,busy,ui,error='',transportError=''}:an
     {locked&&setup.phase==='failed'&&<Band>已保留本次初始化进度。继续后会使用同一个会话完成剩余步骤。</Band>}
     {step===0&&<>
      <section aria-label="环境检查" className="hn-onboarding-environment"><div className="hn-row hn-between"><strong>{supported?'运行环境已识别':'运行环境需要处理'}</strong><Button disabled={disabled} onClick={refresh}>重新检查</Button></div><dl><div><dt>Node.js</dt><dd>{setup.environment?.node||'正在读取'}</dd></div><div><dt>DSH</dt><dd>{setup.environment?.dsh||'正在读取'}</dd></div><div><dt>当前配置</dt><dd>{setup.environment?.sourceProfile||'正在读取'}</dd></div></dl>{setup.environment?.issues?.length>0&&<ul className="hn-onboarding-issues">{setup.environment.issues.map((issue:any,index:number)=><li key={issue.code+':'+index}>{issue.message||ui.errorText(issue.code)}</li>)}</ul>}</section>
-     <div className="hn-fields"><Field label="使用哪个模型" wide hint="支持 DSH 原生 DeepSeek 和兼容的第三方模型。选择与初始化过程不会额外发起模型测试调用。"><Select aria-label="选择首次使用的模型" value={choices.provider&&choices.model?routeKey(choices):''} disabled={disabled||!models.length} onChange={(key:string)=>{const selected=models.find(item=>routeKey(item)===key);if(selected){manualRoute.current=true;setChoices(current=>({...current,provider:selected.provider,model:selected.model}));setValidation('');}}} options={[["","请选择模型"],...models.map(item=>[routeKey(item),(item.providerLabel||item.provider)+' / '+(item.modelLabel||item.model)+' · '+routeSource(item)+(item.credentialReady?'':' · 凭据待配置')])]}/></Field></div>
+     <div className="hn-fields"><Field label="使用哪个模型" wide hint="支持 DSH 原生 DeepSeek 和兼容的第三方模型。选择与初始化过程不会额外发起模型测试调用。"><Select aria-label="选择首次使用的模型" value={choices.provider&&choices.model?routeKey(choices):''} disabled={disabled||!models.length} onChange={(key:string)=>{const selected=models.find(item=>routeKey(item)===key);if(selected){manualRoute.current=true;setChoices(current=>({...current,provider:selected.provider,model:selected.model}));setValidation('');}}} options={[["","请选择模型"],...models.map(item=>[routeKey(item),(item.providerLabel||item.provider)+' / '+modelLabel(item)+hostDefaultLabel(setup,item)+' · '+routeSource(item)+(item.credentialReady?'':' · 凭据待配置'),!item.credentialReady])]}/></Field></div>
      {route&&<p className="hn-note">配置来源：{routeSource(route)}。密钥由后台读取，不会显示或保存到本页。</p>}
-     {!models.length?<Band>还没有找到可用的兼容模型。请在 DSH 的模型设置中配置原生 DeepSeek API 或第三方模型，保存后回到这里点击“重新检查”。</Band>:route&&!route.credentialReady?<Band>该模型尚未取得可用凭据。请先在 DSH 模型设置中补全 API 密钥，再重新检查。</Band>:null}
+     {!models.length?<Band>还没有找到可用的兼容模型。请在 DSH 的模型设置中配置原生 DeepSeek API 或第三方模型，保存后这里会自动更新。</Band>:route&&!route.credentialReady?<Band>该模型尚未取得可用凭据。请先在 DSH 模型设置中补全 API 密钥，再重新检查。</Band>:null}
+     <BuiltinModelCatalog api={api} models={models}/>
      <p className="hn-help">插件会自动选择数据目录与内部端口。手机渠道可以在创建后从“设置 → 手机连接”中绑定。</p>
     </>}
     {step===1&&<fieldset disabled={disabled} className="hn-onboarding-fieldset">

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {modelFailureDiagnostic,safeProviderMessage,saveModelFailure,clearModelFailure,modelFailureNotification,transientModelFailure} from '../plugins/become-human/model-failure.mjs';
 import {activeModelAlerts} from '../plugins/become-human-web/model-alerts.mjs';
+import {ModelStreamOutput} from '../plugins/become-human/model-stream.mjs';
+import {foregroundSignal,canRepairStream,claimRepair} from '../plugins/become-human/foreground-turn.mjs';
+import {emptyRecoveryMessages} from '../plugins/become-human/model-empty-recovery.mjs';
 const cases=[];function check(name,fn){fn();cases.push(name);}
 for(const [name,failure,category]of [
  ['model retirement',{message:'This model has been deprecated.'},'model-retired'],
@@ -41,10 +44,52 @@ check('unrelated or malformed text never supplies an HTTP status',()=>{
   assert.equal(modelFailureDiagnostic({message}).httpStatus,undefined);
  }
 });
+check('native function blocks are not conversation output and never become tool arguments',()=>{
+ const plain=new ModelStreamOutput();
+ plain.push({type:'text-delta',text:'tool_calls 是什么？'});
+ assert.equal(plain.unexpectedToolCall({kind:'stop'}),false);
+ assert.equal(plain.unexpectedToolCall({kind:'tool-calls'}),true);
+ for(const part of [{type:'block-start',blockType:'tool-call'},{type:'tool-call-delta',arguments:'private-placeholder'},
+   {type:'block-end',block:{type:'tool-call',arguments:'private-placeholder'}}]){
+   const output=new ModelStreamOutput();output.push(part);
+   assert.equal(output.unexpectedToolCall({kind:'stop'}),true);
+   assert.equal(output.unexpectedToolCall({kind:'error'}),false);
+   assert.equal(output.unexpectedToolCall({kind:'aborted'}),false);
+   assert.equal(output.text,'');assert(!JSON.stringify(output.facts('')).includes('private-placeholder'));
+ }
+ const info=modelFailureDiagnostic({},'UNEXPECTED_MODEL_TOOL_CALL');
+ assert.equal(info.category,'unexpected-tool-call');assert(transientModelFailure(info));
+});
+check('protocol repair reuses existing receipts and shares a single stream retry',()=>{
+ const signal=foregroundSignal(new AbortController().signal);
+ assert(canRepairStream(signal));claimRepair(signal,'tool-protocol');
+ assert(!canRepairStream(signal));assert.throws(()=>claimRepair(signal,'timeout'),/FOREGROUND_REPAIR_LIMIT/);
+ const message={role:'user',content:[{type:'text',text:'prior-receipt'}]};
+ const original=[message];Object.defineProperty(original,'contextReport',{value:{id:'ref'}});
+ const revised=emptyRecoveryMessages(original,{reason:'tool-protocol'});
+ assert.equal(revised.contextReport,original.contextReport);assert.equal(revised.at(-1),message);
+ assert.equal(revised[0].role,'system');assert.equal(original.length,1);
+});
 check('empty and validation are distinct',()=>{assert.equal(modelFailureDiagnostic({},'EMPTY_MODEL_OUTPUT').category,'empty');assert.equal(modelFailureDiagnostic({},'INVALID_TASK_OUTPUT').category,'validation');});
 check('secrets paths and URLs removed',()=>{const text=safeProviderMessage('Model unavailable sk-abcdefghijklmnop authorization: Bearer-secret api_key="credential123" https://host.test/?token=abc C:\\Users\\private\\config');for(const value of ['abcdefghijklmnop','Bearer-secret','credential123','host.test','private'])assert(!text.includes(value));});
 check('request dumps hidden',()=>assert(!safeProviderMessage('HTTP error messages: [{secret conversation}]').includes('conversation')));
 check('JSON keeps only error message',()=>assert.equal(safeProviderMessage(JSON.stringify({error:{message:'Model no longer available'},request:{messages:['private conversation']}})),'Model no longer available'));
+check('host adapter type is retained without guessing a status or losing a nested refusal',()=>{
+ for(const [code,category,retry] of [
+  ['AUTH','authentication',false],['RATE_LIMIT','rate-limit',true],['SERVER','provider-unavailable',true],
+  ['TRANSPORT','network',true],['INVALID_REQUEST','invalid-request',false],['PI_AI_ERROR','unknown',false]
+ ]){
+  const result=modelFailureDiagnostic({code,message:'no further details'});
+  assert.equal(result.upstreamCode,code);assert.equal(result.category,category);assert.equal(transientModelFailure(result),retry);
+  assert.equal(result.httpStatus,undefined);
+ }
+ const denied=modelFailureDiagnostic({code:'AUTH',message:'403: {"error":{"code":"AccessDenied.Unpurchased","message":"denied"}}'});
+ assert.equal(denied.upstreamCode,'AccessDenied.Unpurchased');assert.equal(denied.category,'permission');
+ const status=modelFailureDiagnostic({code:'AUTH',status:403});assert.equal(status.category,'permission');
+ const initial={code:'MODEL_EXECUTION_FAILED',category:'unknown',upstreamCode:'PI_AI_ERROR',textChars:0,reasoningChars:17,streamFinish:'error',lane:'foreground'};
+ const [explained]=activeModelAlerts({lastError:initial.code,modelFailures:{foreground:initial}});
+ assert.equal(explained.category,'incomplete-stream');assert.equal(initial.category,'unknown');
+});
 check('unknown codes and invalid statuses not exposed',()=>{const d=modelFailureDiagnostic({code:'SUPPLIER_PRIVATE_CODE',status:900});assert.equal(d.upstreamCode,undefined);assert.equal(d.httpStatus,undefined);});
 const values=new Map(),j={value:(_,key,fallback)=>values.get(key)??fallback,put:(_,key,value)=>values.set(key,value)};
 check('receipts describe observed stream output and omit local error echoes',()=>{

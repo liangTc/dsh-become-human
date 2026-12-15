@@ -15,3 +15,12 @@ export function verifiedOwnerChannel(key,header,body){
   const expected=ownerIngressProof(key,match[1],body);
   return timingSafeEqual(Buffer.from(header),Buffer.from(expected))?match[1]:null;
 }
+
+// Separate from message provenance. The manager signs this operation only
+// after verifying a development approval and the exact staged artifact.
+export function developmentProof(key,body){
+  if(key)return createHmac('sha256',key).update('development-probe\n').update(body).digest('hex');
+}
+export function verifiedDevelopmentProof(key,header,body){
+  return !!key&&typeof header==='string'&&header.length===64&&/^[a-f0-9]{64}$/.test(header)&&timingSafeEqual(Buffer.from(header),Buffer.from(developmentProof(key,body)));
+}

@@ -1,6 +1,6 @@
 # Human 插件注册与生命周期参考
 
-适用于 Become Human 0.7.3 的 `humanPlugins` v1。扩展包由 Human 的独立后台加载，一个包可以同时提供工具、行为、事件、公开来源、页面、定时计划和生命周期回调。第一次编写扩展，可以先打包并安装[节拍观察示例](examples/human-pulse-example/README.md)，再按需要查本页的接口。
+适用于 Become Human 0.7.4 的 `humanPlugins` v1。扩展包由 Human 的独立后台加载，一个包可以同时提供工具、行为、事件、公开来源、页面、定时计划和生命周期回调。第一次编写扩展，可以先打包并安装[节拍观察示例](examples/human-pulse-example/README.md)，再按需要查本页的接口。
 
 ## 注册与注销
 
@@ -65,7 +65,9 @@ export function apply(ctx) {
 
 ### 工具、行为和授权
 
-工具的可用条件可用 `enabledWhen` 或 `available(agent, settings)` 表达。自主任务能使用声明 `autonomous: true` 的工具，或主人在自主工具清单中明确授权的工具。普通工具默认 `autonomous: false`。写工具应标记 `effect: 'write'`，其请求进入 `awaiting-approval`；宿主绑定输入、目标范围、预览和策略版本，批准后核对这些内容再执行。从预览到实际执行间若配置变化，需要重新核对。调用工具应走宿主工具作业，工具内的长操作应响应传入的取消信号。
+主人在对话中提出请求，Human 在当前授权范围内选择工具和构造输入。在 **任务 → 任务看板** 可以打开本次调用并核对回执。工具的可用条件可用 `enabledWhen` 或 `available(agent, settings)` 表达。自主任务能使用声明 `autonomous: true` 的工具，或主人在自主工具清单中明确授权的工具。普通工具默认 `autonomous: false`。
+
+写工具应标记 `effect: 'write'`，其请求进入 `awaiting-approval`。用户从 **任务看板 → 需处理** 打开预览，逐笔决定是否批准。宿主绑定输入、目标范围、预览和策略版本，批准后核对这些内容再执行。从预览到实际执行间若配置变化，需要重新核对。调用工具应走宿主工具作业，工具内的长操作应响应传入的取消信号。
 
 行为的 `opportunities` 每次返回最多 8 个候选，每项包含 `question` 和可选的固定 `input`、`eventIds`。根据某一事件行动时，可通过 `eventsForInput(input)` 返回它引用的事件 ID。只有选中且输入仍有效的行为才会执行。在 `execute` 内使用 `context.request(messages)` 发起受管模型调用，异步工作后调用 `context.valid()` 再提交产物。结果必须有非空 `summary` 和 `status`，状态取 `completed`、`waiting`、`failed`、`unknown`。需要恢复的任务可用 `readyToResume` 重新检查条件。若新实现改变了同一行为的执行含义，应提高 `descriptor.version`，让旧检查点通过定义指纹识别变化。[行为执行与恢复](BEHAVIOR_API.md)
 
@@ -137,7 +139,7 @@ React v2 页面在包清单中列出每个方法的名称、读写模式；后�
 | `PLUGIN_REGISTRATION_INVALID` | 包名与标题是否合法、外层版本是否为数字 1、是否显式填写每一项的本地 ID、同一包是否调用了两次注册。 |
 | `EXTENSION_BEHAVIOR_REGISTRATION_FAILED` | 核对包的 `dsh.human.plugin.version`、启用节点和实际 `register(owner, …)` 是否对应；有 v2 页时再核对后台方法名称及模式。 |
 | `INVALID_CAPABILITY_SCHEMA` | 工具、行为和事件共用有限的 JSON Schema 子集。对象应列出 `properties` 和实际必填的 `required`。支持字符串、数值、整数、布尔、数组及对象；`pattern`、`$ref`、`oneOf` 等不在支持范围。 |
-| `INVALID_TOOL_INPUT` | 0.7.3 Web 手动提交的 RPC 只返回错误码，`details` 为空。在开发环境用 `validateCapabilityInput(schema, input)` 复现，读取异常的 `validationDiagnostic.field`、`reason`、`expectedType`。若安装时发生，先检查定时计划的固定 payload。 |
+| `INVALID_TOOL_INPUT` | 先看日志中的工具参数校验记录。在开发环境用 `validateCapabilityInput(schema, input)` 复现，读取异常的 `validationDiagnostic.field`、`reason`、`expectedType`。若安装时发生，先检查定时计划的固定 payload。 |
 | `PLUGIN_SCHEDULE_INVALID`、`INVALID_SCHEDULE_RULE` | 检查计划 ID 是否重复、`source` 是否属于本包 `events`、漏周期策略和时间字段是否符合所选规则。 |
 | `plugin-hook-held` | 查日志中的 `owner`、`phase`、`code`；`PLUGIN_HOOK_MUST_BE_SYNCHRONOUS` 表示回调返回了 Promise。 |
 | 收到了事件，但没看到动作 | 检查有效期、来源是否仍启用、机会中引用的是不是本次事件 ID、自主活动是否可运行。即便机会有效，也允许模型选择其他任务或等待。 |

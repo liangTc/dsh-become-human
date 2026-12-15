@@ -2,7 +2,8 @@ import {recentDialogue} from './dialogue-history.mjs';
 import {ownerSourceUsable} from './context.mjs';
 import {structured} from './learning.mjs';
 import {assertCurrentWorkMemories} from './work-observation.mjs';
-import {knownClosing} from './topic-memory.mjs';
+import {quietOffset} from './quiet-hours.mjs';
+import {knownClosing,contactBasis} from './topic-memory.mjs';
 
 // Only keep handles to material admitted to the generating request. A topic,
 // persona, plan or old model assertion is never an action receipt.
@@ -147,7 +148,7 @@ export async function reviewContact(ctx,response){
     if(!unchanged(receipts.map(row=>row.id)))throw Object.assign(new Error('STALE_CONTACT_EVIDENCE'),{code:'STALE_CONTACT_EVIDENCE',foregroundMaterialsChanged:true});
   };
   assertCurrent();
-  const offset=agent.factory.autonomy.settings(agent.id).timeZoneOffsetMinutes;
+  const offset=quietOffset(agent.factory.autonomy.settings(agent.id),Date.now());
   const review=await ctx.modelRequest(agent,signal,{turn,epoch,lane:'executor',taskId:task.id,purpose:'contact-grounding',messages:contactReviewMessages(response.text,receipts,offset,response.plainContactDraft),assertMaterialsCurrent:assertCurrent});
   valid(agent,signal,epoch,task.persona_version);
   const verdict=contactVerdict(review.text,receipts,response.plainContactDraft);
@@ -157,6 +158,7 @@ export async function reviewContact(ctx,response){
   agent.factory.journal.audit(agent.id,'contact-grounding-reviewed',{taskId:task.id,draftAttemptId:response.rid,reviewAttemptId:review.rid,decision:verdict.decision,receiptCount:verdict.receiptIds?.length??0,...(response.plainContactDraft?{draftFormat:'plain'}:{})});
   if(!accepted)return false;
   response.contactClosing=verdict.closing;
+  response.contactBasis=contactBasis(agent,task,receipts,[...(response.claimedOwnerSourceIds??[]),...(verdict.receiptIds??[])]);
   const ownerRefs=[...(response.claimedOwnerSourceIds??[]),...receipts.filter(row=>row.kind==='owner-speech'&&verdict.receiptIds.includes(row.id)).map(row=>row.id)];
   response.contactOwnerRefs=[...new Set(ownerRefs)];
   response.contactSourcesCurrent=()=>unchanged(verdict.receiptIds)&&(response.claimedOwnerSourceIds??[]).every(id=>ownerSourceUsable(agent,id));

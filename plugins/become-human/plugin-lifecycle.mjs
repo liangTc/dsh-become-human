@@ -59,14 +59,18 @@ export class HumanPlugins {
   register(owner,d){
     if(typeof owner!=='string'||!ownerName.test(owner)||this.entries.has(owner)||this.entries.size>=64||d?.version!==1||typeof d.title!=='string'||!d.title.trim()||d.title.length>64)throw Error('PLUGIN_REGISTRATION_INVALID');
     const hooks=d.hooks??{};if(Object.entries(hooks).some(([phase,fn])=>!phases.has(phase)||typeof fn!=='function'))throw Error('PLUGIN_HOOK_INVALID');
-    const entry={owner,title:d.title,description:String(d.description??'').slice(0,300),hooks,held:new Set(),cleanups:[],events:new Map(),schedules:new Map(),counts:{},disposed:false};
+    const entry={owner,title:d.title,description:String(d.description??'').slice(0,300),hooks,held:new Set(),cleanups:[],capabilities:new Map(),events:new Map(),schedules:new Map(),counts:{},disposed:false};
     const add=(kind,rows,register)=>{if(rows===undefined)return;if(!Array.isArray(rows)||rows.length>32)throw Error('PLUGIN_REGISTRATION_INVALID');entry.counts[kind]=rows.length;for(const row of rows){if(!localName(row?.id))throw Error('PLUGIN_REGISTRATION_INVALID');const cleanup=register(row);entry.cleanups.push(typeof cleanup==='function'?cleanup:()=>cleanup.dispose());}};
     const id=this.getSession();this.journal.assertAdmitted(id);
     try{
       this.journal.transaction(()=>{
         add('events',d.events,row=>{const handle=this.factory.pluginEvents.register(pluginResourceId(owner,row.id),row.descriptor);entry.events.set(row.id,handle);return handle;});
         add('behaviors',d.behaviors,row=>this.factory.behaviors.register(pluginResourceId(owner,row.id),row.descriptor));
-        add('capabilities',d.capabilities,row=>this.factory.tools.register(pluginResourceId(owner,row.id),row.descriptor));
+        add('capabilities',d.capabilities,row=>{
+          const key=pluginResourceId(owner,row.id),dispose=this.factory.tools.register(key,row.descriptor);
+          entry.capabilities.set(row.id,this.factory.tools.registry?.get(key));
+          return dispose;
+        });
         add('sources',d.sources,row=>this.factory.publicSources.register(pluginResourceId(owner,row.id),row.descriptor));
         add('pages',d.pages,row=>{if(!this.pages)throw Error('PLUGIN_PAGES_UNAVAILABLE');return this.pages.register(owner,row.id,row.handlers);});
         if(d.learning){entry.cleanups.push(this.factory.learningPack.register(d.learning));entry.counts.workflows=1;}
@@ -138,7 +142,7 @@ export class HumanPlugins {
       }
     }
   }
-  catalog(){const id=this.getSession();return [...this.entries.values()].map(e=>({owner:e.owner,title:e.title,description:e.description,counts:e.counts,hooks:Object.keys(e.hooks),held:[...e.held],schedules:this.db.prepare('SELECT id,rule,due,status,error FROM human_plugin_schedule WHERE agent=? AND owner=?').all(id,e.owner).filter(r=>e.schedules.has(r.id)).map(r=>({id:r.id,title:JSON.parse(r.rule).title,nextAt:r.status==='pending'?r.due:null,status:r.status,error:r.error}))}));}
+  catalog(){const id=this.getSession();return [...this.entries.values()].map(e=>({owner:e.owner,title:e.title,description:e.description,capabilities:[...e.capabilities.keys()],counts:e.counts,hooks:Object.keys(e.hooks),held:[...e.held],schedules:this.db.prepare('SELECT id,rule,due,status,error FROM human_plugin_schedule WHERE agent=? AND owner=?').all(id,e.owner).filter(r=>e.schedules.has(r.id)).map(r=>({id:r.id,title:JSON.parse(r.rule).title,nextAt:r.status==='pending'?r.due:null,status:r.status,error:r.error}))}));}
   start(){if(this.timer)return;this.timer=setInterval(()=>{try{this.pump();}catch{}},1000);this.timer.unref?.();}
   close(){clearInterval(this.timer);this.timer=null;for(const e of this.entries.values()){e.disposed=true;for(const cleanup of e.cleanups.reverse())try{cleanup();}catch{}}this.entries.clear();}
 }

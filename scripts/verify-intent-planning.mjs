@@ -65,6 +65,41 @@ await test('Each receipt has an independent review cursor; selecting the second 
   assert.deepEqual(f.offers(initiativeReviewId).map(row=>row.input.matterId),[ops[0].behaviorInput.matterId]);
   noteInitiativeReview(f.agent,{id:randomUUID(),checkpoint:{opportunities:[ops[0]]}},null,{decision:'wait'});assert.equal(f.offers(initiativeReviewId).length,0);
 });
+await test('R11 an unchanged receipt becomes eligible again at its deadline, including after reopening the journal',async f=>{
+  f.register();
+  const {matterId}=await f.propose(1);
+  const task=f.task('read-a',{matterId});
+  f.autonomy.update(task.id,'completed',{...task.checkpoint,behaviorResult:{status:'completed',summary:'已取得回执'}});
+  const provider=f.behaviors.providers.get(initiativeReviewId),settings=f.autonomy.settings(f.id);
+  const opportunities=now=>provider.opportunities(f.agent,{now,settings});
+  let now=Date.now();
+  for(let day=0;day<7;day++){
+    const [row]=opportunities(now);assert.equal(row.input.taskId,task.id);
+    const input={behaviorId:initiativeReviewId,behaviorInput:row.input};
+    noteInitiativeReview(f.agent,{id:randomUUID(),checkpoint:{opportunities:[input]}},null,{decision:'wait'},now);
+    const schedule=f.journal.value(f.id,'initiativeReview:'+matterId);
+    assert(schedule.nextReviewAt>now);
+    assert.deepEqual(opportunities(schedule.nextReviewAt-1),[]);
+    assert.equal(opportunities(schedule.nextReviewAt).length,1);
+    assert.equal(f.autonomy.getTask(task.id).status,'completed');
+    if(!day){
+      const file=f.journal.db.prepare('PRAGMA database_list').get().file;
+      const reopened=new ControlJournal(file);
+      try{assert.deepEqual(reopened.value(f.id,'initiativeReview:'+matterId),schedule);}finally{reopened.close();}
+    }
+    now+=86400000;
+  }
+});
+await test('Due-time eligibility uses one scan clock. One held intent leaves the other three eligible',async f=>{
+  const now=Date.now(),until=now+900000,cards=[];
+  for(let n=1;n<=4;n++)cards.push(await f.propose(n));
+  const item=f.factory.cognition.getMatter(f.id,cards[0].matterId);
+  f.factory.cognition.reviseMatter(f.id,item.id,{requestId:randomUUID(),expectedVersion:item.version,waitFor:{kind:'time',until}},{actor:'agent'});
+  const scan=at=>boardOptions(f.agent,f.autonomy.settings(f.id),{now:at}).toolIntents.map(row=>row.matterId);
+  assert.deepEqual(new Set(scan(until-1)),new Set(cards.slice(1).map(c=>c.matterId)));
+  assert.deepEqual(new Set(scan(until)),new Set(cards.map(c=>c.matterId)));
+  f.journal.put(f.id,'autonomyPaused',true);assert.deepEqual(scan(until+1),[]);
+});
 await test('The defer behavior requires an offered exact matter version and carries its condition through selection',async f=>{
   const card=await f.propose(1),item=f.factory.cognition.getMatter(f.id,card.matterId),def=f.behaviors.definition(f.agent,initiativeWaitId);
   const choice=choiceOpportunity([{kind:'behavior',behaviorId:def.id,behaviorFingerprint:def.fingerprint,behaviorDefinition:def,question:'等待条件'}],{toolIntents:[{matterId:item.id,matterVersion:item.version}]});

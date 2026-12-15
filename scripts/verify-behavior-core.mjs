@@ -17,6 +17,116 @@ async function test(name,body){let f;try{f=await fixture();await body(f);cases.p
 function taskFor(f,next,plan){const task=f.f.autonomy.task(f.id,next.kind,{...checkpointForOpportunity(next),plan},f.f.domain.persona(f.id).version);return task;}
 const context={signal:new AbortController().signal,valid(){}};
 
+await test('Review protocol reasons stay searchable without private response text across all exports',async f=>{
+  const {brainTimeline}=await import('../plugins/become-human/timeline.mjs');
+  const {exportEvent}=await import('../plugins/become-human/turn-diagnostics.mjs');
+  const {modelRecord}=await import('../plugins/become-human/model-records.mjs');
+  const from=Date.now()-100,code='INVALID_CONVERSATION_REVIEW';
+  for(const [turn,reason] of [[15,'misplaced-review-verdict'],[16,'PRIVATE_REASON'],[17,'__proto__']]){
+    const id=randomUUID();
+    f.j.beginAttempt(f.id,id,turn,1,{lane:'foreground',purpose:'conversation-review',messages:[]});
+    const expected=turn===15?{field:'replyReview',reason}:undefined;
+    const diagnostic={field:'replyReview',reason,span:'PRIVATE_SPAN',extra:'PRIVATE_UNEXPORTED'};
+    f.j.endAttempt(id,{state:'validation-rejected',error:code,failureFacts:{validationDiagnostic:diagnostic}});
+    const request=modelRecord(f.j,f.id,{attemptId:id,export:true});
+    const event=exportEvent({kind:'attempt-validation-rejected',data:{error:code,failureFacts:{validationDiagnostic:diagnostic}}});
+    assert.deepEqual(event.data.validationDiagnostic,expected);
+    assert.deepEqual(request.failureFacts.validationDiagnostic,expected);
+    const options={from,to:Date.now(),category:'chat',exportScope:'range'};
+    const view=brainTimeline({journal:f.j,factory:f.f},f.id,options);
+    const group=view.items.find(v=>v.id==='chat:'+turn);
+    const action=group.actions.find(row=>row.code===code);
+    assert.equal(action.field,expected?.field);
+    assert.equal(action.reason,expected?.reason);
+    assert.equal(group.trace.firstFailure?.reason,expected?.reason);
+    if(expected){
+      assert.equal(action.detail,'整条回复的判定被放进了单句检查。');
+      assert.equal(brainTimeline({journal:f.j,factory:f.f},f.id,{...options,query:'单句检查'}).total,1);
+    }
+    assert.doesNotMatch(JSON.stringify([group,event,request]),/PRIVATE_|__proto__/);
+  }
+});
+
+await test('Development form uses one offered action and retains exact owner source and typed sample through validation',async f=>{
+ const {pluginDevelopmentInput}=await import('../plugins/become-human/capability-plugin-development.mjs');
+ const {behaviorSelectionMessages}=await import('../plugins/become-human/behavior-selection.mjs');
+ const {ReminderStore}=await import('../plugins/become-human/reminders.mjs');
+ f.f.reminders=new ReminderStore(f.j);
+ const behaviorId='propose-plugin-development';
+ f.f.behaviors.register(behaviorId,{version:1,title:'申请开发',description:'仅提交待批准记录',inputSchema:pluginDevelopmentInput,opportunities:()=>[{question:'缺少哪项能力？'}],execute:async()=>{throw Error('NOT_EXPECTED');}});
+ const task=taskFor(f,choiceOpportunity(f.f.behaviors.opportunities(f.agent,{})));
+ const [op]=task.checkpoint.opportunities;
+ const initial=structuredClone(task.checkpoint);
+ const messages=behaviorSelectionMessages(f.agent,task,f.f.autonomy.persona(f.id,'selection'));
+ const data=JSON.parse(messages[1].content[0].text);
+ assert.equal(data.opportunities[0].inputContract.outputPath,'input');
+ assert.deepEqual(data.opportunities[0].behavior.inputSchema.properties.sample.required,['capability','input','expected']);
+ assert.deepEqual(task.checkpoint,initial);
+ const source=randomUUID();
+ const proposal={decision:'execute',opportunityId:op.opportunityId,question:'提交待批准申请',value:'解决能力缺口',input:{need:'检查格式',expectedOutcome:'返回布尔值',scope:'仅本次输入',packageName:'local-date',requirementKind:'owner-request',ownerSourceIds:[source]}};
+ const example={capability:'check-date',input:{text:'2026-02-29'},expected:false};
+ const withSample=sample=>({...proposal,input:{...proposal.input,sample}});
+ const choice=resolveBehaviorChoice(f.agent,task,withSample(example));
+ assert.equal(choice.selected.behaviorId,behaviorId);
+ assert.deepEqual(choice.plan.input.ownerSourceIds,[source]);
+ assert.deepEqual(choice.plan.input.sample,{capability:'check-date',inputJson:'{"text":"2026-02-29"}',expectedJson:'false'});
+ assert.deepEqual(choice.normalizedFields,['flat-development-choice']);
+ const {developmentTracking}=await import('../plugins/become-human/development-requirements.mjs');
+ const {CognitionStore}=await import('../plugins/become-human/cognition.mjs');
+ f.f.cognition=new CognitionStore(f.j,f.f.domain,{factory:f.f});
+ f.f.domain.source(f.id,{id:source,kind:'user',body:'请申请开发一个检查日期格式的本地只读插件。工具名 check-date，示例输入 {"text":"2026-02-29"}，预期 false。'});
+ f.f.cognition.createMatter(f.id,{title:'校验日期',...developmentTracking(f.f,f.id,source)},{actor:'agent'});
+ const routed=behaviorSelectionMessages(f.agent,task,f.f.autonomy.persona(f.id,'selection'));
+ const form=JSON.parse(routed[1].content[0].text).developmentRequirements;
+ assert.equal(form.sources[0].id,'U1');
+ assert.equal(form.sources[0].trackedRequest,true);
+ const offered=routed.contextReport;
+ assert.equal(offered.developmentRequirementSources[0].id,source);
+ assert.equal(form.sources[0].text.includes('2026-02-29'),true);
+ const shown=JSON.parse(routed[1].content[0].text).opportunities[0].behavior.inputSchema;
+ assert.deepEqual(shown.properties.ownerSourceIds.items.enum,['U1']);
+ assert(shown.required.includes('ownerSourceIds'));
+ assert(shown.properties.sample&&!shown.properties.matterId);
+ assert(!pluginDevelopmentInput.required.includes('ownerSourceIds'));
+ assert(pluginDevelopmentInput.properties.sample&&pluginDevelopmentInput.properties.matterId);
+ assert.deepEqual(task.checkpoint,initial);
+ assert(!JSON.stringify(offered).includes('2026-02-29'));
+ // A linked owner's words are evidence. The runtime must not invent a sample from them.
+ const noExample={...proposal.input,ownerSourceIds:['U1']};delete noExample.sample;
+ const empty=resolveBehaviorChoice(f.agent,task,{...proposal,input:noExample},offered);
+ assert.equal(empty.plan.input.sample,undefined);
+ const using=ids=>resolveBehaviorChoice(f.agent,task,{...proposal,input:{...proposal.input,sample:example,ownerSourceIds:ids}},offered);
+ const resolved=using(['U1']);
+ assert.deepEqual(resolved.plan.input.ownerSourceIds,[source]);assert.deepEqual(using([source]).plan.input,resolved.plan.input);
+ assert.deepEqual(resolved.normalizedFields,['flat-development-choice','ownerSourceIds']);
+ for(const ids of [[],['U2'],['U1',source],['U1','U1'],[source.slice(0,-1)+'zz']])assert.throws(()=>using(ids));
+ assert.throws(()=>resolveBehaviorChoice(f.agent,task,{...proposal,input:{...proposal.input,ownerSourceIds:['U1']}},{developmentRequirementSources:[{id:source,ref:'U1'},{id:'other',ref:'U1'}]}));
+ assert.deepEqual(resolveBehaviorChoice(f.agent,task,{opportunityId:op.opportunityId,plan:choice.plan}).plan,choice.plan);
+ assert.equal(resolveBehaviorChoice(f.agent,task,{decision:'wait',reason:'已提交申请'}).selected,null);
+ for(const bad of [
+  {...example,expectedJson:'false'},{...example,expected:null},{...example,expected:NaN},
+  {...example,input:{apiKey:'private'}},{...example,input:{text:'https://example.org'}},
+  {...example,input:{text:'x'.repeat(4300)}},{...example,input:'not an object'}
+ ])assert.throws(()=>resolveBehaviorChoice(f.agent,task,withSample(bad)),e=>e.validationDiagnostic?.reason==='invalid-development-sample');
+ for(const bad of [
+  {...proposal,approved:true},{...proposal,opportunityId:source},{...proposal,advanceIntentId:source},
+  {...proposal,plan:choice.plan},{...proposal,input:{...proposal.input,installApproved:true}},
+  {...proposal,input:{...proposal.input,ownerSourceIds:[12]}}
+ ])assert.throws(()=>resolveBehaviorChoice(f.agent,task,bad));
+ assert.throws(()=>resolveBehaviorChoice(f.agent,{checkpoint:{...task.checkpoint,opportunities:[{...op,eventIds:['e']}]}},proposal));
+});
+await test('A flat development choice cannot grant another action or modify a bound input',async f=>{
+ f.register();
+ const next=choiceOpportunity(f.f.behaviors.opportunities(f.agent,{}));
+ const [offered]=next.opportunities;
+ const proposal={opportunityId:offered.opportunityId,decision:'execute',question:offered.question,value:'整理',input:{value:'替换'}};
+ assert.throws(()=>resolveBehaviorChoice(f.agent,{checkpoint:next},proposal));
+ const fixed={...offered,behaviorInput:{value:'原文'}};
+ const task={checkpoint:{...next,opportunities:[fixed,{kind:'behavior',behaviorId:'propose-plugin-development',opportunityId:'other'}]}};
+ assert.throws(()=>resolveBehaviorChoice(f.agent,task,proposal),/BEHAVIOR_INPUT_CHANGED/);
+ const {input,question,...without}=proposal;
+ assert.deepEqual(resolveBehaviorChoice(f.agent,task,without).plan.input,fixed.behaviorInput);
+});
 await test('Selection schema diagnostics survive the journal, timeline and task-call export without the rejected input',async f=>{
   const {outputDiagnostic}=await import('../plugins/become-human/learning.mjs');
   const {brainTimeline}=await import('../plugins/become-human/timeline.mjs');
@@ -388,6 +498,11 @@ await test('Temporary model failures back off without pausing the session or rep
       calls++;
       if(mode==='wait')yield {type:'text-delta',text:JSON.stringify({decision:'wait',reason:'暂时没有需要推进的事情'})};
       if(mode==='network')throw new TypeError('fetch failed');
+      if(mode==='interrupted'){
+        yield {type:'reasoning-delta',text:'private reasoning'};
+        yield {type:'finish',reason:{kind:'error',failure:{code:'PI_AI_ERROR',message:'unexpected upstream rejection'}}};
+        return;
+      }
       if(mode==='auth'){yield {type:'finish',reason:{kind:'error',failure:{status:401}}};return;}
       yield {type:'usage',usage:{inputTokens:10,outputTokens:2}};
       yield {type:'finish',reason:{kind:'stop'}};
@@ -425,9 +540,18 @@ await test('Temporary model failures back off without pausing the session or rep
     f.j.put(f.id,'autonomyPaused',false);mode='wait';await run();
     assert.equal(calls,9);assert.equal(retry(),null);
     assert.deepEqual(states().map(r=>r.status),['failed','failed','failed','failed','failed','cancelled']);
+    // Some adapters can only report an untyped error after streaming reasoning.
+    f.j.put(f.id,'autonomyDeferrals',[]);f.f.autonomy.event(f.id,'fixture:interrupted','configuration',{});
+    mode='interrupted';await run();
+    assert.equal(calls,11);assert.equal(retry()?.consecutiveFailures,1);
+    assert.equal(f.j.value(f.id,'autonomyPaused',false),false);assert.equal(f.j.value(f.id,'autonomyError',null),null);
+    assert.equal(retry().code,'MODEL_EXECUTION_FAILED');assert.equal(retry().lane,'selection');
+    await run();assert.equal(calls,11);
+    expire();mode='wait';await run();assert.equal(calls,12);assert.equal(retry(),null);
+    assert.equal(f.j.get(f.id).desired,'running');
     // A fresh event must still surface credential problems as actionable.
     f.j.put(f.id,'autonomyDeferrals',[]);f.f.autonomy.event(f.id,'fixture:fresh','configuration',{});
-    mode='auth';await run();assert.equal(calls,10);
+    mode='auth';await run();assert.equal(calls,13);
     assert.equal(f.j.value(f.id,'autonomyPaused',false),true);
     assert.equal(retry(),null);
   }finally{f.j.safety.close();}

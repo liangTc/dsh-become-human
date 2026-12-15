@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 import {apply,managerStoreHome} from '../plugins/become-human-web/manager.mjs';
 import {resolveDshManifest,resolveDshEntry,webServiceEntry} from '../plugins/become-human-web/dsh-launch.mjs';
@@ -12,15 +13,19 @@ const temp=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'human-mana
 const home=path.join(temp,'home');
 const closed=[];
 try{
+ // Keep Web pinned to the installed Web CLI even when this test is run
+ // inside Electron. Exercise the packaged version for the Desktop anchor.
+ const webAnchor=createRequire(new URL('../plugins/become-human-web/manager.mjs',import.meta.url)).resolve('@deepseek-ai/dsh/package.json');
+ const desktopVersion=process.versions.electron?JSON.parse(await fs.readFile(resolveDshManifest(),'utf8')).version:'0.2.2-rc.3';
  const desktopAnchor=path.join(temp,'desktop-install','package.json');
  await fs.mkdir(path.dirname(desktopAnchor),{recursive:true});
- await fs.writeFile(desktopAnchor,JSON.stringify({name:'@deepseek-ai/dsh',version:'0.2.2-rc.3'}));
+ await fs.writeFile(desktopAnchor,JSON.stringify({name:'@deepseek-ai/dsh',version:desktopVersion}));
  async function mount(name){
   const routes=new Map(),im=[];
   const dir=name==='desktop'?path.join(temp,'desktop-project'):path.join(home,'profiles',name);
   await fs.mkdir(dir,{recursive:true});
   const ctx={
-   profileContext:{name,dir,home,installAnchor:name==='desktop'?desktopAnchor:resolveDshManifest()},
+   profileContext:{name,dir,home,installAnchor:name==='desktop'?desktopAnchor:webAnchor},
    connection:{fetch:{register(route){routes.set(route.path,route);}},authenticatedUrl:url=>url},
    webServer:{register(){},port:0},get(){},provide(){},
    plugin(_plugin,options){im.push(options.dshHome);},effect(factory){closed.push(factory());},
@@ -35,11 +40,11 @@ try{
  await fs.writeFile(path.join(directory,'cordis.patch.yml'),JSON.stringify([{id:'llm-pi-ai',config:{providers:{first:route('first-model'),second:route('second-model')}}},{id:'agent-default-model',config:{provider:'first',model:'first-model'}}]));
  await fs.writeFile(path.join(home,'.env'),'HUMAN_PROBE_KEY=synthetic-only\n');
  for(const [overrides,provider,model] of [[{},'first','first-model'],[{provider:'second'},'second','second-model'],[{model:'second-model'},'second','second-model']]){
-  const source=await readSourceModelConfiguration({sourceHome:home,sourceProfile:'web',sourceCwd:home,...overrides});
+  const source=await readSourceModelConfiguration({sourceHome:home,sourceInstallAnchor:webAnchor,sourceProfile:'web',sourceCwd:home,...overrides});
   assert.deepEqual(source.defaultRoute,{provider,model});
  }
  assert.equal(web.root,path.join(home,'become-human-manager'));
- for(const [profile,version,host] of [['web','0.2.0-rc.2',web],['desktop','0.2.2-rc.3',desktop]]){
+ for(const [profile,version,host] of [['web','0.2.0-rc.2',web],['desktop',desktopVersion,desktop]]){
   assert.equal(host.setup.environment.sourceProfile,profile);
   assert.equal(host.setup.environment.dsh,version);
   assert.equal(host.setup.environment.supported,true);
@@ -49,9 +54,9 @@ try{
  }
  assert.notEqual(web.root,desktop.root);
  await fs.access(path.join(web.root,'launch.json'));
- assert.equal(webServiceEntry(home,'web'),resolveDshEntry());
+ assert.equal(webServiceEntry(home,'web'),resolveDshEntry(webAnchor));
  await assert.rejects(fs.access(path.join(desktop.root,'launch.json')),{code:'ENOENT'});
- console.log('Web rc.2 and Desktop rc.3 setup, routes, data homes, leases and IM state passed under a shared synthetic DSH_HOME.');
+ console.log('Web rc.2 and Desktop '+desktopVersion+' setup, routes, data homes, leases and IM state passed under a shared synthetic DSH_HOME.');
 }finally{
  for(const close of closed.reverse())await close();
  await fs.rm(temp,{recursive:true,force:true});

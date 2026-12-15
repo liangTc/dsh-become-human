@@ -1,3 +1,4 @@
+import {topicAlternatives} from './recall-query.mjs';
 // Deterministic retrieval hints, not semantic inference or evidence of a fact.
 // Synonyms only widen a lookup; the stored wording and its source never change.
 const aliases=[
@@ -22,6 +23,7 @@ export function retrievalTerms(value,{expand=true,limit=40}={}){
   }
   const original=[...new Set(terms)].slice(0,limit),expanded=[];
   if(expand)for(const group of aliases)if(group.some(term=>contains(text,term)))expanded.push(...group.filter(term=>!original.includes(term)));
+  if(expand&&limit>=20)expanded.push(...topicAlternatives(text));
   // Keep room for both the original question and translated topic terms.
   return [...new Set([...original.slice(0,Math.max(8,limit-expanded.length)),...expanded,...original])].slice(0,limit);
 }

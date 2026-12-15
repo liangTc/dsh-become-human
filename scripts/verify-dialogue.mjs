@@ -505,6 +505,40 @@ await test('A malformed unit receipt cannot discard an explicitly quoted false t
  assert.equal(reviews,2);
  assert(!f.audits.some(([,kind])=>kind==='conversation-review-unavailable'));
 });
+await test('Wrapping an action as a reply never promotes it to a foreground command',async f=>{
+ const inputs=[f.owner('只说说你准备怎么做。')];
+ for(const body of [{board:{op:'create',input:{title:'不应创建'}}},{capability:{tool:'fixture',input:{}}}]){
+   let calls=0;
+   const result=await choiceDialogueRequest(async(_agent,_signal,o)=>{
+     const packet=JSON.parse(o.messages[1].content[0].text);
+     calls++;
+     if(calls===1)return {rid:randomUUID(),text:JSON.stringify({reply:JSON.stringify(body)})};
+     assert.equal(packet.dialogueRepair.validationDiagnostic.reason,'action-inside-reply');
+     return {rid:randomUUID(),text:'可以先讨论范围。'};
+   })(f.agent,new AbortController().signal,{lane:'foreground',admittedIds:inputs.map(v=>v.id),messages:f.messages(f.payload(inputs))});
+   assert.equal(result.text,'可以先讨论范围。');assert.equal(calls,2);
+ }
+});
+await test('Malformed review decisions name the protocol error and never expose model-supplied fields',()=>{
+ const good={decision:'accept',issues:[],unitChecks:[{id:'R1',purpose:'answer'}]};
+ const units=reviewReplyUnits('收到。');
+ for(const [value,reason] of [
+   [null,'review-object-required'],[{},'missing-review-decision'],
+   [{...good,decision:'unknown'},'invalid-review-decision'],
+   [{...good,privateKey:'sensitive-test'},'unexpected-review-fields'],
+   [{...good,issues:null},'review-issues-array-required'],
+   [{...good,decision:'revise'},'inconsistent-review-issues'],
+   [{...good,unitChecks:[{...good.unitChecks[0],decision:'revise'}]},'misplaced-review-verdict'],
+   [{...good,unitChecks:[{...good.unitChecks[0],issues:[]}]},'misplaced-review-verdict'],
+   [{...good,unitChecks:[]},'invalid-unit-count-or-duplicates']
+ ]){
+   assert.throws(()=>validateReview(JSON.stringify(value),'收到。',{units}),error=>{
+     assert.equal(error.message,'INVALID_CONVERSATION_REVIEW');
+     assert.deepEqual(error.validationDiagnostic,{field:'replyReview',reason});
+     return true;
+   });
+ }
+});
 await test('Review keeps all admitted speech and full current input without borrowed embodiment proof',f=>{
  const input=f.owner('这是本轮完整的问题'),data=f.payload([input],Array.from({length:20},(_,i)=>({id:String(i),role:'assistant',text:'x'.repeat(1000)}))),messages=reviewMessages(data,'当前草稿'),packet=JSON.parse(messages[1].content[0].text);assert.equal(packet.currentInput[0].text,input.content[0].text);assert.equal(packet.history.length,20);assert(packet.history.every(r=>r.text.length===1000&&!r.excerpt&&r.evidenceRole.includes('not-proof')));assert.equal(messages.contextReport.kind,'conversation-review');assert.equal(packet.persona.name,f.persona().profile.name);
 });
@@ -610,6 +644,10 @@ await test('Explicit verbatim requests pass only the copied interior to the exis
     [['逐字抄下引号中的两句话：'+wrapped],wrapped,text],
     [[literal+'「等一等——一起走。」'],'「等一等——一起走。」','等一等——一起走。'],
     [[literal+wrapped],text,text],
+    [['请给一个不带限制的标题。'],'海边的风。','海边的风。'],
+    [['先取个绰号。','换一个吧。'],'白昼。','白昼。'],
+    [['“雨又停了”的语气？'],'“雨又停了”','“雨又停了”'],
+    [['她说“青天”。'],'青天。','青天。'],
     [['请照抄，包括外面的引号：'+wrapped],wrapped,wrapped],
     [[literal+wrapped+' 请带上引号。'],wrapped,wrapped],
     [['她刚才说了：'+wrapped],wrapped,wrapped],

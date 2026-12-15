@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "0.7.3",
+  "version": "0.7.4",
   "status": "candidate",
   "targetChannel": "stable",
   "published": false,
@@ -42,8 +42,8 @@
     },
     {
       "path": ".github/workflows/handbook.yml",
-      "bytes": 1140,
-      "sha256": "d489def69a435e27e71ff03409d1c4dc62d24a9c2b3599b289c1fc6791779a30"
+      "bytes": 1367,
+      "sha256": "02d287304d6c05cd0a87da7ab2b671ed69b3cc5f46c98a3b0d97fbb60502cece"
     },
     {
       "path": ".gitignore",
@@ -52,13 +52,13 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 73563,
-      "sha256": "b4a927b8a2c19b094f2a72e5333eb6b4b375f7b9341ad31a9db5a70d979899cf"
+      "bytes": 74548,
+      "sha256": "18850bec2a6af7bd87ef69ebe6ecc72c72e105fa2e85daeec49f313c4061c40a"
     },
     {
       "path": "CONTRIBUTING.md",
-      "bytes": 4608,
-      "sha256": "50975046e25a1782c8e6d6c4962d370f09fad73832e50d0d6d82dceb501bf189"
+      "bytes": 4795,
+      "sha256": "cf7d4ab2d0d65f879f2dcb45f7f839fc62b6d7b8e90e22b79a8c27a9761fba55"
     },
     {
       "path": "LICENSE",
@@ -72,13 +72,13 @@
     },
     {
       "path": "README.en.md",
-      "bytes": 4109,
-      "sha256": "5fe407b8aa27ed525abe554db5a93cb16923798b2c7d0ff7af175cee956a5484"
+      "bytes": 4614,
+      "sha256": "77a09d4d8cdbb90017e7ac335409ef5d33a7047b7cdd3b90c0ac0fe104b8ec18"
     },
     {
       "path": "README.md",
-      "bytes": 3753,
-      "sha256": "ca7f5b7d84e952a35caf6551d802d4ae2042d65dd4d4f6bb18ab8f6e5171dff9"
+      "bytes": 4516,
+      "sha256": "f439edc6069848da465abd5854ae39e01f6fe0e3eb50a4ef06282243f8c0399e"
     },
     {
       "path": "SECURITY.md",
@@ -92,23 +92,23 @@
     },
     {
       "path": "docs/ARCHITECTURE.md",
-      "bytes": 18785,
-      "sha256": "6c4e436631d9429cfe7fe46ccaf45df537f2992e73f7d795cfa88e55cd8147a3"
+      "bytes": 18777,
+      "sha256": "d14b9bb55ddb462b2b8dbd3c2dad8b3d5f61bf149d285df06aef2fd2826f3a7a"
     },
     {
       "path": "docs/BEHAVIOR_API.md",
-      "bytes": 37853,
-      "sha256": "0f9da180e3055f08d18a45913dee63bbf8413e8902b721cc0ac0e532f9fd09b1"
+      "bytes": 37458,
+      "sha256": "dca7bed97842154e6cf9a514e7dbc826f99ab4f2636602950fab7be35e804838"
     },
     {
       "path": "docs/CHARACTER_BOARD.md",
-      "bytes": 12258,
-      "sha256": "cb9aa87aa9d5d59bd3ed33ea3ac3da8022126c1b092a815457e2adae58b8d209"
+      "bytes": 12526,
+      "sha256": "b39f5771b1ffa9c43726f8d8d433a2f567cb6677c79f73ae271354a813ecf589"
     },
     {
       "path": "docs/CONFIGURATION.md",
-      "bytes": 40416,
-      "sha256": "27eabd923e21c1571452a195a4fe1049911f90048cef1ccfc9f10fdfe33eb681"
+      "bytes": 42845,
+      "sha256": "3bba81229bc3ebbcf71f24d180e4a47b08ef3688bb8ccef6d267118f14d8a170"
     },
     {
       "path": "docs/CORE_DESIGN.md",
@@ -122,13 +122,13 @@
     },
     {
       "path": "docs/EXTENSION_PAGES.md",
-      "bytes": 6813,
-      "sha256": "dffa188e429cc398b8d23a7ec614cc291a8ef06770979fc59b09cd67ed79501a"
+      "bytes": 6798,
+      "sha256": "8c36397d5050af73cfbaed3c3fe167431a0fb99c012361c9d994738cb675f2a0"
     },
     {
       "path": "docs/INSTALLATION.md",
-      "bytes": 20116,
-      "sha256": "9559582f00e4521ca915c04ca3685ceb7963f4e3202ea32dc7ed0689c21c69de"
+      "bytes": 22383,
+      "sha256": "c99ee2e2eb64d1546a5dfa74bef3024b7a9b662abed5697f5f035a501aa994a0"
     },
     {
       "path": "docs/LEARNING_AND_CONVERSATION.md",
@@ -136,14 +136,24 @@
       "sha256": "70486f05aa36bc1cbef90e3f2ba365fbdd103ee28aa2fc7ea6b0e1fcee0e9740"
     },
     {
+      "path": "docs/LOCAL_EVALUATION.md",
+      "bytes": 6245,
+      "sha256": "85a36fbf4338426bcac9cd6badf2f458874f7343852f0d5258f36036f4093d56"
+    },
+    {
+      "path": "docs/PLUGIN_DEVELOPMENT.md",
+      "bytes": 13406,
+      "sha256": "d6fc7627f99ed1d013c66183bf1aefff75bf590be4862be7217540ae4b76e59c"
+    },
+    {
       "path": "docs/PLUGIN_LIFECYCLE.md",
-      "bytes": 8046,
-      "sha256": "b30b656bdb05d3be32f2cb357862ccf5b75352b4e5210f10d0d9da786f159ec9"
+      "bytes": 15186,
+      "sha256": "6ddf54c6a4c44931474236f90d6a28f27e453e3b8fcef23daa89cf02b1df2c74"
     },
     {
       "path": "docs/PLUGIN_SUBMISSION.md",
-      "bytes": 12681,
-      "sha256": "615dfcea8b08bcec4a09c8256b25448c4ad3ba8223473f28abc30248a1037d1f"
+      "bytes": 13626,
+      "sha256": "4f218f953f5c130b1915b2f18ddaa22e8093ccbfe48ecc26411112659f7716fb"
     },
     {
       "path": "docs/RELEASE_BETA38.md",
@@ -202,18 +212,33 @@
     },
     {
       "path": "docs/STABLE_RELEASE.md",
-      "bytes": 6006,
-      "sha256": "e26910838df7471daf78ba58348351b1dda4b4057fb181162b3fd2955564f6fb"
+      "bytes": 6381,
+      "sha256": "8e763f82ed840c2b1a2432aea22e0192c18351d146bb9d05f27f1949e4a348a3"
     },
     {
       "path": "docs/TESTING_STATUS.md",
-      "bytes": 351647,
-      "sha256": "e9d3e9b5ddc02eaf522faf992c95c05c3694e3fdc4c9f9d637cd67ecf8c174d8"
+      "bytes": 359914,
+      "sha256": "ffbdbac44fbf7936c0496bef20abaa5bc1d64036d48ae96fa9cc9aa62d98b2f1"
+    },
+    {
+      "path": "docs/UPGRADE_BACKLOG.md",
+      "bytes": 9140,
+      "sha256": "3b04d2bfb2be3e65b093d0c2e9a0ccc3c9f3d3323b28b2e930f913f92762ab8d"
+    },
+    {
+      "path": "docs/UPGRADE_LOG.md",
+      "bytes": 58688,
+      "sha256": "296316a3e886a4800794bb51e6a21e8cdb760eb26f40c61f5ea0cea8678c63c9"
+    },
+    {
+      "path": "docs/UPGRADE_PLAN.md",
+      "bytes": 37728,
+      "sha256": "2d2489916337f66255bf0fffeb0f6620f99f77e2443523a949f6d6e70c70ee55"
     },
     {
       "path": "docs/USAGE.md",
-      "bytes": 26698,
-      "sha256": "b3f7922981341bc9b4c643424bca4919650aa7801911e7173d3dce5cdbf8bf59"
+      "bytes": 31291,
+      "sha256": "742fc15f6dcb17d5703aa682b0c2a7a504560aabf1717a518223fda00301e4e5"
     },
     {
       "path": "docs/WORK_OBSERVATION.md",
@@ -271,14 +296,44 @@
       "sha256": "8bcad1c44555f30da40198f059634a9bb05ec01df6c7c1e2f2807db2b2705914"
     },
     {
+      "path": "docs/examples/human-checklist-tool/LICENSE",
+      "bytes": 11358,
+      "sha256": "c98ecc8ef79e7a1a14a0767e3321b681dd25f9307625724f2b299f5e75e99520"
+    },
+    {
+      "path": "docs/examples/human-checklist-tool/README.md",
+      "bytes": 1160,
+      "sha256": "0f6adbe09d9578b95b8c462e00853c8da72c6cc7f585d9ab551e9a23a4cba9b8"
+    },
+    {
+      "path": "docs/examples/human-checklist-tool/cordis.patch.yml",
+      "bytes": 94,
+      "sha256": "5a2daa79cae3cc170047e7121e74ab8091529310a95e6ab7c43e93a8247d7f88"
+    },
+    {
+      "path": "docs/examples/human-checklist-tool/index.mjs",
+      "bytes": 1206,
+      "sha256": "d0df01baa64ebe55c81e7878e487ac102f1fdfd2a1b6b26ac71ab0b56ce3a447"
+    },
+    {
+      "path": "docs/examples/human-checklist-tool/package.json",
+      "bytes": 447,
+      "sha256": "7b77d7453dca24e8fedef1064f9e67c3950c0ba7325788c3c51a97ef251795c0"
+    },
+    {
+      "path": "docs/examples/human-checklist-tool/test/checklist.test.mjs",
+      "bytes": 1309,
+      "sha256": "dc973a5c0fae99c09279ddb357b775bcd3f8fcd0a0a88d5625428f9046c10589"
+    },
+    {
       "path": "docs/examples/human-public-source-plugin/LICENSE",
       "bytes": 11358,
       "sha256": "c98ecc8ef79e7a1a14a0767e3321b681dd25f9307625724f2b299f5e75e99520"
     },
     {
       "path": "docs/examples/human-public-source-plugin/README.md",
-      "bytes": 3634,
-      "sha256": "ca279024cdfb6f989058b0a6857a914aa6347d6d66396d04f4790b6c819b7cde"
+      "bytes": 3591,
+      "sha256": "d40c999776770ecc2144cc01dd1f04d4f2b860636a029daebd18f462e169e297"
     },
     {
       "path": "docs/examples/human-public-source-plugin/cordis.patch.yml",
@@ -307,8 +362,8 @@
     },
     {
       "path": "docs/examples/human-pulse-example/README.md",
-      "bytes": 781,
-      "sha256": "d9c4ffb792cdbe1183f24b9729b2256cad53a93b64390d656bb2f58cc989e335"
+      "bytes": 2453,
+      "sha256": "3490174ca4d7baec1cb636e5301ee48a9101973488395a1fb309cad3cac1963f"
     },
     {
       "path": "docs/examples/human-pulse-example/cordis.patch.yml",
@@ -322,8 +377,13 @@
     },
     {
       "path": "docs/examples/human-pulse-example/package.json",
-      "bytes": 713,
-      "sha256": "ee1b39e29dad561babe9aedf991e743c2a4009f154a3ae69e09fc2e8865cf645"
+      "bytes": 794,
+      "sha256": "c5f465dbb04806032852d6c527a49300bbc3e80cf5c2da6571b6a4da2b990be7"
+    },
+    {
+      "path": "docs/examples/human-pulse-example/test/pulse.test.mjs",
+      "bytes": 2004,
+      "sha256": "7914f6862a215c9dcfa8fa1d5f37336388c65589260233b766bc6d911a4c86fd"
     },
     {
       "path": "docs/examples/human-signal-plugin/LICENSE",
@@ -357,43 +417,58 @@
     },
     {
       "path": "docs/handbook/behavior.html",
-      "bytes": 3081,
-      "sha256": "bf3705a3322990679ba0fb27d336bb252257f7fd07cc7651c3660fad54700054"
+      "bytes": 3202,
+      "sha256": "a6480cdd1a7d1c46c31b2b2d9ae1f74d6dcf0d117c44f2ba819222b315bd944e"
+    },
+    {
+      "path": "docs/handbook/checklist-receipt.png",
+      "bytes": 57947,
+      "sha256": "5447191ade99f9cfafa1a7e693e9a4d583ccbb5c6d9ad9188d6a7a93f5849884"
+    },
+    {
+      "path": "docs/handbook/development.html",
+      "bytes": 2290,
+      "sha256": "cf8d746e5d7a937510ac5de9f923fa71719f8305538eeabbdea82bf4ba7a1001"
     },
     {
       "path": "docs/handbook/index.html",
-      "bytes": 2788,
-      "sha256": "14d3222b4aba48cfc2ef8ec9cb11325781284a0e4e386b941894a8972cd23694"
+      "bytes": 3397,
+      "sha256": "f3f08a8d8feef3d38808fd4572363630a8460ba4d7e9995b0871a3b8d8b5d6b0"
     },
     {
       "path": "docs/handbook/lifecycle.html",
-      "bytes": 3644,
-      "sha256": "15bddfb26f0fa5cfbfebcd4b4fa0f75bde355295fbe259bb6bc8c9d7a91bd8d1"
+      "bytes": 3678,
+      "sha256": "1dd24999882cb4e0ca22039ce2e834e9141134fa31c45b4d77617ec9c9f48eb4"
     },
     {
       "path": "docs/handbook/pages.html",
-      "bytes": 3037,
-      "sha256": "bb3cc169614c5e4e8be69af786a78a598366c1fef118ad9243ed6e3900069aeb"
+      "bytes": 3154,
+      "sha256": "57acc3e843c47bf97b1109bac9a6658be192fef9dfceca531f6c3a1084f076f7"
     },
     {
       "path": "docs/handbook/start.html",
-      "bytes": 2965,
-      "sha256": "88dc3ac587a908cab5ac631bb49822e41ffe7df995b90e994fde46c2ea1578e5"
+      "bytes": 3193,
+      "sha256": "8ab2f530c69eed90478eb8c9d8e6b5259dc125f3938d901a48521fca419d88aa"
     },
     {
       "path": "docs/handbook/style.css",
-      "bytes": 4616,
-      "sha256": "a9bd5a6e66c9190e4aacab2a87aff90bbfe5890c50dbc83680e5319737fa56c6"
+      "bytes": 4702,
+      "sha256": "3a70b7ae3bbdca19387afd4763906afc1f6b3d829c1fc482cd23179e48f41d0e"
+    },
+    {
+      "path": "docs/handbook/tools.html",
+      "bytes": 4750,
+      "sha256": "bf2abd58b2522fb5bac558a9a6c92def372c7cf6a162e807d0a19a362d229456"
     },
     {
       "path": "docs/handbook/verify.html",
-      "bytes": 3110,
-      "sha256": "dd48c2fa81452d419d25572149a133928e3e90bd83fd652d8618c93fa7875290"
+      "bytes": 4902,
+      "sha256": "694a18ac83fe1e2b623351d6be3f213f402c17c28b01851d11172614859a4719"
     },
     {
       "path": "package.json",
       "bytes": 1153,
-      "sha256": "2b6e2622209c28d09b0ad355ee1d47cc3c73693dfc4c340fed5641ffb0d4e297"
+      "sha256": "a02eac5f6db4be7138d5e87fde16b4255040d716cfca0b94f8dc62fdf44f1ccc"
     },
     {
       "path": "plugins/become-human-web/LICENSE",
@@ -407,8 +482,8 @@
     },
     {
       "path": "plugins/become-human-web/README.md",
-      "bytes": 3585,
-      "sha256": "f812846e0e986b837876f3a9ac7a47687bdfb95e70817f58d2b28d8eb4f35be0"
+      "bytes": 3922,
+      "sha256": "f1db650daac10c3dbca544148ae0a50986d235967e5552d269702a2c64dad5cc"
     },
     {
       "path": "plugins/become-human-web/THIRD_PARTY_NOTICES.md",
@@ -432,8 +507,8 @@
     },
     {
       "path": "plugins/become-human-web/build.mjs",
-      "bytes": 4248,
-      "sha256": "bdbd2525fa4a2265ffdf75da6756703fadd9d21adb87964594eaf16488990dce"
+      "bytes": 4336,
+      "sha256": "ee33188fb1e126c8efff4517690ebba58a8053e464ccaf3ec4f7f0c492ab058e"
     },
     {
       "path": "plugins/become-human-web/configuration-save.mjs",
@@ -481,14 +556,19 @@
       "sha256": "295c3d06f6e3e8d0e63e1b1df7bd14fa69ec5f3763de1fe1c7e7a1f6eac3cccf"
     },
     {
+      "path": "plugins/become-human-web/extension-upgrade.mjs",
+      "bytes": 10144,
+      "sha256": "c7da0becca201fca761e5153a5746faa5541ca829d09592551f3ee60f339333d"
+    },
+    {
       "path": "plugins/become-human-web/extension-worker.mjs",
       "bytes": 279,
       "sha256": "7753612c7cf833d73ba05e120c65e73e0fec3a2c30e8dd2c85d718a419440bfe"
     },
     {
       "path": "plugins/become-human-web/extensions.mjs",
-      "bytes": 28195,
-      "sha256": "5cc9e66b5b0f4c0025d7caeda5728f8587a6415fd7206122bf31fbe68d3ec0a7"
+      "bytes": 33501,
+      "sha256": "590825430c8d264a794fcd338ae01f4199269818622f2350355202cbedb28736"
     },
     {
       "path": "plugins/become-human-web/goal-submission.mjs",
@@ -497,8 +577,8 @@
     },
     {
       "path": "plugins/become-human-web/host-capabilities.mjs",
-      "bytes": 37133,
-      "sha256": "d53a9eff5b8811ef206598778a5b8997af0cf14018e51d1dd171f27a1f691384"
+      "bytes": 39471,
+      "sha256": "387bc2fe9c85b6335860ce4191495512b955d4160de09c56784f46dfcd26a1a8"
     },
     {
       "path": "plugins/become-human-web/human-update-runtime.mjs",
@@ -528,7 +608,7 @@
     {
       "path": "plugins/become-human-web/im/BUILD-MANIFEST.json",
       "bytes": 60367,
-      "sha256": "159a19c2ef361619ccd7cfbff39f07430fe5c65011c1cae985a6b78bac88ed87"
+      "sha256": "fe652a4d7864584eb3ca2ab1bd7e7c292465fa34550de931038f9bcbd752d231"
     },
     {
       "path": "plugins/become-human-web/im/LICENSE",
@@ -563,7 +643,7 @@
     {
       "path": "plugins/become-human-web/im/licenses/BUNDLED-DEPENDENCIES.json",
       "bytes": 18064,
-      "sha256": "46935b0c2d61746f535a0c6dc7b64f44ae3ba7ff4b75e477bf6ca6bacf944ae0"
+      "sha256": "3d4641cfe74cb8627e939cf7146695e15a4b1eaee0b95643209101f145e8a29f"
     },
     {
       "path": "plugins/become-human-web/im/licenses/BUNDLED-DEPENDENCIES.txt",
@@ -912,8 +992,8 @@
     },
     {
       "path": "plugins/become-human-web/im/plugin-src/client/delivery-settings.js",
-      "bytes": 34248,
-      "sha256": "7622a14c1b0b205d5e86be26831c7a7ef927ca4813d617f1da0ece434b4cc5d9"
+      "bytes": 34269,
+      "sha256": "ad04754ffb4ef22286eeb53dc1b5a9de49f22bd7ca3e6fe389bf8db8883c2a4f"
     },
     {
       "path": "plugins/become-human-web/im/plugin-src/client/global-settings.js",
@@ -2592,8 +2672,8 @@
     },
     {
       "path": "plugins/become-human-web/manager.mjs",
-      "bytes": 24277,
-      "sha256": "7926e62fe131ad0a170e9bf1565a7a8b01c748c1faf76699d8e42c1e638b191f"
+      "bytes": 25929,
+      "sha256": "acd7b19363445e087fdb9ffeb04fff9821157c9a3fcf267cb62412a005200826"
     },
     {
       "path": "plugins/become-human-web/model-alerts.mjs",
@@ -2601,9 +2681,14 @@
       "sha256": "5610e3cd2537c73ca0e2689e8d1e5bcc628f46567743399a35366ba8ba9ee932"
     },
     {
+      "path": "plugins/become-human-web/model-source-sync.mjs",
+      "bytes": 6590,
+      "sha256": "89bac9f09bba50fdd423c8248e1abfdfc407d5815a94665caf8cdfdd7da1f596"
+    },
+    {
       "path": "plugins/become-human-web/native-actions.tsx",
-      "bytes": 11560,
-      "sha256": "d079df715b821a64c52b0d715a9d099f7d1cfe6b0f735917a5039d75d412bce5"
+      "bytes": 8534,
+      "sha256": "f456627418f92e151454a5b8e9d9d8978bddcfb9922d44f60bfdbc9414755d30"
     },
     {
       "path": "plugins/become-human-web/native-activity.css",
@@ -2622,8 +2707,8 @@
     },
     {
       "path": "plugins/become-human-web/native-capability-settings.tsx",
-      "bytes": 11155,
-      "sha256": "b4d6fb29efd08269b6da86e8b7f8ee76c830b9964e76ec69ef204e0e3619a466"
+      "bytes": 11003,
+      "sha256": "b570a650e1b3598debee6b8506b3dde5f20712dd1f71c239d442233512e0ef4e"
     },
     {
       "path": "plugins/become-human-web/native-character-board.tsx",
@@ -2632,13 +2717,13 @@
     },
     {
       "path": "plugins/become-human-web/native-chat.tsx",
-      "bytes": 15931,
-      "sha256": "4297b669917afe261c80a9b6f657b005decfebd121e9a6e7d0aca835c05d3493"
+      "bytes": 16350,
+      "sha256": "be1c4615245b138ccadbb1eb97c3fe7efae4ffea996781ed6929050e3a56a89e"
     },
     {
       "path": "plugins/become-human-web/native-client.tsx",
-      "bytes": 89075,
-      "sha256": "50c91fe5ba10a9ee764d0246e6937c6d614adf72569eaffa8f9008dec00eecad"
+      "bytes": 93350,
+      "sha256": "e4bf2f7bc584843a1e9c3f0396394daf81d0f7ff6dffd0f3f25750e6a83fa6da"
     },
     {
       "path": "plugins/become-human-web/native-context.tsx",
@@ -2652,13 +2737,13 @@
     },
     {
       "path": "plugins/become-human-web/native-detail.tsx",
-      "bytes": 1661,
-      "sha256": "46e561c343c065400ac803fd5398075d5105092baac2aba8b4f74da38d049155"
+      "bytes": 2121,
+      "sha256": "4bebb00112bceaaded8b47b8bbbe32d26ff825ea6248f6d1e8b214c75d3c574c"
     },
     {
       "path": "plugins/become-human-web/native-development.tsx",
-      "bytes": 19624,
-      "sha256": "5f4480e1ad588dde76361910a2dbca38b3b7cd442c054a8a77b8e44a5ad49302"
+      "bytes": 20120,
+      "sha256": "412e5d0f02c53d363ba6bc8df24a48204bb60fb6a941476fa08332e09c6c2529"
     },
     {
       "path": "plugins/become-human-web/native-disclosure.tsx",
@@ -2667,8 +2752,8 @@
     },
     {
       "path": "plugins/become-human-web/native-events.tsx",
-      "bytes": 15844,
-      "sha256": "cb2fe8b0e1507e2f239e610af558e7c31a6a92a51802362c52593c950d715bb2"
+      "bytes": 15925,
+      "sha256": "08df3acee6b8d3aa2f0f11b0d4dbf74bafec10b2feb1e3deedc17dbb27bf88af"
     },
     {
       "path": "plugins/become-human-web/native-extension-pages.tsx",
@@ -2682,8 +2767,8 @@
     },
     {
       "path": "plugins/become-human-web/native-goals.tsx",
-      "bytes": 27022,
-      "sha256": "2d097be38dd4d7fdaa5a8027ca9c4ebbd4039f7728daee31ee0b5f9603a7ba2c"
+      "bytes": 27966,
+      "sha256": "a810ae5ecba25d3729b295902275297229817c2998e6234bac9d038ac61a042f"
     },
     {
       "path": "plugins/become-human-web/native-management.css",
@@ -2692,8 +2777,8 @@
     },
     {
       "path": "plugins/become-human-web/native-mcp-settings.tsx",
-      "bytes": 11250,
-      "sha256": "78cb9b8b203091589e413549c79558828adc903b0167e169b153e991ace9fd83"
+      "bytes": 11209,
+      "sha256": "ce9bde1c70d2a94733538a154d716821a0e272af2ba896bc6de3517a1d426cb6"
     },
     {
       "path": "plugins/become-human-web/native-model-alert.tsx",
@@ -2722,13 +2807,18 @@
     },
     {
       "path": "plugins/become-human-web/native-onboarding.tsx",
-      "bytes": 15110,
-      "sha256": "f0645fcf7b8ef3ced2d8be9cb1a8b8946240c408a59dc7dbef5797016334be49"
+      "bytes": 19573,
+      "sha256": "8065df2a6d0a17c5cbf1f253869349b4ebd407eee0f205d85f8816cbafe217e1"
+    },
+    {
+      "path": "plugins/become-human-web/native-person-speech.tsx",
+      "bytes": 6770,
+      "sha256": "7b67c7503886cd435ce7ef8470b31a33529243d8f3910cd17ceef174c60d6556"
     },
     {
       "path": "plugins/become-human-web/native-plugin-development.tsx",
-      "bytes": 15289,
-      "sha256": "bbde18533e5e28e273d7377d2710b727e4c98d678bbd1bcf79d899735a77c9eb"
+      "bytes": 19430,
+      "sha256": "bbc5a53e05dc03de28389c443e772c57f79f12e7b2b41a456ed6bb58cd690b85"
     },
     {
       "path": "plugins/become-human-web/native-presets.tsx",
@@ -2744,6 +2834,11 @@
       "path": "plugins/become-human-web/native-react-page.tsx",
       "bytes": 6949,
       "sha256": "3cc7ed58acef62440cdc21ebb079c99d8540967e45c124eeef52b0609c2605c6"
+    },
+    {
+      "path": "plugins/become-human-web/native-recall-feedback.tsx",
+      "bytes": 6825,
+      "sha256": "54d972fd225f46c39fdd849ce02801b5fa111baa24c60c8ebc0407ade4c14dad"
     },
     {
       "path": "plugins/become-human-web/native-records.tsx",
@@ -2767,13 +2862,13 @@
     },
     {
       "path": "plugins/become-human-web/native-shell.tsx",
-      "bytes": 11687,
-      "sha256": "9fcd0bb89eed9bf0410254b7cbc816d330f1f8ad5d0285c23ceefb7ee3ce4649"
+      "bytes": 12076,
+      "sha256": "43e9dabc6c518a268439d5fd6e8722019253f2881241f071033e99beefa0eeae"
     },
     {
       "path": "plugins/become-human-web/native-social.tsx",
-      "bytes": 3183,
-      "sha256": "3540ce78cc7918d3be6b016a0f2ab0878e4dc3dd6dbd15323052304f638437f5"
+      "bytes": 3243,
+      "sha256": "7c02a4509ff07577a1dca45eab266592ded746dc2c396c1ce763f8131fa84a5e"
     },
     {
       "path": "plugins/become-human-web/native-source-config.tsx",
@@ -2787,28 +2882,28 @@
     },
     {
       "path": "plugins/become-human-web/native-task-board.tsx",
-      "bytes": 21444,
-      "sha256": "281dba3edb40f865d307022bdc4eb6ebe721083ca90166ff114217d2e843c125"
+      "bytes": 20936,
+      "sha256": "17f341c21984cd85df402f40412d768b6d48a4f442c51837b572ca6396d12559"
     },
     {
       "path": "plugins/become-human-web/native-task-detail.tsx",
-      "bytes": 8091,
-      "sha256": "4f82cfc527bff7bdc1f27360da54d06fc1a3c80d11f85962ef7cabfa24a0013c"
+      "bytes": 8230,
+      "sha256": "1545ea5ef66c2d8733c0eab881c6add9c807f658a476c02e920306f640d77db4"
     },
     {
       "path": "plugins/become-human-web/native-theme.css",
-      "bytes": 39493,
-      "sha256": "b14639163569b5274fafc86d0fad17a0fb3b18e17a82cd635f360024f7edec0e"
+      "bytes": 42468,
+      "sha256": "cedc6622eb49a9e9886383d4c8703119468c410be33990545b6a91f330b5085c"
     },
     {
       "path": "plugins/become-human-web/native-timeline.tsx",
-      "bytes": 13324,
-      "sha256": "7a56434be835a4b6a9b7c7a3fd34849379b5745418ea70b292998161d8740402"
+      "bytes": 13412,
+      "sha256": "9430c4010525d36e16f6f54cd826f5a16c58927d19ce6af7d995da19b7e997f8"
     },
     {
       "path": "plugins/become-human-web/native-tools.tsx",
-      "bytes": 20418,
-      "sha256": "b6d90a998fed5309aa1aa2c638ec9dbdce5ae359c63b9e61c1bf8066a149d861"
+      "bytes": 13459,
+      "sha256": "bfc56d33901750299c44071ad13869db78f39256c42e664e7e4c4d4dbf57bd25"
     },
     {
       "path": "plugins/become-human-web/native-update.tsx",
@@ -2827,8 +2922,8 @@
     },
     {
       "path": "plugins/become-human-web/native-work-observation.tsx",
-      "bytes": 21008,
-      "sha256": "02e8151856c89aa797a4f8e3bb5e447d68cb1646a0b76aad77895efe9383eb2c"
+      "bytes": 20993,
+      "sha256": "794f44afd706062d0423929ed97df11612e5e5a5a441003da668aacf45f210ba"
     },
     {
       "path": "plugins/become-human-web/native.css",
@@ -2842,8 +2937,8 @@
     },
     {
       "path": "plugins/become-human-web/onboarding.mjs",
-      "bytes": 17043,
-      "sha256": "b67d06b5c4a2f1d29bb1e172f198f278b37434aa60db564624c3c288419e534a"
+      "bytes": 17304,
+      "sha256": "4b678be2f8aebd4386cc930cfe0181274f4d7e4283db2cbac6c20bc29f9c172b"
     },
     {
       "path": "plugins/become-human-web/operations-log.mjs",
@@ -2852,23 +2947,23 @@
     },
     {
       "path": "plugins/become-human-web/package-lock.json",
-      "bytes": 460413,
-      "sha256": "a0a8f924d836c6e18ddd3376dcb3b91b57647f48bdfcc71bf59ebd2ebc5f9d50"
+      "bytes": 460558,
+      "sha256": "5db1b47808a1ed04d4e186ea97c001461aa0432b23130f0ab05a8d45ce5288de"
     },
     {
       "path": "plugins/become-human-web/package.json",
-      "bytes": 7786,
-      "sha256": "a01334b85ab302773bf7d5b0c6ef90bdcdbcf43441671da7664d18f620bd7a78"
+      "bytes": 8032,
+      "sha256": "57477950fecaf0c4d025085701c745ae54e4c6f1c294e60578f8a4a4f6932d70"
     },
     {
       "path": "plugins/become-human-web/plugin-development-bootstrap.mjs",
-      "bytes": 835,
-      "sha256": "0a55359d0299c57aa50b0c8a0fd6b79eeb36a79c80f882038391633597cf7427"
+      "bytes": 1292,
+      "sha256": "989d1ad6e2b7d015193d514dfa3cdf024308ec29d677e439a9f30de3f623786f"
     },
     {
       "path": "plugins/become-human-web/plugin-development-conformance.mjs",
-      "bytes": 7338,
-      "sha256": "714cf1a3d16cb2044dc80ce98397e205d5b1e7121e0b8ab7ca8db780301e6e28"
+      "bytes": 7842,
+      "sha256": "488e08982a80c5892816daa3b0b0f53bd1c928b50ea5b7f5e76ae37b770caea5"
     },
     {
       "path": "plugins/become-human-web/plugin-development-limits.mjs",
@@ -2877,13 +2972,13 @@
     },
     {
       "path": "plugins/become-human-web/plugin-development-verifier.mjs",
-      "bytes": 4146,
-      "sha256": "62006d775c478de449d130ae4965fee9d165fbd74fab9b2b8e8d72cbac60f952"
+      "bytes": 4245,
+      "sha256": "adcba76b64a0ea27a5ae8a2aa3d8a484d72efcbf65d136a6d5eb3f6476c41991"
     },
     {
       "path": "plugins/become-human-web/plugin-development.mjs",
-      "bytes": 32127,
-      "sha256": "ab4535cc5045c67ec47d4461c6f9ab0bc83219c924ec150274dd4a49260bedc2"
+      "bytes": 38080,
+      "sha256": "3f2da7f0f6b4e303a9fb647b63f4418a4842d6240154b1cef82d94ef6ee6e67d"
     },
     {
       "path": "plugins/become-human-web/record-presentation.mjs",
@@ -2891,19 +2986,9 @@
       "sha256": "983b6e7c528f4028800bfd8d3199a0a209615f894c3d233a6bc96441a2275cac"
     },
     {
-      "path": "plugins/become-human-web/remote-client.js",
-      "bytes": 3062,
-      "sha256": "93949d8074956b4b70fd9c4a4f044f22c202e2e76f8ead89033ad2f6927ed4b7"
-    },
-    {
-      "path": "plugins/become-human-web/remote-panel.html",
-      "bytes": 1225,
-      "sha256": "09dcec75d9f4d60c3bf6684c67d35606e3f49d907e65ab787a17bf257838d1c4"
-    },
-    {
       "path": "plugins/become-human-web/remote.mjs",
-      "bytes": 32642,
-      "sha256": "14a4651a00591fc50db1f7790d617c2333ec52f111c04c5e6b026659487a1ce7"
+      "bytes": 33641,
+      "sha256": "c31b6de66e316642f52f1044f1146d434bae2248a20342170268cf18c1595dd9"
     },
     {
       "path": "plugins/become-human-web/runtime-profile.mjs",
@@ -2932,18 +3017,18 @@
     },
     {
       "path": "plugins/become-human-web/source-credentials.mjs",
-      "bytes": 4433,
-      "sha256": "ad2b0c58f8d819e826968513e4f7d549ba7d4ffba3c2a7a450c13951c74caa49"
+      "bytes": 5192,
+      "sha256": "47be52e99156a24d996b1548c54e1d6205ad98f72dea1530f54b18869dc76102"
     },
     {
       "path": "plugins/become-human-web/source-models.mjs",
-      "bytes": 10615,
-      "sha256": "80817fb542302321cdbbbf9135d2f2100bb2ae70b4dfbd0489abcca8852181e0"
+      "bytes": 17703,
+      "sha256": "179c165cfca6b4038d06d2575cd890c84fb10ece466371ad4a777713f56f1b3f"
     },
     {
       "path": "plugins/become-human-web/supervisor.mjs",
-      "bytes": 23461,
-      "sha256": "0340ab249e6ee33b2a9615db08c769fb4081df24acde689a55876c89811f25fb"
+      "bytes": 24041,
+      "sha256": "5e88f28944174b0ced32a466c11cc1d66ab83453ec6b37eec1436c7e02e8e6ec"
     },
     {
       "path": "plugins/become-human-web/telegram.mjs",
@@ -2962,8 +3047,8 @@
     },
     {
       "path": "plugins/become-human-web/worker-request.mjs",
-      "bytes": 2248,
-      "sha256": "aa428305e13da2580ffea7340e722a321afb9d6f0fadb61d8f111bff306a7201"
+      "bytes": 2501,
+      "sha256": "ae5b4ba75034b8430d74545aa03edc5e6691638602d352d3f9f216feb113058f"
     },
     {
       "path": "plugins/become-human-web/worker.mjs",
@@ -2992,8 +3077,8 @@
     },
     {
       "path": "plugins/become-human/action-loop.mjs",
-      "bytes": 6173,
-      "sha256": "e20c3aa857b2c04ad00119cdccc3ebe7d0c8062eba4d08a8c328cd50a7b298c0"
+      "bytes": 6043,
+      "sha256": "6a230d2a5f8de13dc7b10c22a2bffd5ed4b87da109cd14f44f8cf063689e3fdd"
     },
     {
       "path": "plugins/become-human/actions-files.mjs",
@@ -3002,8 +3087,8 @@
     },
     {
       "path": "plugins/become-human/actions.mjs",
-      "bytes": 30033,
-      "sha256": "15a602f58cd1ea70be15fb379a34d6a78d2746e30770d15729d6e63934353fcf"
+      "bytes": 30178,
+      "sha256": "add3fa2a9c28b06c37c3955ae666dc6f2477c1fc8ae4712e3daac9b685c9979e"
     },
     {
       "path": "plugins/become-human/activity-feedback.mjs",
@@ -3027,13 +3112,13 @@
     },
     {
       "path": "plugins/become-human/autonomy-opportunities.mjs",
-      "bytes": 7893,
-      "sha256": "b87f6a394566ea951fa81ca715d36192cad4be13e6079e1bba4d08541226e9e8"
+      "bytes": 8054,
+      "sha256": "ac627c0c88ccd103fb29c679590ddd8f23ad6b2261b86054541ae2c9c587fcce"
     },
     {
       "path": "plugins/become-human/autonomy-store.mjs",
-      "bytes": 36364,
-      "sha256": "99ae8537f05819999fd46bb53ad2cdb2651a66a7f8d4654f8a20c1921e666c71"
+      "bytes": 36427,
+      "sha256": "515e4a16943a153cf3613e2f65302b126cf0a24cf36ac2d614e118c5c1392a90"
     },
     {
       "path": "plugins/become-human/autonomy-workflows.mjs",
@@ -3042,8 +3127,33 @@
     },
     {
       "path": "plugins/become-human/autonomy.mjs",
-      "bytes": 33360,
-      "sha256": "6d6ddd005edd12422124aa9b2e5df49302afc38db386a5f681de0909fcba60d9"
+      "bytes": 34416,
+      "sha256": "c4f3880576a73a830a2629fb8093a91de53fcbc0a47321fc41e2dbc1fea54b94"
+    },
+    {
+      "path": "plugins/become-human/behavior-packs/calculation/LICENSE",
+      "bytes": 11358,
+      "sha256": "c98ecc8ef79e7a1a14a0767e3321b681dd25f9307625724f2b299f5e75e99520"
+    },
+    {
+      "path": "plugins/become-human/behavior-packs/calculation/README.md",
+      "bytes": 613,
+      "sha256": "dfe258c2aa690fc81b524d5f90e933d450006df229eb53890552ca252a509684"
+    },
+    {
+      "path": "plugins/become-human/behavior-packs/calculation/cordis.patch.yml",
+      "bytes": 82,
+      "sha256": "e8e9ea6d617b87ce8939aacd24e884efd5186e86d7bd69c938f0601ac0a78dd9"
+    },
+    {
+      "path": "plugins/become-human/behavior-packs/calculation/index.mjs",
+      "bytes": 3879,
+      "sha256": "a79ceeb23b66251f5ba0bd1120711a9937d395b974bb9274b1b8a7dad97cff63"
+    },
+    {
+      "path": "plugins/become-human/behavior-packs/calculation/package.json",
+      "bytes": 400,
+      "sha256": "71dc9c3ee9557d0a91517ea1dbeeeb7ac9f5feb8730486455ca5d7a401b9f292"
     },
     {
       "path": "plugins/become-human/behavior-packs/experience/LICENSE",
@@ -3192,8 +3302,8 @@
     },
     {
       "path": "plugins/become-human/behavior-selection.mjs",
-      "bytes": 23379,
-      "sha256": "fef1cf4ecb39252800b3b951f1b971005378e4b64040a916a6be33044e228fb1"
+      "bytes": 31045,
+      "sha256": "7e4f96799e0400462df51cc055de85535a606063fc5ddd7fc0cca12be492d55c"
     },
     {
       "path": "plugins/become-human/behavior-workflow.mjs",
@@ -3221,24 +3331,24 @@
       "sha256": "9c428eb06562dfa0e501f1e6976a2fd03eabbc9c339156a9ff7f6c054d4e2bda"
     },
     {
-      "path": "plugins/become-human/capability-calculation.mjs",
-      "bytes": 3462,
-      "sha256": "87a20738bb1f372d4f277c8b458115f003ccf18ed668f24ac5a979e6e057c44c"
-    },
-    {
       "path": "plugins/become-human/capability-custom-mcp.mjs",
       "bytes": 12992,
       "sha256": "59eaee1bd78c3a5e5205eea976ca6558f5a16de894547d1ec4309147076fac72"
     },
     {
       "path": "plugins/become-human/capability-dialogue.mjs",
-      "bytes": 49020,
-      "sha256": "f7010dd15968d125b7c0c5b571080acd28dc6d1952c9fca982312be4bdf2c0b8"
+      "bytes": 50132,
+      "sha256": "754d6ef8be94b5651eda5fc621bb7ca416c79c7539243ac58021951f8a63013a"
     },
     {
       "path": "plugins/become-human/capability-discovery.mjs",
-      "bytes": 1359,
-      "sha256": "8aabd150d8df8cf706104f91d7f6dd1ac6b60ebf7ea4be33a06cf9e4a6078a3a"
+      "bytes": 2419,
+      "sha256": "0c594c57dc3a6fa4bf0ce43bddc36f358c927fadf5c82527433058610e34a674"
+    },
+    {
+      "path": "plugins/become-human/capability-focus.mjs",
+      "bytes": 4888,
+      "sha256": "40ccd7d66bf394e9bad1a0e29c943505dfe6317dab25dd1f30b4e5b2198cfe65"
     },
     {
       "path": "plugins/become-human/capability-mcp-config.mjs",
@@ -3253,7 +3363,7 @@
     {
       "path": "plugins/become-human/capability-organizer.mjs",
       "bytes": 15082,
-      "sha256": "7628ff9d05b78e8194fc1cbe6b6aab2a4b23aa6883893aa030a9d26731335169"
+      "sha256": "10355a603818de6ae5016f95c06a58d6ebb114a8d1d3b0a5819cdb2781303451"
     },
     {
       "path": "plugins/become-human/capability-parent.mjs",
@@ -3262,8 +3372,8 @@
     },
     {
       "path": "plugins/become-human/capability-plugin-development.mjs",
-      "bytes": 7187,
-      "sha256": "60d6d4f09c5dac75ea9c36dab1683c59b95bcedb6ee970c20e85256508b5faff"
+      "bytes": 7869,
+      "sha256": "86d0c2aa098d466d6ac95db65a61b9a102ab054ae7f79879695f4f83de873082"
     },
     {
       "path": "plugins/become-human/capability-policy.mjs",
@@ -3272,8 +3382,8 @@
     },
     {
       "path": "plugins/become-human/capability-report.mjs",
-      "bytes": 5578,
-      "sha256": "fd8e69357d0c7c8a33780d324abc7345f8c075fac7699a8efcb4bc954925ffcf"
+      "bytes": 5812,
+      "sha256": "9a70c5dca73f5a753d016a65fe4f50c1fc6c1a68c7388c8cb187c05b76de4fe6"
     },
     {
       "path": "plugins/become-human/capability-schema.mjs",
@@ -3282,33 +3392,28 @@
     },
     {
       "path": "plugins/become-human/choice-dialogue.mjs",
-      "bytes": 26857,
-      "sha256": "0e9d05ebad4421862fd8a31301d4268cf0b7ac408ded2de698e7beaf32d0db31"
-    },
-    {
-      "path": "plugins/become-human/client.js",
-      "bytes": 22569,
-      "sha256": "a4323845df75010fc161a74d4fde6d8bfe7b7d4cf11164bc7e585c50550b6746"
+      "bytes": 28154,
+      "sha256": "0d1d28774c6b2dda40bf155e30329e0eec79398a62bba41908edb59556c9450d"
     },
     {
       "path": "plugins/become-human/cognition-dialogue.mjs",
-      "bytes": 11327,
-      "sha256": "d0c633a99eac6d8c86b04e3cd016043c76cc49936b916e25dd44f69db030d540"
+      "bytes": 11600,
+      "sha256": "c0daf009b2a3c1dc323d169cff8d6030502cb3ccf1ff07b49b9e68c756be5f2e"
     },
     {
       "path": "plugins/become-human/cognition-runtime.mjs",
-      "bytes": 15336,
-      "sha256": "6cee3e71d1f4fe1d6556db62a1ac95158755ad5ece32bcc985d719a201e01686"
+      "bytes": 15542,
+      "sha256": "7232c7a108b66f817084c8107f5ce5866c4704354b8252d2d4e0fb57ae4d25c3"
     },
     {
       "path": "plugins/become-human/cognition.mjs",
-      "bytes": 63451,
-      "sha256": "17d5afedf5d16a441976f9adb5bd247cf33cb0241614f359649f71e134bcfb12"
+      "bytes": 63576,
+      "sha256": "265a91e2a40207c0f00104f5500847d31056b653e7be01667fb0e843c4e319ac"
     },
     {
       "path": "plugins/become-human/contact-grounding.mjs",
-      "bytes": 13712,
-      "sha256": "65a2e8b649a5275799ecb1230c9fc2f74e69b4eee69603cc300fd9432b8348c7"
+      "bytes": 13903,
+      "sha256": "3132763e93b34e0693b306acad53923a0ab7b00213bc201b799b56360178c7b8"
     },
     {
       "path": "plugins/become-human/contact-opportunities.mjs",
@@ -3317,18 +3422,18 @@
     },
     {
       "path": "plugins/become-human/contact-workflow.mjs",
-      "bytes": 5659,
-      "sha256": "0be4c5adf0cf412dd4fa24d478b3bd048a20f6472fdaa586396578418e25e40f"
+      "bytes": 5979,
+      "sha256": "05b64ee549ba1a6108867c82d9906a39390faac922ab77ae18139ec5bf675cc9"
     },
     {
       "path": "plugins/become-human/context.mjs",
-      "bytes": 34809,
-      "sha256": "f5f48c6a3e961d2a4d058daab72914fff0fc7ab938a6b375c83692df3d5a67a8"
+      "bytes": 38578,
+      "sha256": "e689674d41a90533102f8283d89d58698317ffde6b639abda234bf9ea173dce0"
     },
     {
       "path": "plugins/become-human/conversation-recall.mjs",
-      "bytes": 10528,
-      "sha256": "f1ad997a09aff1e2cafafb5987f2e4621427eaf274c80c87ab765318c8fd2837"
+      "bytes": 15467,
+      "sha256": "8c3f75f9496efe2ff97ff8c3b5842cd902a3a65e591230e075ea323795951918"
     },
     {
       "path": "plugins/become-human/conversation-records.mjs",
@@ -3337,13 +3442,13 @@
     },
     {
       "path": "plugins/become-human/conversation-review-recovery.mjs",
-      "bytes": 3296,
-      "sha256": "fb394347b8d304852ef6a723903be9289ea2d21a93b44d2b1d79188664942132"
+      "bytes": 3322,
+      "sha256": "5b530e6f3c1966cbbb93c771cf61d3119597299804ace31829e0f5cfb7ce1c51"
     },
     {
       "path": "plugins/become-human/conversation-review.mjs",
-      "bytes": 39841,
-      "sha256": "6ec92b787076adc34a819504879d7822c3d642687c21fdcecce06f9cbe76da15"
+      "bytes": 39279,
+      "sha256": "8d76183866602ff7fe524da39df254487db8d158caf6f34e6189357007d2342b"
     },
     {
       "path": "plugins/become-human/conversation.mjs",
@@ -3356,9 +3461,9 @@
       "sha256": "b1b5634b709f04739d25a206db19b8e180b11f2b0d5832ddfe5759d6275caaea"
     },
     {
-      "path": "plugins/become-human/deletion.mjs",
-      "bytes": 10585,
-      "sha256": "8abe933ffc28be96be2a35611368fab2abc7db33f703f4978a57a6460d1c084d"
+      "path": "plugins/become-human/development-probe.mjs",
+      "bytes": 2714,
+      "sha256": "2802ea8af7d7aa5ee9133be542b56da9a62919094ac124cdbb5f355dc9604d12"
     },
     {
       "path": "plugins/become-human/development-recovery.mjs",
@@ -3367,13 +3472,18 @@
     },
     {
       "path": "plugins/become-human/development-requirements.mjs",
-      "bytes": 6356,
-      "sha256": "18cbd3ca346815c242e70a5b631ba5a60effb874cfc2cd338a1ae95f74d8617c"
+      "bytes": 9534,
+      "sha256": "8385c4bd005fe10869fc65b603e9eb2d8d278b20f5576aa296d4db3f238b38ff"
     },
     {
       "path": "plugins/become-human/development-runtime.mjs",
       "bytes": 17817,
       "sha256": "ab937793f989480dca83e0d5a40d5b7eb4e02374d93aadd337433b11e05a5693"
+    },
+    {
+      "path": "plugins/become-human/development-sample.mjs",
+      "bytes": 2182,
+      "sha256": "6a25081e64423d5142a6039a53393a9b5330a244be1941cb479e972d1a1bdead"
     },
     {
       "path": "plugins/become-human/dialogue-compaction.mjs",
@@ -3382,23 +3492,23 @@
     },
     {
       "path": "plugins/become-human/dialogue-frame.mjs",
-      "bytes": 14379,
-      "sha256": "9e4335773be840a9a9151f7753c626b65af9ea227b57b30c90ee4f66db415f6f"
+      "bytes": 16283,
+      "sha256": "dd0dde6c97e667490111499f101e1bbc1f1c3f4be0232dfadfad2ae3578f309c"
     },
     {
       "path": "plugins/become-human/dialogue-history.mjs",
-      "bytes": 12944,
-      "sha256": "3926a52100de08fd2a4bd6fb519cc3c825bbfd2c17a682f35e7f9f145bbe74be"
+      "bytes": 12979,
+      "sha256": "18187b8a5efe809f1b7f35ce35906cead5f43df800d2da150095c0d1329608de"
     },
     {
       "path": "plugins/become-human/dialogue-summary.mjs",
-      "bytes": 28156,
-      "sha256": "621cb2bb217ba6e936afe81cbd0253686e42c95e7413107e0b19a7be8a64fa1e"
+      "bytes": 28173,
+      "sha256": "a0dd4b59ed0aa2714164295edba3a0fbcd400f8ca9bd5b1646a92935f07722f0"
     },
     {
       "path": "plugins/become-human/domain.mjs",
-      "bytes": 31985,
-      "sha256": "ff4626a47d99fe549c014f7a9430474e2f8e99aa49e4ebedada08657c17bf6d2"
+      "bytes": 33208,
+      "sha256": "37ed48baf601e3d22dfa0e66b7e9488d238c477cfe6b4e66746b2298c1643a26"
     },
     {
       "path": "plugins/become-human/dpapi.mjs",
@@ -3407,13 +3517,13 @@
     },
     {
       "path": "plugins/become-human/driver.mjs",
-      "bytes": 67698,
-      "sha256": "a4854cd59b9444bf92e3110600aa4170c90f2e79a347dce46f8a50938edcb126"
+      "bytes": 71152,
+      "sha256": "db436ae5c592d060984cb93908d545f998d4cae0c461a47c2d625ee4030cce2a"
     },
     {
       "path": "plugins/become-human/dsh-compatibility.mjs",
-      "bytes": 710,
-      "sha256": "683597fd4f35f9701834223c2a4b28416fdc1ab547a530273c79b410c2c9d454"
+      "bytes": 1814,
+      "sha256": "735780f0ba28eac9b94caedd37d9fddc86f7cbb34ce36e9d87751a62473f3533"
     },
     {
       "path": "plugins/become-human/event-log.mjs",
@@ -3422,8 +3532,8 @@
     },
     {
       "path": "plugins/become-human/experience-recall.mjs",
-      "bytes": 4010,
-      "sha256": "d7bc305ef5d849261baba8f0882e7f2eaad8cae5ed8ef88b1f7b65f84c9e5029"
+      "bytes": 4106,
+      "sha256": "ca75a02491e53a0399460bef40e2a2ab17ef4049a71704839f58212de387c7ce"
     },
     {
       "path": "plugins/become-human/experience-service.mjs",
@@ -3452,13 +3562,18 @@
     },
     {
       "path": "plugins/become-human/foreground-source-history.mjs",
-      "bytes": 10416,
-      "sha256": "ab66c7a55e33489e0cbe047f41c332f6427325153d28dae971d8efaafe5421c8"
+      "bytes": 10451,
+      "sha256": "4819af41592477c33eb5f87d98d39bb80278c7f3a9dd26d8640abba42b7d6db5"
     },
     {
       "path": "plugins/become-human/foreground-source.mjs",
       "bytes": 18908,
       "sha256": "f06f6df00738053deb9a2447fa195d7976035e6396bd6599d356162431c5607f"
+    },
+    {
+      "path": "plugins/become-human/foreground-turn.mjs",
+      "bytes": 3663,
+      "sha256": "746d897f8c6c014e47a90c5392a1f6224ad2688841e3d90db8cdde528b4df018"
     },
     {
       "path": "plugins/become-human/goal-command.mjs",
@@ -3467,8 +3582,8 @@
     },
     {
       "path": "plugins/become-human/goal-planning.mjs",
-      "bytes": 4351,
-      "sha256": "c5a238ae940d3bc09421cd0c41d8d3117cca378c7b60ac7b301287bbfcd93c83"
+      "bytes": 4382,
+      "sha256": "a87601e6d00cc12951b4d39b49a2502b7140843a1a68a527d589dc888798c1cb"
     },
     {
       "path": "plugins/become-human/goal-support.mjs",
@@ -3477,28 +3592,28 @@
     },
     {
       "path": "plugins/become-human/goals.mjs",
-      "bytes": 45160,
-      "sha256": "f281276bab14ab26ab87d77a3edcd9c387e2e5f11580904e08c01d1ff9d2aea0"
+      "bytes": 46563,
+      "sha256": "2eabdde9249a48f3fdf86537b393a5015c98abaf4c09dfd9c423caea62b7923f"
     },
     {
       "path": "plugins/become-human/index.mjs",
-      "bytes": 43439,
-      "sha256": "c8fa718ff68e5518b291c6bd38d8c6f7d89b3fed235163f523d1bf0dcc5b361d"
+      "bytes": 43131,
+      "sha256": "6b8566e44bc9e8ee7b248ba84814017822f3b7e047608e33c0990174e0d24263"
     },
     {
       "path": "plugins/become-human/initiative.mjs",
-      "bytes": 12684,
-      "sha256": "7749d00e0e387c444a70e038a0f6b31d968ad77ce4e56645412a9e7f596f5c51"
+      "bytes": 14361,
+      "sha256": "1b86411e702d706a86e4287d37579cc1d9fa65454c5c29ba2acfd9ea5cc25ba6"
     },
     {
       "path": "plugins/become-human/knowledge-signals.mjs",
-      "bytes": 12121,
-      "sha256": "20b1dfd2155278d74fca9cf23f04cdf919530c6d9eda2d66f72b280fca8aee35"
+      "bytes": 12241,
+      "sha256": "39d1615dd3b4852ba8d7f34de4b93cad4464e052f96f47d303edb1c2fd7f4938"
     },
     {
       "path": "plugins/become-human/learning-engagement.mjs",
-      "bytes": 19191,
-      "sha256": "145f1aedce1ebd5612bfa8c5c3ef83390ed4d459e05aa66f4056373c7df509b5"
+      "bytes": 19208,
+      "sha256": "0aa1d85c60b827de440bd9898bb52dbf6f6c9c70232e736e77b71d294faf732b"
     },
     {
       "path": "plugins/become-human/learning-management.mjs",
@@ -3507,8 +3622,8 @@
     },
     {
       "path": "plugins/become-human/learning-pack.mjs",
-      "bytes": 8631,
-      "sha256": "a2aa3ec10e3dd84c84f676198de1645cf9e6e4ad2d058b25200f337654b72324"
+      "bytes": 8789,
+      "sha256": "a24c37eda93a1501c1083d32d1aae048a6398deac9835bdcef90f38d310ab692"
     },
     {
       "path": "plugins/become-human/learning-policy.mjs",
@@ -3537,8 +3652,13 @@
     },
     {
       "path": "plugins/become-human/management.mjs",
-      "bytes": 31411,
-      "sha256": "79b92b82dcec068cc142d444f2c0996ed6991568411486e867072f8be086fea9"
+      "bytes": 31809,
+      "sha256": "4c386e28d33275f6b51e33655e5ae0d8bc88aff0e60598c2a7f7a6b5c0f1b5d6"
+    },
+    {
+      "path": "plugins/become-human/memory-barrier.mjs",
+      "bytes": 439,
+      "sha256": "79183ef34a80dbbc0c9b1bdaf502679ff610dd34bb413e277aacf57f6ab464b6"
     },
     {
       "path": "plugins/become-human/memory-lifecycle.mjs",
@@ -3547,33 +3667,33 @@
     },
     {
       "path": "plugins/become-human/model-empty-recovery.mjs",
-      "bytes": 2091,
-      "sha256": "3a1967f7af9c7b3d85e52e395aa1467646fc34d86926230237dbbf4deefb44df"
+      "bytes": 3188,
+      "sha256": "1b2b32f98826d41401b3b667ed7cb0e5187305b0b7030fc4cafce259119c2cec"
     },
     {
       "path": "plugins/become-human/model-failure.mjs",
-      "bytes": 12107,
-      "sha256": "ea80197e877d8b201e8ed1d69e34b1a336d5bc7e79ac94fcd56aac656597fb6e"
+      "bytes": 13993,
+      "sha256": "1bb62305c7ce0435b66852726c311eaefdf0b10b82471f724a602abde8f6cfc0"
     },
     {
       "path": "plugins/become-human/model-gateway.mjs",
-      "bytes": 10492,
-      "sha256": "4176f16a37da2c967645ca89f3ac2dc1921eeb2e4a53beb89a2249d07e7faace"
+      "bytes": 13221,
+      "sha256": "526f42f448305878162ae868bdd1e46635feea8f11995cef87a496a028eae0b9"
     },
     {
       "path": "plugins/become-human/model-policy.mjs",
-      "bytes": 1367,
-      "sha256": "d61f67e50b76eee8c0a669852c995d861359588bb3b5402c8c84bc9cde38d194"
+      "bytes": 1747,
+      "sha256": "91a4384422799bcd891cf4b8111af387937089e5f058d686c3e8bb5447ce2c4b"
     },
     {
       "path": "plugins/become-human/model-records.mjs",
-      "bytes": 3223,
-      "sha256": "040add8b7eff39a98afaa4bd229f1448a0a8f79eb664bcd51f6e8154d28e97a9"
+      "bytes": 3938,
+      "sha256": "25b87304049a7d6fbb9bff78512bdc89ff6d20b690ab33f5fab2976451d901c5"
     },
     {
       "path": "plugins/become-human/model-stream.mjs",
-      "bytes": 2466,
-      "sha256": "9da4f36c5f1784c1286fcb751f36215be42e3621541fb23de15be7398c3f96d2"
+      "bytes": 3098,
+      "sha256": "bfa56a591ddc4c3a55ca5883cd58004b192cfa11f565b6022fada4d9aae67086"
     },
     {
       "path": "plugins/become-human/multimodal.mjs",
@@ -3592,8 +3712,8 @@
     },
     {
       "path": "plugins/become-human/owner-ingress.mjs",
-      "bytes": 836,
-      "sha256": "9724939b922efcdc0c6b095ec6beedc007a5c0b6bb09588bf3009499de01b0d3"
+      "bytes": 1362,
+      "sha256": "6607c6231f3d7daf6c2371e282f5934abe4bc830c9081fc56f35158852c321cb"
     },
     {
       "path": "plugins/become-human/owner-session-create.mjs",
@@ -3606,24 +3726,19 @@
       "sha256": "15f3bad7af6e92b8219a2012ea0be2a5e7fa9345d0da004d7d9cc75ff192e987"
     },
     {
-      "path": "plugins/become-human/p0-contract.json",
-      "bytes": 2409,
-      "sha256": "99cb3e5aac511c4c7b066428490bc9abf75f0ac90f2c89c23fea8191c40ee8a0"
-    },
-    {
       "path": "plugins/become-human/package.json",
-      "bytes": 5790,
-      "sha256": "487ab72b13772f3da936712b76c5a8fff6711d00e6c8de035d1c96fa8b26fdf8"
+      "bytes": 6024,
+      "sha256": "c636b111eb4269ab11ad6897f1543c2777f7189acdb7ffa5ba06ac1c82f33fc6"
     },
     {
-      "path": "plugins/become-human/panel.html",
-      "bytes": 11506,
-      "sha256": "7450d6b3c399c96950261dde918f21881b8af139261911b9acade99e825072d5"
+      "path": "plugins/become-human/person-speech.mjs",
+      "bytes": 6209,
+      "sha256": "d6c4415cb612d48e875023bdcdfba2c1137fd03fc6228d766b76b9819dbecda4"
     },
     {
       "path": "plugins/become-human/persona-development.mjs",
-      "bytes": 22063,
-      "sha256": "0f5b1195ca93c9a36510189c9882f0e517910076deef5670173469a499cd0884"
+      "bytes": 24011,
+      "sha256": "f5606ad24e7234a638dcda3456e61c7aaa23a28c123b739be488f4910d00129a"
     },
     {
       "path": "plugins/become-human/persona-profile.mjs",
@@ -3637,8 +3752,8 @@
     },
     {
       "path": "plugins/become-human/plugin-lifecycle.mjs",
-      "bytes": 13221,
-      "sha256": "4f2d7ac0c9ccdaa15bbbe435d190219021c3c4415000fd478cb146bd56924837"
+      "bytes": 13435,
+      "sha256": "937dd93575c142d9e8969aa51bee2d9cae9a1c776a3066183ff5637b02a41bc9"
     },
     {
       "path": "plugins/become-human/posix-key.mjs",
@@ -3647,8 +3762,8 @@
     },
     {
       "path": "plugins/become-human/preferences.mjs",
-      "bytes": 602,
-      "sha256": "82acb153f82e3ac3461cc2520b64c1ce33fb94b17bf0cd45f39e31471343740a"
+      "bytes": 2010,
+      "sha256": "f830ae228164c4e2230c9a5021d2315ffde81bfb0fc1b794753a240a8c67a91e"
     },
     {
       "path": "plugins/become-human/presentation.mjs",
@@ -3672,8 +3787,8 @@
     },
     {
       "path": "plugins/become-human/product-support.mjs",
-      "bytes": 5624,
-      "sha256": "27679f511970b2678a4c5b288b789fb8708d3a1afbae756796b7ab3e397cdb3f"
+      "bytes": 5615,
+      "sha256": "403bde61029037c523c765cc8e6dc7d3921d213b89d518a8725ccd0861ead4ce"
     },
     {
       "path": "plugins/become-human/public-dns.mjs",
@@ -3706,6 +3821,21 @@
       "sha256": "8b21953b4e576f91c8e622e2c0efdbe52a3fdd08ddbf0baa5995d4f9e40e1fe9"
     },
     {
+      "path": "plugins/become-human/recall-feedback.mjs",
+      "bytes": 7225,
+      "sha256": "31afcaa90a03fd40032f77f2de9082506dba1ecdebb573184d61bdbc19a25c99"
+    },
+    {
+      "path": "plugins/become-human/recall-index.mjs",
+      "bytes": 2845,
+      "sha256": "e160875b491837f7a9f05026807273d244e971d0324fd0932b2e6244d54c01c1"
+    },
+    {
+      "path": "plugins/become-human/recall-query.mjs",
+      "bytes": 12621,
+      "sha256": "278ca0401243d870def993d3991994c5ad47a972be25a1a2b1262b8b5a21e8ac"
+    },
+    {
       "path": "plugins/become-human/relationship-choice.mjs",
       "bytes": 23416,
       "sha256": "9ae5a9c5dc98fb6aa057b4a19fa25f08d00d156f47267a0c75b6c0f7bdbcce8d"
@@ -3722,8 +3852,8 @@
     },
     {
       "path": "plugins/become-human/report-materials.mjs",
-      "bytes": 6073,
-      "sha256": "bfa3f0b6e0ddc82d12facbb6855d99642290050532b95fd3b9869fb51172f159"
+      "bytes": 6641,
+      "sha256": "5760b5eee761b7fdae033d386c2bdfbbcf5822951694a6b25ceaa56089450276"
     },
     {
       "path": "plugins/become-human/report-workflow.mjs",
@@ -3746,9 +3876,14 @@
       "sha256": "2ea24b6708051c8e210f012accdce57b0e7e82e14e5a4c6b2c696f50bc014a5f"
     },
     {
+      "path": "plugins/become-human/review-diagnostic.mjs",
+      "bytes": 1873,
+      "sha256": "e26c3930cb3564afa7e81e2306e6c06dd7a76bb30c2dac2ef700da5037724e86"
+    },
+    {
       "path": "plugins/become-human/role-state.mjs",
-      "bytes": 3694,
-      "sha256": "6136ce0926e79a06b1d373924ecfaf35b9a7ca3f6e5ad16799b14be428606e65"
+      "bytes": 3729,
+      "sha256": "f41b7d0fb0d7df1bea2a7f772a5c0e2a16421fe7e6b503ae877fcd12eea1e2d7"
     },
     {
       "path": "plugins/become-human/run-recovery.mjs",
@@ -3766,6 +3901,11 @@
       "sha256": "81f7244e5a62b8b8878f0a521baa78fb312a173e18aedc8e6ce934f6e5882290"
     },
     {
+      "path": "plugins/become-human/scene-state.mjs",
+      "bytes": 9037,
+      "sha256": "4aec543dc0a3c16eb206730f904d58e7ce6ecc1e6660f5080ca185e4270727de"
+    },
+    {
       "path": "plugins/become-human/scheduled-tasks.mjs",
       "bytes": 8684,
       "sha256": "022cbf3def165bf2a64494ad21efd14219121a0af86204cd072864cc3ff85a06"
@@ -3774,6 +3914,11 @@
       "path": "plugins/become-human/selection-context.mjs",
       "bytes": 2361,
       "sha256": "25aebee486dbb53daaab62da4ad9d86117bf69639a49f3c3996c2906e7407f36"
+    },
+    {
+      "path": "plugins/become-human/session-adapter.mjs",
+      "bytes": 2281,
+      "sha256": "5ba657f082ed154918e65b3810ac8d55ddc6cfc7d4a6de1c20ca252284692335"
     },
     {
       "path": "plugins/become-human/session-grants.mjs",
@@ -3817,8 +3962,8 @@
     },
     {
       "path": "plugins/become-human/social.mjs",
-      "bytes": 6914,
-      "sha256": "c018231d5aab01ea17a164e7b783929ece1f70dda1f5ca4dbd9779c76832bcfd"
+      "bytes": 7124,
+      "sha256": "6ebd4783002cbd62acd0a527a0e6059f1b6e8cfbb1bafc6912b0eac3aea5ea6f"
     },
     {
       "path": "plugins/become-human/source-items.mjs",
@@ -3832,8 +3977,8 @@
     },
     {
       "path": "plugins/become-human/task-board.mjs",
-      "bytes": 20847,
-      "sha256": "3d77585c3224405f9e601c6c5b0addeba65ab15ce4327a0f223672ffb758c910"
+      "bytes": 22167,
+      "sha256": "6d3f1b2bdcd3b2438ee49799fee7b03852dd50b557f11c5677e500144131bb64"
     },
     {
       "path": "plugins/become-human/task-executor.mjs",
@@ -3847,8 +3992,8 @@
     },
     {
       "path": "plugins/become-human/timeline.mjs",
-      "bytes": 23351,
-      "sha256": "64872023b29247bce0f647e673393f924d7575ea334be41bc22069af5346d153"
+      "bytes": 25225,
+      "sha256": "33c9df8cdc6fe87c0f49bb43be63119959e5041554e009b319cf394649730132"
     },
     {
       "path": "plugins/become-human/tool-executor.mjs",
@@ -3857,8 +4002,13 @@
     },
     {
       "path": "plugins/become-human/topic-memory.mjs",
-      "bytes": 5001,
-      "sha256": "5e89eeb4dfbd5ffd03672f3ddff2534bc356411546693608a83494890b4fa58f"
+      "bytes": 7852,
+      "sha256": "c8f7183eccc3535760af88f8eee51e460b4905036b697164bc71188df950c182"
+    },
+    {
+      "path": "plugins/become-human/turn-diagnostics.mjs",
+      "bytes": 7232,
+      "sha256": "2cb48ac1e28496c0e0c28cd9d42ddb72c724a938cfbe1af48a37d6ae91382bf6"
     },
     {
       "path": "plugins/become-human/upload-guard.mjs",
@@ -3922,8 +4072,8 @@
     },
     {
       "path": "scripts/build-handbook.mjs",
-      "bytes": 4766,
-      "sha256": "229014fad2d107062dd29c65603077f1e7ac9c02df1b02b3bc88825d4ba2b19c"
+      "bytes": 5461,
+      "sha256": "7aaf962d2bfb660051a21c38124db9192df9a7eadfc0d012371fe9b55a51bb04"
     },
     {
       "path": "scripts/collect-third-party.mjs",
@@ -3931,14 +4081,29 @@
       "sha256": "169ad136ac713feba9ec5195a5ae061cb63d3973b9e17130523f4da791e2a221"
     },
     {
+      "path": "scripts/deletion-fixture.mjs",
+      "bytes": 10607,
+      "sha256": "ff35898d2763918457f1c6a9c0863f6d08abe037255dd526d9a542f28cff1a14"
+    },
+    {
       "path": "scripts/export-source.mjs",
       "bytes": 1804,
       "sha256": "3b12ae3aed06dd891bfbe70d46db7e2cb5e5b97059c2940fe816747df5255500"
     },
     {
+      "path": "scripts/extension-test-host.mjs",
+      "bytes": 2039,
+      "sha256": "dcac7a60c173a19f5786a63551b4cc6c7c9e135ea45dbb862df4a9fd268ab4e4"
+    },
+    {
       "path": "scripts/generate-market.mjs",
       "bytes": 2401,
       "sha256": "07bd74cd056237ace40c8dde4a4ca69a61b629f3f223fd27863e640d3e970336"
+    },
+    {
+      "path": "scripts/local-inference.mjs",
+      "bytes": 4717,
+      "sha256": "114807d2c1baeaacd8fc2674742b5997493b011d3e0af87fa1816f133d98ba74"
     },
     {
       "path": "scripts/package-behavior-packs.mjs",
@@ -3947,8 +4112,13 @@
     },
     {
       "path": "scripts/package-release.mjs",
-      "bytes": 3711,
-      "sha256": "3bb93b78b1f7c79ad0f284005aea94b1492fb353801134dd473a7552d8806ca2"
+      "bytes": 4234,
+      "sha256": "a7f7d5643516b508fa82aafd2b4c244c49adfa00c43ace9b388c843c224144a5"
+    },
+    {
+      "path": "scripts/publication-faults.mjs",
+      "bytes": 10799,
+      "sha256": "c5748286851f4bdb32454c31273586ba5f40a26aa8c96c15e8d8c25a026a8033"
     },
     {
       "path": "scripts/release-files.mjs",
@@ -3957,13 +4127,18 @@
     },
     {
       "path": "scripts/release-readiness.mjs",
-      "bytes": 14030,
-      "sha256": "f292650f948107e479126b8a7a9576c530d1a85b90863ca55a561f63b950bcd3"
+      "bytes": 15255,
+      "sha256": "a1292569cb024e9821f640b4d39ff09e3c97d807e88171c78456c4c7b366d9ef"
     },
     {
       "path": "scripts/release-suites.mjs",
-      "bytes": 1384,
-      "sha256": "efe6a6402618031e5b7e039eff218c5108d4b1106068d0e47e332ee1c230bfce"
+      "bytes": 2033,
+      "sha256": "075ce34f6c0d6905d3ed2a41384532c97065a335d9e24a86d89ff17ec0a9f20f"
+    },
+    {
+      "path": "scripts/score-local-dialogue.mjs",
+      "bytes": 8786,
+      "sha256": "516d7d949eee31d442d042add158e02750d3151b401524f5887a392093785bc3"
     },
     {
       "path": "scripts/set-repository.mjs",
@@ -3974,6 +4149,16 @@
       "path": "scripts/test-dependencies.mjs",
       "bytes": 522,
       "sha256": "161ac256abca36967429644c3c1af2242080f767b83b517719dbdde064bb982a"
+    },
+    {
+      "path": "scripts/test-tar-fixture.mjs",
+      "bytes": 638,
+      "sha256": "f4d529cba9f55d353e97fc65ec9460a02cb528e30e9c65f775aea30c07cd5203"
+    },
+    {
+      "path": "scripts/upgrade-samples.mjs",
+      "bytes": 9279,
+      "sha256": "0490dc37c1cac907f52c7c440f359492384915edec88c2b531237a3f0776663b"
     },
     {
       "path": "scripts/verify-activity-core.mjs",
@@ -3987,8 +4172,8 @@
     },
     {
       "path": "scripts/verify-attempt-lifecycle.mjs",
-      "bytes": 28335,
-      "sha256": "5f92f3c476aacd5757b9afbc5ca7861afc077f00bfad040c7074cc12ac969c6f"
+      "bytes": 31078,
+      "sha256": "33f73bfb097726a84e53c013244a8a88b0efa4cda4987f5f8be07b70384c4161"
     },
     {
       "path": "scripts/verify-attention-window.mjs",
@@ -4002,8 +4187,8 @@
     },
     {
       "path": "scripts/verify-behavior-core.mjs",
-      "bytes": 98411,
-      "sha256": "2fbf05c151acf38da39112e69b672322936d4d63ab7c6d4f2b8f9b1b7011e258"
+      "bytes": 108076,
+      "sha256": "8a9477ee546821335d1d6c978f79d26b2c11a949fca6d6472229271d781413ca"
     },
     {
       "path": "scripts/verify-budget-notifications.mjs",
@@ -4012,8 +4197,8 @@
     },
     {
       "path": "scripts/verify-calculation.mjs",
-      "bytes": 3920,
-      "sha256": "4dbd21a7c56abac661a429d02eb7fba3be39c14c10bc488495c96473e2ee8b58"
+      "bytes": 6044,
+      "sha256": "42702d7cbee26c98a65573aabdec7be73cbc6634aadbdbdf78f2d7512da1805d"
     },
     {
       "path": "scripts/verify-capability-annotations.mjs",
@@ -4026,14 +4211,19 @@
       "sha256": "ac3304aa2278e41da5cf4b6b361c784e9cc074518bf3fbb94fa7b2c554ed711d"
     },
     {
+      "path": "scripts/verify-contact-continuity.mjs",
+      "bytes": 3989,
+      "sha256": "ab38fc5fb30991ee0d98b0b729c96224acabf12ae93e57d1bdaf966615ecb153"
+    },
+    {
       "path": "scripts/verify-controller-admission.mjs",
       "bytes": 1550,
       "sha256": "14733464a4b9658cc5ccabec313084f6493e122f9c30db74be181399bd95228a"
     },
     {
       "path": "scripts/verify-conversation-records.mjs",
-      "bytes": 8255,
-      "sha256": "9a4ae77890b7019a20fa7eba6ac60202b5dbca1798169ee970cbb8009ed27fa5"
+      "bytes": 10511,
+      "sha256": "280632ee0cf02d34bca9443049de872f52a672a8851fe240fc9c050b42b97759"
     },
     {
       "path": "scripts/verify-desktop-install.mjs",
@@ -4042,23 +4232,43 @@
     },
     {
       "path": "scripts/verify-desktop-manager.mjs",
-      "bytes": 3727,
-      "sha256": "5b164a4f0a1cc7bad058d6f6408878a22035933c297974a80a40dba4e2a57f0c"
+      "bytes": 4233,
+      "sha256": "73371d8bb6266ec64612649f2da415829ab6c7186cafd94ef796d9a28ba33dc3"
     },
     {
       "path": "scripts/verify-desktop-worker.mjs",
-      "bytes": 4315,
-      "sha256": "0cc310d05df5ec643d468411dc53a1425b75083f82cfce4657d260cec66a6840"
+      "bytes": 4930,
+      "sha256": "99f36291cc3c22977d28da5798a214f37e3119cc976fdfa7dfb921fcac9a17f4"
+    },
+    {
+      "path": "scripts/verify-development-install.mjs",
+      "bytes": 12574,
+      "sha256": "954e1bbed0b7d284264a56c3f97810b42c580d34fec268cb0de58b0898dcb56c"
     },
     {
       "path": "scripts/verify-development-requirements.mjs",
-      "bytes": 23985,
-      "sha256": "d66a1e0483da5ea78f550ac02dc927942baac989bb1c95b385abd1bf16fe148f"
+      "bytes": 25172,
+      "sha256": "f572819f966a144c788cf9ae67d49a0ec545c1d086188bfe235115d215287f33"
+    },
+    {
+      "path": "scripts/verify-development-sample.mjs",
+      "bytes": 7581,
+      "sha256": "a357271839fecba57256d3ab502823c34647b63ef876f908fcf6542a2dd074ac"
+    },
+    {
+      "path": "scripts/verify-dialogue-scenarios.mjs",
+      "bytes": 10415,
+      "sha256": "570698ef1deb0922710c895c0f899e4cb5e6ade003ca6598d79f65cd48620cd5"
     },
     {
       "path": "scripts/verify-dialogue.mjs",
-      "bytes": 135710,
-      "sha256": "9ee686ea25c0947cdfb2f9bab41dfb241d31eb120adee33dcad32d7bd8e39321"
+      "bytes": 138019,
+      "sha256": "09345c921c6b935eb6324cee4ee73a4141398dfd7c5ec6ff6724b437b74b82da"
+    },
+    {
+      "path": "scripts/verify-dsh-model-settings.mjs",
+      "bytes": 13206,
+      "sha256": "b71a8b270eb2381743ee21b64d13acbad16d11c5b02fc126e6dc2202da3bce24"
     },
     {
       "path": "scripts/verify-experience-pack.mjs",
@@ -4077,8 +4287,8 @@
     },
     {
       "path": "scripts/verify-extension-management.mjs",
-      "bytes": 34983,
-      "sha256": "46bce418f33760bcbb0862a20266a9c8cfb0a051250585d3c8448fa8cda09d0a"
+      "bytes": 35519,
+      "sha256": "ecaba8985fbd9411c2ecb0e5eb724516bcd77ba151806f380d40957188897f81"
     },
     {
       "path": "scripts/verify-extension-pages.mjs",
@@ -4087,13 +4297,18 @@
     },
     {
       "path": "scripts/verify-extension-registry.mjs",
-      "bytes": 13067,
-      "sha256": "40677c9ad9e1b2c5ad6672707c273d074c67cd41c1da3be7d66ccb0d76604e8e"
+      "bytes": 12484,
+      "sha256": "5d8797a4e18e8837988a9382902c39dfec79a7461c233128c68dad57390dfa34"
+    },
+    {
+      "path": "scripts/verify-extension-upgrade.mjs",
+      "bytes": 13467,
+      "sha256": "49b076c3f8e29cc44c4998fae82312c53ee98c435880c01021fbcacc35e3fcb1"
     },
     {
       "path": "scripts/verify-four-fixes.mjs",
-      "bytes": 83858,
-      "sha256": "23cc3b44f6a1aaf4bbd02b500388e634121df4ea407a5dbdf5ddc7005e935682"
+      "bytes": 107490,
+      "sha256": "58e6ea41a47740715c92e8add2fe44758e0c147d6eba0492a3b2fd725f47c998"
     },
     {
       "path": "scripts/verify-goal-controls.mjs",
@@ -4112,8 +4327,8 @@
     },
     {
       "path": "scripts/verify-intent-planning.mjs",
-      "bytes": 15567,
-      "sha256": "54916c32f55efa35dc1bef4aa39c4a3a2c652dc52dfd478df1ccc085d18967d9"
+      "bytes": 17786,
+      "sha256": "ae023218d105a196a0ca8c45c9232ba3420259ac0e670b05fbd68f7b085a2738"
     },
     {
       "path": "scripts/verify-learning-followup.mjs",
@@ -4134,6 +4349,21 @@
       "path": "scripts/verify-learning-selection.mjs",
       "bytes": 13339,
       "sha256": "be163270196ee379325afd1a48cbd779160c4cc0db9ecf71a11f4fcdd2e0cb94"
+    },
+    {
+      "path": "scripts/verify-local-dialogue.mjs",
+      "bytes": 14286,
+      "sha256": "6367b8364bc79dee07a46cb524662f4f670f3dbf81602038a9a3172c55f8ccc5"
+    },
+    {
+      "path": "scripts/verify-local-evaluation.mjs",
+      "bytes": 5472,
+      "sha256": "69c5fc41784a1df87af3114fe6ece0b0ea7c898c1b290655b9682dc699c4e279"
+    },
+    {
+      "path": "scripts/verify-local-review.mjs",
+      "bytes": 6688,
+      "sha256": "07b89a2b0db277efc62e73aef683c1a49350886517f65b40162d74784109a16d"
     },
     {
       "path": "scripts/verify-macos-desktop.mjs",
@@ -4161,9 +4391,14 @@
       "sha256": "856063aae504f815e0179d6da334037890b82b78de99de093561e2facf9157de"
     },
     {
+      "path": "scripts/verify-model-cold-start.mjs",
+      "bytes": 4435,
+      "sha256": "74b6855155bc2e1cb58e79ae36fa9e3d49d516e546b92dd146032524312ef9c8"
+    },
+    {
       "path": "scripts/verify-model-diagnostics.mjs",
-      "bytes": 8733,
-      "sha256": "2f5cc13a212717a37e5dcfef51c47d23831c59863c71abdddc0d5ef3bcb745b2"
+      "bytes": 12128,
+      "sha256": "5057f20d265125512a5a856ef1f75ce624d7eafdd8fc7ee055e3569f50c80ecc"
     },
     {
       "path": "scripts/verify-model-error-notifications.mjs",
@@ -4172,18 +4407,33 @@
     },
     {
       "path": "scripts/verify-model-policy.mjs",
-      "bytes": 23102,
-      "sha256": "e5ebe5267b0d3fa74666f1be9ca390224b5734606fdc9c92749eda6c0e5fa4b7"
+      "bytes": 30270,
+      "sha256": "c1147d505efd52ace83948c62655e88d4d1865364de52457668c6b82a57bf9c3"
+    },
+    {
+      "path": "scripts/verify-model-source-sync.mjs",
+      "bytes": 9353,
+      "sha256": "1dbd4150cdefdec1ab563e4873339370c08041b3c6299bd93d6c897a1f8668b3"
     },
     {
       "path": "scripts/verify-new-install-maintenance.mjs",
-      "bytes": 8661,
-      "sha256": "adbd0b7f78c36a158fb8214a1dbe26febed195d740d4f860a9f7ba22e603f52c"
+      "bytes": 9463,
+      "sha256": "173060a49c795f8e0d9c63c402fcbfff913bbc5b6b67040d34e8f7337f1dc619"
+    },
+    {
+      "path": "scripts/verify-person-speech.mjs",
+      "bytes": 8481,
+      "sha256": "45d758b8bdf46769fba82c1d802bdb398f11d44ccefc40006f5ecdbc128e9f36"
+    },
+    {
+      "path": "scripts/verify-persona-week.mjs",
+      "bytes": 4428,
+      "sha256": "c0c35bff49b0e7accd2471d23ace0791c91dbb2acdbc74fb5c80aab934f1e9ac"
     },
     {
       "path": "scripts/verify-personal-agent-ui.mjs",
-      "bytes": 23943,
-      "sha256": "5bfc20b515c14b6f482bd391f10f0f1552d690564961775f9cab60d2135e0339"
+      "bytes": 32737,
+      "sha256": "9c077539aedc4e37098b5ca2903c05a128c1d0e44fac14315efa134a427c22ec"
     },
     {
       "path": "scripts/verify-platform-key.mjs",
@@ -4192,8 +4442,8 @@
     },
     {
       "path": "scripts/verify-plugin-development.mjs",
-      "bytes": 33455,
-      "sha256": "4984d32aaf78aabca1b4d4fcf4a758a8640625397fb2b356b51cfab4ea78a6d8"
+      "bytes": 40512,
+      "sha256": "dac0d85b34d4b4dd0a33d3288bd979ca652a17ce558f35e1543fbaa300bad887"
     },
     {
       "path": "scripts/verify-plugin-events.mjs",
@@ -4212,8 +4462,8 @@
     },
     {
       "path": "scripts/verify-process-crash.mjs",
-      "bytes": 22376,
-      "sha256": "102e64085cc3cf048df77c00f8976311247c884c80a9f68df013a04230e382e4"
+      "bytes": 24016,
+      "sha256": "2fd978772a233ecccfc812d6ab51ff77ed85eb67ab000af58e674500af929ae3"
     },
     {
       "path": "scripts/verify-public-sources.mjs",
@@ -4226,34 +4476,49 @@
       "sha256": "bec78591969b7021f376f650adddf9c3fa3f1860260f86db0562cb6567df4276"
     },
     {
+      "path": "scripts/verify-recall-feedback.mjs",
+      "bytes": 4787,
+      "sha256": "677e6775bc00c289f8a8b7aec25b85c1f9fce3ab1d3784c7aa033bf66fe8c66a"
+    },
+    {
+      "path": "scripts/verify-recall-queries.mjs",
+      "bytes": 7249,
+      "sha256": "f3686c0873e165b984e3cf50ad03cdcfb105da51170b7c89a6d8204d114e74f5"
+    },
+    {
+      "path": "scripts/verify-recall-scale.mjs",
+      "bytes": 5636,
+      "sha256": "3da0db87304d2c3297a575e46f1adace29dda8f39b4fe17a6dd41bc02ee02c0f"
+    },
+    {
       "path": "scripts/verify-release-install.mjs",
-      "bytes": 26811,
-      "sha256": "f51debebb721437d5549bf650e6aca70cf702695f28121949e7d496cb0748db3"
+      "bytes": 28483,
+      "sha256": "f6998032729172ee391918b84ca23bd06f89e64349d39101572cd9f0d83ebf5e"
     },
     {
       "path": "scripts/verify-release-readiness.mjs",
-      "bytes": 8919,
-      "sha256": "8aa6de88b64b474253f05ce95b3f9157e3034c94271d50a6bf802974b8042e78"
+      "bytes": 12349,
+      "sha256": "2672032b73057d9103f17f5dd84f0c851486094fcf2590582a82664eef338dff"
     },
     {
       "path": "scripts/verify-release-soak.mjs",
-      "bytes": 25566,
-      "sha256": "135254487243d70e30a226f41dadd79ac49733c894e0cca9f6d9d9a7bc54b47b"
+      "bytes": 27176,
+      "sha256": "d1515962d0075fa496ba12c2408b2b5bbf114ed3cdba180fc4d7fdf2aa2b8a4c"
     },
     {
       "path": "scripts/verify-release-ui.mjs",
-      "bytes": 9385,
-      "sha256": "2bdf66c9bc4b8b10e1111416556ecb7bde54187301b00cbbfb51627233cc632b"
+      "bytes": 13207,
+      "sha256": "74bc70717e70831c77203540b0337c886c7d13125315132b9438be4ef62d018d"
     },
     {
       "path": "scripts/verify-release.mjs",
-      "bytes": 2022,
-      "sha256": "d5fd7a53b1786094954105b13783e9df0c592c0ae00a666bbcdcc69dbe4da589"
+      "bytes": 2145,
+      "sha256": "667f0c8af822d4acaa18f9aa1cd9942297b46068fd76571d0c814e0e7fea7f8e"
     },
     {
       "path": "scripts/verify-reply-publication.mjs",
-      "bytes": 36024,
-      "sha256": "4d0521c24177f8839a6814549aea5c2e47f75ab622b75e68052631642833852d"
+      "bytes": 63119,
+      "sha256": "f812b9cb1051a8c0a76e1cc04b9807fa7264eff0aab18c1ff1ef8e1ead8d8030"
     },
     {
       "path": "scripts/verify-research-quality.mjs",
@@ -4264,6 +4529,11 @@
       "path": "scripts/verify-runtime-status.mjs",
       "bytes": 3946,
       "sha256": "793a5e31077107c3ac9aa15797e2af5e241099ce727654d50e689b9bea401996"
+    },
+    {
+      "path": "scripts/verify-scene-state.mjs",
+      "bytes": 7089,
+      "sha256": "3828d16882c5468a83575342852b9846b0adfc6ffa38f69a7f7d0d4349552135"
     },
     {
       "path": "scripts/verify-selection-context.mjs",
@@ -4277,8 +4547,8 @@
     },
     {
       "path": "scripts/verify-storage-routing.mjs",
-      "bytes": 2842,
-      "sha256": "683721cc31fd5a32983ab34245f02ba81a2ca63f1d48e49ab64ae9f9d3ac1998"
+      "bytes": 5720,
+      "sha256": "a726a177af7be7646d911b5a1e52d1e4d531cecd71356116b864edb05d1f053a"
     },
     {
       "path": "scripts/verify-unread-messages.mjs",
@@ -4286,14 +4556,19 @@
       "sha256": "52c6157077c755065ca62ef5f7760a643aa278058a6f9269b41a219bd881def0"
     },
     {
+      "path": "scripts/verify-upgrade-replay.mjs",
+      "bytes": 7336,
+      "sha256": "063d60abe8b2a06a64371921c4a1b8d558647745bb0d4e19075368f52ee8cedf"
+    },
+    {
       "path": "scripts/verify-user-records.mjs",
-      "bytes": 6532,
-      "sha256": "6e32a166c9f744d7bb1005889f240bc5342e269d936f4888226da6a488a6d6c0"
+      "bytes": 7435,
+      "sha256": "ca424a8b3c0c3b65b805a1c2e143814ae371e0874b4fec94ceda153d221f9ec2"
     },
     {
       "path": "scripts/verify-web-experience.mjs",
-      "bytes": 10496,
-      "sha256": "26267d0a701211effd8e2a311a4a47d86a94d0bf3c4d6839b6bb0887734c6970"
+      "bytes": 11384,
+      "sha256": "f9e14b759d88180d2bf9a6d973378ee0cba898bfbfd550be088171ca3ba259b5"
     },
     {
       "path": "scripts/verify-weixin-recovery.mjs",

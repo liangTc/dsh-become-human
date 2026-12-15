@@ -1,4 +1,6 @@
-import {plain} from './capability-schema.mjs';
+export const name='human-calculation';
+export const inject=['humanPlugins'];
+const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value));
 
 const fail=code=>{throw new Error(code);};
 const abs=x=>x<0n?-x:x;
@@ -31,6 +33,17 @@ export function calculateNumbers(input){
   const digits=units.toString().padStart(precision+1,'0'),body=precision?(digits.slice(0,-precision)+'.'+digits.slice(-precision)).replace(/\.?0+$/u,''):digits;
   return {operation:input.operation,values:[...input.values],exact:{numerator:value.n.toString(),denominator:value.d.toString()},decimal:(value.n<0n&&units!==0n?'-':'')+body,precision,rounded:remainder!==0n,rounding:'half-away-from-zero',inputValuesVerified:false,scope:'Arithmetic of the supplied decimal values only; does not verify OCR, units, source truth or missing rows.'};
 }
-export function registerCalculationCapability(registry){
-  return registry.register('calculate-numbers',{title:'数值计算',description:'对已经读取或从图片识别出的十进制数值进行求和、依次相减、相乘或依次相除。values逐项使用原始数值字符串，不带逗号、单位、公式或代码；结果保留精确分数与有界小数。计算不证明原始数值识别正确。',version:1,inputSchema:calculationSchema,effect:'read',backend:'local-calculation',scope:'supplied-numbers-only',timeoutMs:1000,maxResultBytes:16384,retrySafe:true,autonomous:false,execute:async input=>calculateNumbers(input)});
+export function apply(ctx){
+  if(ctx.humanPlugins.contractVersion!==1)throw Error('HUMAN_PLUGIN_CONTRACT_UNSUPPORTED');
+  ctx.effect(()=>{
+    const plugin=ctx.humanPlugins.register('dsh-human-calculation',{
+      version:1,title:'数值计算',
+      capabilities:[{id:'calculate-numbers',descriptor:{
+        title:'数值计算',description:'对已提供的十进制数求和、依次相减、相乘或依次相除。values 逐项传原始数字字符串，不带逗号、单位、公式或代码。结果包含精确分数和小数，不验证原始数值的识别是否正确。',
+        version:1,inputSchema:calculationSchema,effect:'read',backend:'local-calculation',scope:'supplied-numbers-only',
+        timeoutMs:1000,maxResultBytes:16384,retrySafe:true,autonomous:false,execute:async input=>calculateNumbers(input),
+      }}],
+    });
+    return ()=>plugin.dispose();
+  });
 }

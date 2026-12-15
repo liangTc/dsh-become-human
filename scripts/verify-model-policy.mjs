@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
+import {foregroundSignal,claimRepair} from '../plugins/become-human/foreground-turn.mjs';
 import {modelRequest,requestCost} from '../plugins/become-human/model-gateway.mjs';
 import {contextMessages,contextSettings} from '../plugins/become-human/context.mjs';
 import {DomainMemory} from '../plugins/become-human/domain.mjs';
@@ -35,7 +36,7 @@ function streamFixture(f,frames){
   const prepare=f.agent.ctx.llm.prepareCall;
   f.agent.ctx.llm.prepareCall=async(...args)=>({
     ...await prepare(...args),
-    async *stream(){yield* frames;}
+    async *stream(options){yield* typeof frames==='function'?frames(options):frames;}
   });
 }
 const stop={type:'finish',reason:{kind:'stop'}};
@@ -177,6 +178,100 @@ await test('natural reply envelope does not restore the removed output cap',asyn
 await test('upstream finish status survives without persisting supplier error text',async f=>{const privateText='sk-'+('x'.repeat(28));f.setFinish({kind:'error',failure:{status:429,code:'SUPPLIER_PRIVATE_CODE',message:privateText}});await assert.rejects(f.call('selection'),/MODEL_EXECUTION_FAILED/);assert.equal(f.ends.at(-1).failureFacts.httpStatus,429);assert.equal(f.ends.at(-1).failureFacts.streamFinish,'error');assert(!JSON.stringify(f.ends).includes(privateText));assert(!JSON.stringify(f.ends).includes('SUPPLIER_PRIVATE_CODE'));});
 await test('invalid supplier status is not persisted as a valid HTTP failure',async f=>{f.setFinish({kind:'error',failure:{status:900,message:'untrusted'}});await assert.rejects(f.call(),/MODEL_EXECUTION_FAILED/);assert.equal(f.ends.at(-1).failureFacts.httpStatus,undefined);});
 await test('a provider output finish remains distinct without restoring a local limit',async f=>{f.setFinish({kind:'max-tokens'});await assert.rejects(f.call(),/OUTPUT_LIMIT/);assert.equal(f.ends.at(-1).failureFacts.streamFinish,'max-tokens');assert.equal(f.stats.prepared[0].maxTokens,undefined);});
+for(const [category,reason,expected,retry] of [
+ ['undeclared native function',{kind:'tool-calls'},'UNEXPECTED_MODEL_TOOL_CALL',true],
+ ['truncation',{kind:'max-tokens'},'OUTPUT_LIMIT',true],
+ ['idle timeout',{kind:'error',failure:{code:'TIMEOUT',message:'idle timeout'}},'REQUEST_TIMEOUT',true],
+ ['transport cut',{kind:'error',failure:{message:'terminated'}},'MODEL_EXECUTION_FAILED',true],
+ ['no permission',{kind:'error',failure:{status:403,message:'terminated'}},'MODEL_EXECUTION_FAILED',false],
+ ['unknown',{kind:'error',failure:{message:'provider failure'}},'MODEL_EXECUTION_FAILED',false],
+ ['rate limit',{kind:'error',failure:{status:429}},'MODEL_EXECUTION_FAILED',false],
+]){
+ await test('foreground repairs '+category+' only when eligible and only once',async f=>{
+  const signal=foregroundSignal(f.controller.signal);
+  streamFixture(f,[{type:'text-delta',text:'discarded partial'}, {type:'finish',reason}]);
+  let dispatched=0;
+  const call=()=>modelRequest(f.agent,signal,{turn:1,epoch:1,lane:'foreground',messages:f.messages,onDispatch(){dispatched++;}});
+  await assert.rejects(call(),e=>e.code===expected);
+  assert.equal(f.reservations.length,retry?2:1);assert.equal(dispatched,1);
+  if(retry){
+   assert.equal(f.reservations[1].request.streamRecoveryOf,f.reservations[0].rid);
+   assert(!JSON.stringify(f.reservations[1].request.messages).includes('discarded partial'));
+   await assert.rejects(call(),e=>e.code===expected);
+   assert.equal(f.reservations.length,3);
+  }
+ });
+}
+for(const lane of ['selection','executor'])await test('unexpected native tool output cannot bypass the '+lane+' request limit',async f=>{
+ f.configure({requestLimit:1});
+ f.setReply('');f.setFinish({kind:'tool-calls'});
+ await assert.rejects(f.call(lane),/AUTONOMOUS_BUDGET_EXHAUSTED/);
+ assert.equal(f.stats.streams,1);assert.equal(f.reservations.length,1);
+ assert.equal(f.ends[0].error,'UNEXPECTED_MODEL_TOOL_CALL');assert.equal(f.ends[0].usageConfidence,'reported');
+});
+await test('tool blocks with a normal finish cannot become a reply, leak arguments or cause a third call',async f=>{
+ const signal=foregroundSignal(f.controller.signal);
+ const hidden='private-arguments';
+ streamFixture(f,[{type:'tool-call-delta',arguments:hidden},{type:'text-delta',text:'not a final message'},{type:'finish',reason:{kind:'stop'}}]);
+ await assert.rejects(modelRequest(f.agent,signal,{turn:1,epoch:1,lane:'foreground',messages:f.messages}),/UNEXPECTED_MODEL_TOOL_CALL/);
+ assert.equal(f.reservations.length,2);assert.equal(f.ends.length,2);
+ assert.equal(f.ends[1].failureFacts.streamFinish,'stop');
+ assert(f.ends.every(result=>result.failureFacts.nativeToolOutput));
+ assert(!JSON.stringify([f.ends,f.audit,f.reservations]).includes(hidden));
+ assert(!JSON.stringify(f.reservations[1].request.messages).includes('not a final message'));
+});
+const privateReasoning='reasoning-must-stay-private';
+const interrupted=failure=>[{type:'reasoning-delta',text:privateReasoning},{type:'finish',reason:{kind:'error',failure}}];
+for(const lane of ['selection','executor','foreground'])await test('reasoning followed by an untyped stream failure gets one text repair in '+lane,async f=>{
+ const signal=foregroundSignal(f.controller.signal);
+ let sends=0,considered=0;
+ const final='complete result';
+ streamFixture(f,()=>++sends===1?interrupted({message:'upstream stopped during generation'}):[{type:'text-delta',text:final},stop]);
+ const result=await modelRequest(f.agent,signal,{turn:1,epoch:1,lane,messages:f.messages,onDispatch(){considered++;}});
+ assert.equal(result.text,final);assert.equal(sends,2);assert.equal(considered,1);
+ const [first,retry]=f.reservations;
+ assert.equal(retry.request.streamRecoveryOf,first.rid);assert.equal(retry.request.streamRecoveryReason,'interrupted');
+ const lost=f.ends[0];assert.equal(lost.usageConfidence,'unknown');assert.equal(lost.failureFacts.diagnostic.category,'incomplete-stream');
+ assert.equal(lost.failureFacts.streamFinish,'error');assert.equal(lost.failureFacts.reasoningChars,privateReasoning.length);
+ assert.equal(lost.failureFacts.diagnostic.upstreamMessage,'upstream stopped during generation');
+ assert(!JSON.stringify([f.ends,f.reservations,f.audit]).includes(privateReasoning));
+ assert.equal(f.metadata.get('modelFailures')?.[lane],undefined);
+});
+for(const [name,failure] of [
+ ['auth',{message:'Unauthorized'}],['DSH authentication',{code:'AUTH',message:'unexpected end of stream'}],['invalid request',{code:'INVALID_REQUEST'}],['permission',{status:403}],['quota',{status:402}],
+ ['rate-limit',{status:429}],['availability',{status:502}],['policy',{code:'POLICY_DENIED'}],
+ ['abort',{code:'ABORTED'}],['auth rejection wrapped as empty',{status:401,code:'EMPTY_RESPONSE'}],
+ ['auth rejection mentioning SSE',{status:401,message:'unexpected end of stream'}],['typed context failure',{code:'CONTEXT_WINDOW_EXCEEDED'}],
+])await test('reasoning cannot override '+name+' failure',async f=>{
+ streamFixture(f,interrupted(failure));await assert.rejects(f.call('selection'),/MODEL_EXECUTION_FAILED/);
+ assert.equal(f.reservations.length,1);assert.notEqual(f.ends[0].failureFacts.diagnostic.category,'incomplete-stream');
+ if(failure.status===401)assert.equal(f.ends[0].failureFacts.diagnostic.category,'authentication');
+});
+await test('an adapter error after actual generation retries once without using its message as an instruction',async f=>{
+ streamFixture(f,interrupted({code:'PI_AI_ERROR',message:'arbitrary-error-note'}));
+ await assert.rejects(f.call('selection'),e=>e.emptyRecoveryExhausted&&e.modelFailure?.category==='incomplete-stream');
+ assert.equal(f.reservations.length,2);assert(!JSON.stringify(f.reservations[1].request.messages).includes('arbitrary-error-note'));
+ assert.equal(f.metadata.get('modelFailures').selection.upstreamCode,'PI_AI_ERROR');
+});
+await test('reasoning interruption cannot exceed request quota',async f=>{
+ f.configure({requestLimit:1});streamFixture(f,interrupted({code:'UNKNOWN'}));
+ await assert.rejects(f.call('selection'),/AUTONOMOUS_BUDGET_EXHAUSTED/);
+ assert.equal(f.reservations.length,1);
+});
+await test('a tool delta before an explicit upstream refusal is not a retriable completion',async f=>{
+ const signal=foregroundSignal(f.controller.signal);
+ streamFixture(f,[{type:'tool-call-delta',arguments:'discard'},{type:'finish',reason:{kind:'error',failure:{status:403}}}]);
+ await assert.rejects(modelRequest(f.agent,signal,{turn:1,epoch:1,lane:'foreground',messages:f.messages}),/MODEL_EXECUTION_FAILED/);
+ assert.equal(f.reservations.length,1);
+ assert.equal(f.ends[0].failureFacts.diagnostic.httpStatus,403);
+});
+await test('a stream retry never bypasses the shared repair limit',async f=>{
+ const signal=foregroundSignal(f.controller.signal);
+ claimRepair(signal,'capability');claimRepair(signal,'empty');
+ streamFixture(f,[{type:'finish',reason:{kind:'length'}}]);
+ await assert.rejects(modelRequest(f.agent,signal,{turn:1,epoch:1,lane:'foreground',messages:f.messages}),/OUTPUT_LIMIT/);
+ assert.equal(f.reservations.length,1);
+});
 await test('provider failure is visible with route and survives a different lane success',async f=>{f.setFinish({kind:'error',failure:{status:404,code:'MODEL_NOT_FOUND',message:'Model fixture-model does not exist'}});await assert.rejects(f.call('selection'),/MODEL_EXECUTION_FAILED/);const row=f.metadata.get('modelFailures').selection;assert.equal(row.category,'model-unavailable');assert.equal(row.model,'fixture-model');assert.equal(row.httpStatus,404);assert.equal(row.attemptId,f.ends.at(-1).rid);f.setFinish({kind:'stop'});await f.call('foreground');assert(f.metadata.get('modelFailures').selection);await f.call('selection');assert(!f.metadata.get('modelFailures').selection);});
 await test('generated draft survives failed review with one accurate degradation notification',async f=>{
  const notices=[];f.agent.factory.journal.publish=(...args)=>notices.push(args);f.agent.factory.dialogueState={context:()=>null};f.agent.factory.relationship={settings:()=>({enabled:false})};f.agent.factory.conversationReview=true;

@@ -27,8 +27,8 @@ import {relevantSearchResults,researchQueryPlan,regionalSearchQuery} from '../pl
 
 const cases=[],test=async(name,fn)=>{try{await fn();cases.push({name,passed:true});}catch(e){cases.push({name,passed:false,error:e.stack});}};
 const base=await fs.mkdtemp(path.join(process.env.BH_TEST_TMP??os.tmpdir(),'bh-four-fixes-'));
-function recallFixture(){
- const f=fixture({ownerText:'我以前说过什么锻炼习惯？'}),sourceId=randomUUID(),body='我周末会去慢跑。',time=Date.now()-10000;
+function recallFixture(ownerText='我以前说过什么锻炼习惯？'){
+ const f=fixture({ownerText}),sourceId=randomUUID(),body='我周末会去慢跑。',time=Date.now()-10000;
  f.db.exec('CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent TEXT,kind TEXT,text TEXT,created INTEGER,event_key TEXT)');f.domain.source(f.agentId,{id:sourceId,kind:'user',body,occurred:time});f.db.prepare('INSERT INTO outbox(agent,kind,text,created,event_key) VALUES(?,?,?,?,?)').run(f.agentId,'user',body,time,'user:'+sourceId);
  const current=f.agent.session.snapshotEvents();f.agent.session.snapshotEvents=()=>[{type:'user/message',time,data:{id:sourceId,role:'user',content:[{type:'text',text:body}]}},{type:'turn/start',time:time+1,data:{turn:1}},...current];f.agent.factory.conversationSummary=new RollingDialogueSummary(f.journal,f.domain);registerConversationRecall(f.tools,id=>id===f.agentId?f.agent:null);return {...f,sourceId};
 }
@@ -56,6 +56,297 @@ function fixture({ownerText='【开发测试】请根据已有学习笔记生成
  return {db,journal,domain,actions,tools,agent,agentId,ownerId,audits,ends,good,bad,messages,dialogue,submit,detach,close:()=>db.close()};
 }
 const call=(tool,input)=>JSON.stringify({capability:{tool,input}});
+function developmentFixture(ownerText){
+ const f=fixture({ownerText});
+ f.journal.get=()=>({desired:'running',epoch:1});
+ f.agent.factory.cognition=new CognitionStore(f.journal,f.domain,{factory:f.agent.factory});
+ f.tools.register('list-plugin-development',{title:'查看插件开发申请',description:'仅查看申请开发的记录',effect:'read',backend:'plugin-development',scope:'current-human-proposals',
+   inputSchema:{type:'object',properties:{},additionalProperties:false},execute:async()=>assert.fail('unrelated operation ran')});
+ return f;
+}
+await test('The owner can ask to track a missing plugin without pre-approving development or installation',async()=>{
+ const f=developmentFixture('需要反复检查本地日期，请记下来跟进，向我申请开发插件。');
+ try{
+   const choose=packet=>{
+     assert([...packet.capabilityCatalog,...packet.capabilityIndex].some(t=>t.id==='list-plugin-development'));
+     assert.deepEqual(packet.input.map(x=>x.id),[f.ownerId]);
+     return JSON.stringify({board:{op:'track-development',input:{title:'申请开发日期检查工具',reason:'缺少校验能力',kind:'other',nextAction:'检查是否有重复需求'}}});
+   };
+   const {runBoardRequest}=await import('../plugins/become-human/cognition-dialogue.mjs');
+   let initial;
+   for(let i=0;i<2;i++){
+     const r=await f.dialogue([choose]);
+     assert.equal(r.seen.length,1);
+     assert.equal(r.result.provider,'local-development-tracking');
+     assert.match(r.result.text,/待跟进/);
+     assert(!/已提交|已批准|已开发|已安装/u.test(r.result.text));
+     initial??=r.result;
+     assert.equal(r.result.localMessageId,initial.localMessageId);
+     const receipt=runBoardRequest(f.agent,{op:'track-development',input:{title:'另一标题'}},{admittedIds:[f.ownerId],step:1,valid(){}});
+     assert.equal(receipt.status,'completed');
+     assert.equal(receipt.result.receipt.matterId,r.result.localMessageId);
+     assert.equal(receipt.result.receipt.operation,'create');
+     assert.equal(receipt.result.executionDispatched,false);
+     assert.equal(receipt.result.permissionsChanged,false);
+     assert.equal(receipt.result.ownerConfirmation,false);
+   }
+   const page=f.agent.factory.cognition.listMatters(f.agentId,{limit:4});
+   assert.equal(page.total,1);
+   assert.equal(page.items[0].origin,'agent');
+   assert.equal(page.items[0].status,'inbox');
+   const {developmentRequirementContext,validateDevelopmentRequirements}=await import('../plugins/become-human/development-requirements.mjs');
+   const item=page.items[0],context=()=>developmentRequirementContext(f.agent,{cognition:{matters:[{id:item.id,version:item.version}]}});
+   assert.equal(item.refs.length,1);assert.equal(item.refs[0].id,f.ownerId);
+   assert.equal(context().sources[0].id,f.ownerId);
+   assert.equal(context().sources[0].trackedRequest,true);
+   assert.deepEqual(context().matters,[]);
+   assert.throws(()=>validateDevelopmentRequirements(f.agent.factory,f.agentId,{version:1,kind:'agent-proposal',sources:[],matter:item}),/DEVELOPMENT_SOURCE_STALE/);
+   const replay=await f.dialogue([JSON.stringify({board:{op:'track-development',input:{title:'同一条原话，改写了标题'}}})]);
+   assert.equal(replay.result.text,initial.text);
+   assert.equal(replay.result.localMessageId,initial.localMessageId);
+   assert.equal(f.agent.factory.cognition.listMatters(f.agentId).total,1);
+   f.db.prepare("UPDATE source_record SET status='forgotten' WHERE agent=? AND id=?").run(f.agentId,f.ownerId);
+   assert.deepEqual(context().sources,[]);assert.deepEqual(context().matters,[]);
+   assert.equal(f.tools.list(f.agentId).total,0);
+ }finally{f.close();}
+});
+await test('Mentioning a plugin alone cannot create a matter, synthesize a parameter, or grant permission',async()=>{
+ const f=developmentFixture('只说说插件开发申请流程，不要做任何事。');
+ try{
+   const {result}=await f.dialogue([packet=>{
+     assert.equal(packet.foregroundRouting,true);
+     assert.equal(f.agent.factory.cognition.listMatters(f.agentId,{limit:1}).total,0);
+     assert.equal(f.tools.list(f.agentId).total,0);
+     return JSON.stringify({capability:{readDecision:'conversation'}});
+   },packet=>{
+     assert(!packet.foregroundRouting);
+     assert.equal(packet.boardAvailable,false);
+     assert.deepEqual(packet.capabilityCatalog,[]);
+     return '申请后要由你审核。';
+   }]);
+   assert.equal(result.text,'申请后要由你审核。');
+   assert.equal(f.agent.factory.cognition.listMatters(f.agentId,{limit:1}).total,0);
+   assert.equal(f.tools.list(f.agentId).total,0);
+ }finally{f.close();}
+});
+await test('A rejected route cannot be turned into a board or capability action in the reply',async()=>{
+ for(const output of [call('list-plugin-development',{}),JSON.stringify({board:{op:'track-development',input:{title:'不可创建'}}})]){
+   const f=developmentFixture('我只想了解插件开发申请怎么回事。');
+   try{
+     const r=await f.dialogue([JSON.stringify({capability:{readDecision:'conversation'}}),output]);
+     assert(!r.result.text.includes('不可创建'));
+     assert(f.ends.some(e=>e.error==='CONVERSATION_ONLY'));
+     assert.equal(f.agent.factory.cognition.listMatters(f.agentId,{limit:1}).total,0);
+     assert.equal(f.tools.list(f.agentId).total,0);
+   }finally{f.close();}
+ }
+});
+await test('A title match cannot run a hidden operation or mutate an unrelated board item',async()=>{
+ for(const selection of [call('list-learning-notes',{}),call('95',{}),JSON.stringify({board:{op:'create',input:{title:'另建待办'}}})]){
+   const f=developmentFixture('插件开发申请这个词是指什么？');
+   try{
+     const result=await f.dialogue([packet=>{
+       assert(packet.foregroundRouting);
+       assert(packet.boardActions.length);
+       assert(!packet.capabilityCatalog.some(row=>row.id==='list-learning-notes'));
+       return selection;
+     },packet=>{
+       const rejection=packet.capabilityObservations.at(-1);
+       assert.equal(rejection.code,'INVALID_CAPABILITY_REQUEST');
+       assert.equal(rejection.executed,false);
+       return '指的是提出一项能力开发需求，等待你确认。';
+     }]);
+     assert.equal(result.seen.length,2);
+     assert.equal(f.tools.list(f.agentId).total,0);
+     assert.equal(f.agent.factory.cognition.listMatters(f.agentId,{limit:1}).total,0);
+   }finally{f.close();}
+ }
+});
+await test('A focused board reference creates a sourced need without granting approval',async()=>{
+ const f=developmentFixture('手写批号经常重复。请登记缺失的查重能力并申请开发插件。');
+ try{
+   const r=await f.dialogue([packet=>{
+     const action=packet.boardActions.find(row=>row.op==='track-development');
+     assert(!packet.capabilityCatalog.some(t=>t.ref===action.ref));
+     assert.deepEqual(action.inputSchema.required,['title']);
+     return call(action.ref,{title:'查重'});
+   }]);
+   const {items,total}=f.agent.factory.cognition.listMatters(f.agentId,{limit:1});
+   assert.equal(total,1);
+   assert.equal(items[0].title,'查重');
+   assert(JSON.stringify(items[0]).includes(f.ownerId));
+   assert.equal(r.result.localMessageId,items[0].id);
+   assert.equal(r.seen.length,1);
+   assert(!/已提交|已批准|已开发|已安装/.test(r.result.text));
+   assert.equal(f.tools.list(f.agentId).total,0);
+ }finally{f.close();}
+});
+await test('Tracking a development request rejects forged state, disabled integrations and extra authority',async()=>{
+ const f=developmentFixture('请跟进这项新能力。');
+ try{
+   const {runBoardRequest}=await import('../plugins/become-human/cognition-dialogue.mjs');
+   const track=(input,ids=[f.ownerId])=>runBoardRequest(f.agent,{op:'track-development',input:{title:'登记',...input}},{admittedIds:ids,step:1,valid(){}});
+   for(const extra of [{origin:'owner',approved:true},{links:[]},{priority:100},{kind:'research'},{requestId:'once'}])
+     assert.throws(()=>track(extra),/INVALID_BOARD_REQUEST/);
+   assert.throws(()=>track({},[f.ownerId,randomUUID()]),/INVALID_BOARD_REQUEST/);
+   f.tools.registry.delete('list-plugin-development');
+   assert.throws(()=>track({}),/CAPABILITY_DISABLED/);
+   assert.equal(f.agent.factory.cognition.listMatters(f.agentId,{limit:1}).total,0);
+   assert.equal(f.tools.list(f.agentId).total,0);
+ }finally{f.close();}
+});
+await test('Explicit chat history lookup uses a scoped choice, executes once and preserves source ids',async()=>{
+ const f=recallFixture('用 '+conversationRecallTool+' 查一下锻炼习惯。');
+ try{
+   const r=await f.dialogue([packet=>{
+     assert.equal(packet.foregroundRouting,true);
+     assert.deepEqual(packet.capabilityCatalog.map(t=>t.id),[conversationRecallTool]);
+     assert(!JSON.stringify(packet).includes('慢跑'));
+     return call(conversationRecallTool,{queries:['慢跑']});
+   },packet=>{
+     assert.equal(packet.capabilityObservations.at(-1).result.value.matches[0].sourceId,f.sourceId);
+     return '你说过周末会去慢跑。';
+   }]);
+   assert.deepEqual(r.result.lookupRefs,[f.sourceId]);assert.equal(f.tools.list(f.agentId).total,1);
+ }finally{f.close();}
+});
+await test('Mentioning a history query, declining it or returning a malformed routing answer cannot authorize other actions',async()=>{
+ for(const [reply,error] of [[JSON.stringify({capability:{readDecision:'conversation'}}),false],
+     ['模型的内部路由文字',true],[call('list-learning-notes',{}),true],
+     [JSON.stringify({board:{op:'create',input:{title:'无关事项'}}}),true],['{"capability":{',true]]){
+   const f=recallFixture('不要调用 '+conversationRecallTool+'，我只想聊聊工具名称。');
+   try{
+     const r=await f.dialogue([packet=>{assert(packet.foregroundRouting);return reply;},packet=>{
+       if(error){const rejection=packet.capabilityObservations.at(-1);assert.equal(rejection.code,'INVALID_CAPABILITY_REQUEST');assert.equal(rejection.executed,false);}
+       return '这个词有查找的意思。';
+     }]);
+     assert.equal(r.result.text,'这个词有查找的意思。');
+     assert.equal(f.tools.list(f.agentId).total,0);
+     assert.equal(f.ends[0].state,error?'validation-rejected':'completed');
+   }finally{f.close();}
+ }
+});
+await test('Receiving a topic with no usable notes cannot authorize a preview using the routing shortcut',async()=>{
+ const f=fixture({ownerText:'请用 list-learning-notes 找一下不存在的主题，先预览。'});
+ try{
+   const r=await f.dialogue([packet=>{
+     assert.equal(packet.foregroundRouting,true);
+     return call('list-learning-notes',{query:'nonsense-zqw913'});
+   },packet=>{assert(!packet.foregroundRouting);return '未找到对应笔记。';}]);
+   assert.equal(r.result.text,'未找到对应笔记。');
+   assert.equal(f.actions.list(f.agentId).length,0);
+ }finally{f.close();}
+});
+await test('A newly registered read tool can be selected by exact local name with its original typed payload',async()=>{
+ const short='inspect-'+randomUUID().slice(0,6),id='p.'+randomUUID().replaceAll('-','').slice(0,16)+':'+short;
+ const f=fixture({ownerText:'Please use '+short+' to process this batch.'});
+ try{
+   const calls=[];
+   const schema={type:'object',properties:{parts:{type:'array',items:{type:'string'}}},required:['parts'],additionalProperties:false};
+   const spec={description:'Count parts',inputSchema:schema,effect:'read',execute:async input=>{calls.push(input);return {total:input.parts.length};}};
+   const dispose=f.tools.register(id,spec);
+   const parts=['','a','a','夏'];
+   const r=await f.dialogue([packet=>{
+     assert(packet.foregroundRouting);
+     assert.equal(packet.capabilityCatalog[0].id,id);
+     return call('1',{parts});
+   },packet=>{
+     assert.equal(packet.capabilityObservations.at(-1).tool,id);
+     assert.equal(packet.capabilityObservations.at(-1).result.value.total,4);
+     return '4';
+   }]);
+   assert.equal(r.result.text,'4');
+   assert.deepEqual(calls,[{parts}]);
+   await f.dialogue([()=>{dispose();f.tools.register(id,spec);return call('1',{parts});},packet=>{
+     assert.equal(packet.capabilityObservations.at(-1).code,'CAPABILITY_DISABLED');
+     return '工具已经变更。';
+   }]);
+   assert.equal(calls.length,1);
+ }finally{f.close();}
+});
+await test('A reviewed listing may lead to conversation without replaying the read or drafting a preview',async()=>{
+ const f=fixture();
+ try{
+   const r=await f.dialogue([call('list-learning-notes',{}),packet=>{
+     assert(packet.foregroundRouting);
+     assert(packet.availableNoteIds.includes(f.good));
+     assert(!packet.capabilityCatalog.some(t=>t.id==='list-learning-notes'));
+     return JSON.stringify({capability:{readDecision:'conversation'}});
+   },packet=>{
+     assert(!packet.foregroundRouting);
+     assert.equal(packet.capabilityObservations.length,1);
+     assert.deepEqual(packet.capabilityCatalog,[]);
+     return '已核对。';
+   }]);
+   assert.equal(r.result.text,'已核对。');
+   assert.equal(f.ends.length,2);
+   assert.equal(new Set([...f.ends.map(e=>e.rid),r.result.rid]).size,3);
+   assert(f.ends.every(e=>e.state==='completed'&&e.usageConfidence==='unknown'));
+   const consumed=f.audits.filter(a=>a.kind==='foreground-model-output-consumed');
+   assert.deepEqual(consumed.map(a=>a.data.channel),['capability','owner-routing']);
+   assert(consumed.every(a=>a.data.published===false));
+   assert.equal(f.tools.list(f.agentId).total,1);
+   assert.equal(f.actions.list(f.agentId).length,0);
+ }finally{f.close();}
+});
+await test('Typed preflight repair is private, scoped to the original adapter, and never dispatches twice',async()=>{
+ for(const outcome of ['correct','replace','clarify','redirect']){
+   const id='alpha:'+randomUUID(),field='values'+randomUUID().slice(0,5);
+   const inputSchema={type:'object',properties:{[field]:{type:'array',items:{type:'integer'}}},required:[field],additionalProperties:false};
+   const f=fixture({ownerText:'Run '+id+' with [23,11,23].'}),seen=[];
+   try{
+     const spec={description:'Count submitted values',effect:'read',inputSchema,execute:async input=>{seen.push(input);return {total:input[field].length};}};
+     const dispose=f.tools.register(id,spec),correct={[field]:[23,11,23]};
+     const steps=[call(id,{[field]:'PRIVATE_REJECTED_VALUE'}),packet=>{
+       assert.equal(packet.tool.id,id);
+       const reject=packet.capabilityObservations.at(-1);
+       assert.equal(reject.code,'INVALID_TOOL_INPUT');
+       assert.equal(reject.executed,false);
+       assert.equal(reject.validationDiagnostic.field,'input.'+field);
+       assert.equal(reject.validationDiagnostic.expectedType,'array');
+       assert(!JSON.stringify(packet).includes('PRIVATE_REJECTED_VALUE'));
+       assert.equal(f.tools.list(f.agentId).total,0);
+       if(outcome==='replace'){dispose();f.tools.register(id,spec);}
+       if(outcome==='clarify')return JSON.stringify({capability:{readDecision:'conversation'}});
+       if(outcome==='redirect')return call('list-learning-notes',{});
+       return call(id,correct);
+     }];
+     if(outcome!=='redirect')steps.push(packet=>{
+       if(outcome==='replace')assert.equal(packet.capabilityObservations.at(-1).code,'CAPABILITY_DISABLED');
+       if(outcome==='clarify')assert.deepEqual(packet.capabilityCatalog,[]);
+       if(outcome==='correct')assert.equal(packet.capabilityObservations.at(-1).result.value.total,3);
+       return outcome==='correct'?'3':'没有执行。';
+     });
+     const {result}=await f.dialogue(steps);
+     assert(!result.text.includes('PRIVATE_REJECTED_VALUE'));
+     assert.deepEqual(seen,outcome==='correct'?[correct]:[]);
+     assert.equal(f.tools.list(f.agentId).total,seen.length);
+     assert.equal(f.audits.filter(a=>a.kind==='foreground-tool-input-rejected').length,1);
+     assert(!JSON.stringify(f.audits).includes('PRIVATE_REJECTED_VALUE'));
+   }finally{f.close();}
+ }
+});
+await test('Ambiguous names, ordinary text, writes, media and external models keep the normal conversation',async()=>{
+ const {ownerToolFocus}=await import('../plugins/become-human/capability-focus.mjs');
+ const name='scope:review-v2',entry={id:name,title:'核对资料',effect:'read'};
+ const input=[{content:[{type:'text',text:'review-v2'}]}];
+ const pick=(ownerText,catalog=[entry],options={})=>ownerToolFocus({ownerText,input,catalog,calls:0,...options});
+ for(const text of ['review-v20','xreview-v2','核对资料','历史会话','学习笔记导出文件','申请开发一个插件'])assert.equal(pick(text),undefined);
+ assert.equal(pick('review-v2',[entry,{...entry,id:'peer:review-v2'}]),undefined);
+ assert.equal(pick(name,[{...entry,effect:'write'}]),undefined);
+ assert.equal(pick(name,[{...entry,externalModel:true}]),undefined);
+ assert.equal(pick(name,[entry],{input:[{content:[{type:'image'}]}]}),undefined);
+ assert.equal(pick(name,[entry],{calls:1}),undefined);
+});
+await test('Generic description terms retain the index without loading unrelated schemas',async()=>{
+ const {dialogueCapabilityView,matchingCapabilities}=await import('../plugins/become-human/capability-discovery.mjs');
+ const tools=['one','two','three'].map(id=>({id,description:'获取任务结果',effect:'read'}));
+ assert.deepEqual(dialogueCapabilityView(tools,'只给结果').capabilityCatalog,[]);
+ assert.deepEqual(dialogueCapabilityView(tools,'只给结果').capabilityIndex.map(t=>t.id),tools.map(t=>t.id));
+ assert.deepEqual(dialogueCapabilityView(tools,'只给结果',['two']).capabilityCatalog,[tools[1]]);
+ assert.deepEqual(matchingCapabilities(tools,'只给结果',3),tools);
+ assert.deepEqual(dialogueCapabilityView(tools,'one 的结果').capabilityCatalog,[tools[0]]);
+});
 await test('Foreground can propose a new ordinary DSH session and its first task in one reviewed job',async()=>{
  const f=fixture({ownerText:'新建 DSH 会话，探索最新个人助理型 Agent 的发展路径。'});
  try{
@@ -211,6 +502,30 @@ function organizerFixture(ownerText){
   const approve=row=>f.tools.approve(f.agentId,row.id,{expectedVersion:row.version,digest:row.digest});
   return {...f,execute,approve,reminders:factory.reminders,goals:factory.goals};
 }
+await test('A focused agenda and its correction share a calendar without unrelated owner state',async()=>{
+ const f=organizerFixture('帮我安排提醒，明天收快递。');
+ try{
+   const clock={at:Date.UTC(2026,9,18,16),localTime:'2026-10-19 00:00:00',localIsoWeekday:1,timeZoneOffsetMinutes:480};
+   const entry=f.messages[1].content[0],data=JSON.parse(entry.text);
+   entry.text=JSON.stringify({...data,situation:{...clock,actions:[{title:'PRIVATE_ACTION'}],lastResearch:[{question:'PRIVATE_TOPIC'}]}});
+   const assertCalendar=packet=>{
+     assert(packet.foregroundRouting);
+     assert.deepEqual(packet.clock,clock);
+     assert(!/PRIVATE_ACTION|PRIVATE_TOPIC/.test(JSON.stringify(packet)));
+   };
+   await f.dialogue([packet=>{
+     assertCalendar(packet);
+     const reminder=packet.capabilityCatalog.find(t=>t.id==='change-human-reminder');
+     return call(reminder.ref,{action:'create',rule:{kind:'after',seconds:'late'}});
+   },packet=>{
+     assertCalendar(packet);
+     assert.equal(packet.capabilityObservations.at(-1).executed,false);
+     return JSON.stringify({capability:{readDecision:'conversation'}});
+   },'明天几点提醒你？']);
+   assert.equal(f.reminders.list(f.agentId).length,0);
+   assert.equal(f.tools.list(f.agentId).total,0);
+ }finally{f.close();}
+});
 await test('agenda can page through history and open an old reminder by its exact ID',async()=>{
  const f=organizerFixture('Show all my reminders and goals.');
  const read=async input=>{
@@ -372,7 +687,7 @@ await test('Every note still present in dialogue observations is rechecked after
 });
 await test('Replaying one owner mutation with a different lookup path reuses its approval, including pre-upgrade approvals',async()=>{
  for(const fromLegacy of [false,true]){
-  const f=fixture(),tool='fixture-draft',input={title:'合成草稿'},invoke=call(tool,input);
+  const f=fixture({ownerText:'把这份草稿准备好，等我确认后再发。'}),tool='fixture-draft',input={title:'合成草稿'},invoke=call(tool,input);
   try{
     f.tools.register(tool,{description:'准备合成草稿',effect:'write',inputSchema:{type:'object',properties:{title:{type:'string'}},required:['title'],additionalProperties:false},execute:async()=>assert.fail('approval bypassed')});
     if(fromLegacy){
@@ -390,7 +705,7 @@ await test('Replaying one owner mutation with a different lookup path reuses its
  }
 });
 await test('Retrying a board mutation through a different discovery path preserves its original receipt and version',async()=>{
- const f=fixture(),board=(op,input)=>JSON.stringify({board:{op,input}});
+ const f=fixture({ownerText:'在看板上登记一项合成事项，然后改下标题。'}),board=(op,input)=>JSON.stringify({board:{op,input}});
  try{
    f.journal.get=()=>({desired:'running',epoch:1});
    const cognition=f.agent.factory.cognition=new CognitionStore(f.journal,f.domain,{factory:f.agent.factory});
@@ -637,6 +952,8 @@ await test('Public sources support natural paraphrases, direct quotes and ground
    assert.equal(seen.length,3);assert(result.text.includes(item.expected));assert(!result.text.includes('展厅全年')&&!result.text.includes('相对位置')&&!result.text.includes('送票'));
    const proof=f.audits.find(row=>row.kind==='foreground-source-rendered').data;
    assert.equal(proof.selections.length,1);assert.equal(proof.jobIds.length,1);
+   const closures=f.ends.filter(row=>row.rid===proof.review.attemptId);
+   assert.deepEqual(closures.map(row=>row.state),item.serviceUnavailable?[]:[item.verdict==='unexpected'?'validation-rejected':'completed']);
    if(item.verdict==='publish')assert.equal(proof.method,'model-reviewed-paraphrase');
   }finally{f.close();}
  }
@@ -668,38 +985,100 @@ await test('A note or list already read cannot support a reply after the reader 
 });
 await test('An ungrounded saved-note answer is consumed and corrected before one actual read',async()=>{const f=fixture({ownerText:'回到刚才那个点，展开那份笔记。'});try{const data=JSON.parse(f.messages[1].content[0].text);data.learningLookup={requested:true,currentOffers:[{noteId:f.good}]};f.messages[1].content[0].text=JSON.stringify(data);const r=await f.dialogue(['直接沿用旧助手结论。',call('read-learning-note',{noteId:f.good}),'按当前笔记保留按需条件。']);assert.equal(r.result.learningFollowUp.noteId,f.good);assert.equal(f.tools.list(f.agentId).items.length,1);assert(f.ends.some(a=>a.error==='LEARNING_NOTE_READ_REQUIRED'));}finally{f.close();}});
 await test('Repeated free-form note answers stop without tool dispatch or invented evidence',async()=>{const f=fixture({ownerText:'展开那份笔记。'});try{const data=JSON.parse(f.messages[1].content[0].text);data.learningLookup={requested:true};f.messages[1].content[0].text=JSON.stringify(data);const r=await f.dialogue(['无读取的旧答案。','第二次仍然无读取。','第三次仍然无读取。']);assert.equal(f.tools.list(f.agentId).items.length,0);assert.equal(r.result.learningFollowUp,undefined);assert(r.result.text.includes('哪一份'));assert.equal(f.ends.filter(a=>a.error==='LEARNING_NOTE_READ_REQUIRED').length,3);}finally{f.close();}});
-await test('Consumed tool model output is terminal, distinct from job execution and final reply commit',async()=>{const f=fixture();try{const r=await f.dialogue([call('list-learning-notes',{}),'已核对。']);assert.equal(f.ends.length,1);assert.equal(f.ends[0].state,'completed');assert.notEqual(f.ends[0].rid,r.result.rid);const a=f.audits.find(a=>a.kind==='foreground-model-output-consumed');assert.equal(a.data.channel,'capability');assert.equal(a.data.published,false);assert.equal(f.ends[0].usageConfidence,'unknown');}finally{f.close();}});
+await test('Consumed tool model output is terminal, distinct from job execution and final reply commit',async()=>{const f=fixture({ownerText:'请核对一下。'});try{const r=await f.dialogue([call('list-learning-notes',{}),'已核对。']);assert.equal(f.ends.length,1);assert.equal(f.ends[0].state,'completed');assert.notEqual(f.ends[0].rid,r.result.rid);const a=f.audits.find(a=>a.kind==='foreground-model-output-consumed');assert.equal(a.data.channel,'capability');assert.equal(a.data.published,false);assert.equal(f.ends[0].usageConfidence,'unknown');}finally{f.close();}});
 await test('Invalid protocol correction consumes its own rejected model output without completing the final reply',async()=>{const f=fixture();try{const r=await f.dialogue(['```json\n'+call('list-learning-notes',{})+'\n```',call('list-learning-notes',{}),'已核对。']);assert.deepEqual(f.ends.map(x=>x.state),['validation-rejected','completed']);assert.equal(f.ends[0].error,'INVALID_CAPABILITY_REQUEST');assert(f.ends.every(x=>x.rid!==r.result.rid));}finally{f.close();}});
 await test('Built-in MCP page enters the same quoted-source reply contract without saving a note',async()=>{const f=fixture({ownerText:'Read https://example.com/details#open . Is open boolean?'});try{reader(f,'mcp-read-public-page');const before=f.db.prepare('SELECT count(*) AS n FROM learning_note').get().n,r=await f.dialogue([call('mcp-read-public-page',{url:page().url}),sourceAnswer,'{"decision":"publish"}']);assert(r.seen.at(-2).foregroundSources);assert(r.result.text.includes('The open attribute is a boolean attribute.'));assert.equal(f.audits.filter(a=>a.kind==='foreground-source-rendered').length,1);assert.equal(f.db.prepare('SELECT count(*) AS n FROM learning_note').get().n,before);}finally{f.close();}});
 await test('A separate MCP transport instruction is not required inside the selected source text',async()=>{const f=fixture({ownerText:'【开发验收】请用只读 MCP 阅读 https://example.com/details 。这页对 open 属性的作用怎么说？'});try{reader(f,'mcp-read-public-page',{...page(),excerpt:'除非设置了 open 属性，否则内容不可见。'});const r=await f.dialogue([call('mcp-read-public-page',{url:page().url}),data=>{const s=data.foregroundSources.sources[0];return JSON.stringify({status:'supported',selections:[{sourceId:s.sourceId,unitId:s.units[0].unitId}],style:'answer'});},'{"decision":"publish"}']);assert(r.result.text.includes('除非设置了 open 属性，否则内容不可见。'));assert.equal(f.audits.find(a=>a.kind==='foreground-source-rendered').data.method,'model-selected-quotation');}finally{f.close();}});
 await test('Ungrounded prose after a built-in MCP read is rejected rather than published',async()=>{const f=fixture({ownerText:'Read https://example.com/details#open . Is open boolean?'});try{reader(f,'mcp-read-public-page');const r=await f.dialogue([call('mcp-read-public-page',{url:page().url}),'A made-up unobserved consequence.']);assert(!r.result.text.includes('made-up'));assert.equal(f.audits.filter(a=>a.kind==='foreground-source-rejected').length,1);}finally{f.close();}});
 await test('Custom MCP cannot obtain the built-in public-reader source contract from page-shaped output',async()=>{const f=fixture();try{reader(f,'mcp-custom-page');const r=await f.dialogue([call('mcp-custom-page',{url:page().url}),'Only an external observation.']);assert.equal(r.seen.at(-1).foregroundSources,undefined);assert.equal(r.seen.at(-1).capabilityObservations[0].untrusted,true);assert.equal(f.audits.filter(a=>a.kind==='foreground-source-rendered').length,0);}finally{f.close();}});
+await test('A trailing or truncated board command after prose is never published or executed',async()=>{
+ for(const tail of ['{"board":{"op":"create","input":{"title":"私有事项"}}}','{"board": {"op":"create","input":'] ){
+  const f=fixture({ownerText:'看看目前待办情况。'});
+  try{
+   f.journal.get=()=>({desired:'running',epoch:1});
+   f.agent.factory.cognition=new CognitionStore(f.journal,f.domain,{factory:f.agent.factory});
+   const result=await f.dialogue(['准备登记。\n\n'+tail,packet=>{
+     assert.equal(packet.boardObservations.at(-1).code,'INVALID_BOARD_REQUEST');
+     assert.equal(packet.boardObservations.at(-1).executed,false);
+     return '这次还没有登记。';
+   }]);
+   assert.equal(result.result.text,'这次还没有登记。');
+   assert.equal(f.ends.filter(r=>r.state==='validation-rejected'&&r.error==='INVALID_BOARD_REQUEST').length,1);
+   assert.equal(f.db.prepare('SELECT count(*) n FROM human_matter').get().n,0);
+  }finally{f.close();}
+ }
+});
 await test('Mixed prose and capability protocol is corrected internally without dispatch or protocol leakage',async()=>{const f=fixture();try{let calls=0;f.tools.register('fixture-empty',{description:'List fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {items:[],total:0};}});const r=await f.dialogue(['我先看看。'+call('fixture-empty',{}),call('fixture-empty',{}),'当前授权范围没有记录。']);assert.equal(r.seen[1].capabilityObservations[0].code,'INVALID_CAPABILITY_REQUEST');assert.equal(calls,1);assert.equal(r.result.text,'当前授权范围没有记录。');}finally{f.close();}});
 await test('Provider DSML text is not displayed or interpreted as an executable call',async()=>{const f=fixture();try{let calls=0;f.tools.register('fixture-empty',{description:'List fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {items:[]};}});const r=await f.dialogue(['<｜DSML｜ calls><｜DSML｜ invoke name="capability">fixture-empty</｜DSML｜ invoke></｜DSML｜ calls>',call('fixture-empty',{}),'没有记录。']);assert.equal(r.seen[1].capabilityObservations[0].code,'INVALID_CAPABILITY_REQUEST');assert.equal(calls,1);assert(!r.result.text.includes('DSML'));}finally{f.close();}});
 await test('Two protocol repairs do not consume the two real tool steps or execute rejected input',async()=>{const f=fixture();try{let calls=0;f.tools.register('fixture-route',{description:'Dynamic read fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>({n:++calls})});const r=await f.dialogue(['```json\n'+call('fixture-route',{})+'\n```','<｜DSML｜ calls>invalid</｜DSML｜ calls>',call('fixture-route',{}),call('list-learning-notes',{}),'已根据两项结果核对。']);assert.equal(calls,1);assert.equal(r.seen[2].capabilityLimits.used,0);assert.equal(r.seen[2].capabilityLimits.protocolRepairs,2);assert.equal(r.seen.at(-1).capabilityLimits.used,2);assert.equal(r.seen[1].capabilityObservations[0].executed,false);assert(r.seen[1].capabilityObservations[0].protocolCorrection);assert.equal(r.result.text,'已根据两项结果核对。');}finally{f.close();}});
 await test('Persistently invalid protocol stops after bounded repairs without dispatch or leaking raw output',async()=>{const f=fixture();try{let calls=0;f.tools.register('fixture-route',{description:'Read fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {};}});const invalid='<｜DSML｜ calls>not executable</｜DSML｜ calls>',r=await f.dialogue([invalid,invalid,invalid]);assert.equal(calls,0);assert.equal(r.seen.length,3);assert(!r.result.text.includes('DSML'));assert.equal(f.audits.filter(a=>a.kind==='capability-dialogue-protocol-rejected').length,3);assert(f.audits.filter(a=>a.kind==='capability-dialogue-protocol-rejected').every(a=>a.data.executed===false));}finally{f.close();}});
-await test('Repair after a completed read retains its observation and does not repeat that read',async()=>{const f=fixture();try{let calls=0;f.tools.register('fixture-route',{description:'Read fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {value:'observed'};}});const r=await f.dialogue([call('fixture-route',{}),'说明'+call('fixture-route',{}),call('fixture-route',{}),'observed']);assert.equal(calls,1);assert.equal(r.seen[2].capabilityLimits.used,1);assert.equal(r.seen[2].capabilityObservations[0].result.value.value,'observed');assert.equal(r.seen.at(-1).capabilityObservations.at(-1).reused,true);}finally{f.close();}});
-await test('Repeated successful empty read is marked reused and executes only once',async()=>{const f=fixture();try{let calls=0;f.tools.register('fixture-empty',{description:'List fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {items:[],total:0};}});const r=await f.dialogue([call('fixture-empty',{}),call('fixture-empty',{}),'没有记录。']);assert.equal(calls,1);assert.equal(r.seen.at(-1).capabilityObservations.at(-1).reused,true);assert.equal(r.result.text,'没有记录。');}finally{f.close();}});
+await test('Repair after a completed read retains its observation and does not repeat that read',async()=>{const f=fixture({ownerText:'先查一下再告诉我。'});try{let calls=0;f.tools.register('fixture-route',{description:'Read fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {value:'observed'};}});const r=await f.dialogue([call('fixture-route',{}),'说明'+call('fixture-route',{}),call('fixture-route',{}),'observed']);assert.equal(calls,1);assert.equal(r.seen[2].capabilityLimits.used,1);assert.equal(r.seen[2].capabilityObservations[0].result.value.value,'observed');assert.equal(r.seen.at(-1).capabilityObservations.at(-1).reused,true);}finally{f.close();}});
+await test('Repeated successful empty read is marked reused and executes only once',async()=>{const f=fixture({ownerText:'列表里有几条记录？'});try{let calls=0;f.tools.register('fixture-empty',{description:'List fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>{calls++;return {items:[],total:0};}});const r=await f.dialogue([call('fixture-empty',{}),call('fixture-empty',{}),'没有记录。']);assert.equal(calls,1);assert.equal(r.seen.at(-1).capabilityObservations.at(-1).reused,true);assert.equal(r.result.text,'没有记录。');}finally{f.close();}});
 await test('The model catalog retains dynamic service title and transport for user-selected tools',()=>{const f=fixture();try{f.tools.register('fixture-service',{title:'配置中的服务名字',description:'外部工具描述',backend:'custom-mcp-http',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>({})});const item=f.tools.contextCatalog(f.agentId).find(t=>t.id==='fixture-service');assert.equal(item.title,'配置中的服务名字');assert.equal(item.backend,'custom-mcp-http');assert.equal(item.inputSchema.type,'object');}finally{f.close();}});
-await test('Tool observations retain useful bounded content beyond the old 2000-character clip and upstream truncation',async()=>{const f=fixture();try{f.tools.register('fixture-material',{description:'Read fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>({text:'原文'.repeat(1800)+'TAIL-EVIDENCE',truncated:true})});const r=await f.dialogue([call('fixture-material',{}),'只见部分材料。']);const result=r.seen.at(-1).capabilityObservations[0].result;assert.equal(result.format,'json-value');assert(result.value.text.endsWith('TAIL-EVIDENCE'));assert.equal(result.truncated,true);}finally{f.close();}});
-await test('Malformed built-in MCP source cannot create selectable evidence units',async()=>{const f=fixture();try{reader(f,'mcp-read-public-page',{...page(),digest:'not-a-digest'});const r=await f.dialogue([call('mcp-read-public-page',{url:page().url}),data=>{assert.deepEqual(data.foregroundSources.sources,[]);return JSON.stringify({status:'insufficient',selections:[],style:'answer'});}]);assert(!r.result.text.includes('boolean'));}finally{f.close();}});
+await test('Tool observations retain useful bounded content beyond the old 2000-character clip and upstream truncation',async()=>{const f=fixture({ownerText:'帮我读取资料，说明哪些内容被截断了。'});try{f.tools.register('fixture-material',{description:'Read fixture',effect:'read',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false},execute:async()=>({text:'原文'.repeat(1800)+'TAIL-EVIDENCE',truncated:true})});const r=await f.dialogue([call('fixture-material',{}),'只见部分材料。']);const result=r.seen.at(-1).capabilityObservations[0].result;assert.equal(result.format,'json-value');assert(result.value.text.endsWith('TAIL-EVIDENCE'));assert.equal(result.truncated,true);}finally{f.close();}});
+await test('Malformed built-in MCP source cannot create selectable evidence units',async()=>{const f=fixture({ownerText:'请读取参考页面。'});try{reader(f,'mcp-read-public-page',{...page(),digest:'not-a-digest'});const r=await f.dialogue([call('mcp-read-public-page',{url:page().url}),data=>{assert.deepEqual(data.foregroundSources.sources,[]);return JSON.stringify({status:'insufficient',selections:[],style:'answer'});}]);assert(!r.result.text.includes('boolean'));}finally{f.close();}});
 await test('A follow-up can resolve the prior built-in MCP page and respects forgetting',async()=>{const f=fixture({ownerText:'Read https://example.com/details#open . Is open boolean?'});try{reader(f,'mcp-read-public-page');await f.dialogue([call('mcp-read-public-page',{url:page().url}),sourceAnswer,'{"decision":"publish"}']);const job=f.tools.list(f.agentId).items.find(j=>j.tool==='mcp-read-public-page'),now=Date.now()+3000,current=randomUUID();f.domain.source(f.agentId,{id:current,kind:'user',body:'这页里的 open 呢？'});f.db.exec('CREATE TABLE retirement(id TEXT); CREATE TABLE outbox(seq INTEGER PRIMARY KEY,agent TEXT,kind TEXT,event_key TEXT,created INTEGER); CREATE TABLE audit(seq INTEGER PRIMARY KEY,agent TEXT,kind TEXT,data TEXT)');const out=(seq,kind,key,at)=>f.db.prepare('INSERT INTO outbox VALUES(?,?,?,?,?)').run(seq,f.agentId,kind,key,at);out(1,'user','user:'+f.ownerId,job.created-100);out(2,'assistant','reply:1',job.updated+1);out(3,'user','user:'+current,now-1);const r=foregroundSourceHistory(f.agent,{ownerText:'这页里的 open 呢？',admittedIds:[current],now});assert.equal(r.mode,'deictic');assert.equal(r.materials[0].jobId,job.id);f.journal.put(f.agentId,'memoryContextBarrierAt',job.updated+2);assert.equal(foregroundSourceHistory(f.agent,{ownerText:'这页里的 open 呢？',admittedIds:[current],now}).materials.length,0);}finally{f.close();}});
 await test('Mismatched material is refused by the independent reviewer after a broad lookup',async()=>{
  const f=fixture();try{
    const r=await f.dialogue([call('list-learning-notes',{}),call('write-learning-report',{title:'AbortController report',noteIds:[f.bad]}),packet=>{
-     assert(packet.ownerMessages[0].text.includes('AbortController'));assert.deepEqual(packet.notes.map(note=>note.id),[f.bad]);assert(packet.notes[0].quotes[0].includes('HTTP 204'));
+     assert(packet.ownerMessages[0].text.includes('AbortController'));assert.deepEqual(packet.ownerMessages.map(row=>row.id),['U1']);
+     assert.deepEqual(packet.notes.map(note=>note.id),['N1']);assert(!JSON.stringify(packet).includes(f.bad));assert(packet.notes[0].quotes[0].includes('HTTP 204'));
      return '{"decision":"reject-material"}';
    },'没有对应材料。']);
+   assert.deepEqual(f.audits.find(row=>row.kind==='report-materials-reviewed').data.noteIds,[f.bad]);
    assert.equal(r.seen.at(-1).capabilityObservations.at(-1).code,'REPORT_MATERIAL_TOPIC_MISMATCH');assert.equal(f.actions.list(f.agentId).length,0);
  }finally{f.close();}
 });
 await test('Direct report without actual current-turn material review is refused',async()=>{const f=fixture();try{const r=await f.dialogue([call('write-learning-report',{title:'AbortController report',noteIds:[f.good]}),'需要先查看笔记。']);assert.equal(r.seen.at(-1).capabilityObservations[0].code,'REPORT_MATERIALS_NOT_REVIEWED');assert.equal(f.actions.list(f.agentId).length,0);}finally{f.close();}});
 const prepareReport=packet=>JSON.stringify({decision:'prepare',ownerId:packet.ownerMessages[0].id,requestQuote:packet.ownerMessages[0].text,sources:packet.notes.map(note=>({noteId:note.id,quoteIndex:0}))});
+await test('A named read carries its evidence into a separately reviewed preview',async()=>{
+ const f=fixture({ownerText:'用 list-learning-notes 查现有学习笔记，生成 AbortController 的学习报告预览供我审批。'});
+ try{
+   await f.dialogue([packet=>{
+     assert.deepEqual(packet.capabilityCatalog.map(t=>t.id),['list-learning-notes']);
+     return call(packet.capabilityCatalog[0].ref,{});
+   },packet=>{
+     assert(packet.foregroundRouting);
+     assert.equal(packet.capabilityObservations?.[0]?.tool,'list-learning-notes');
+     assert(packet.availableNoteIds.includes(f.good));
+     const target=packet.capabilityCatalog.find(t=>t.id==='write-learning-report');
+     return call(target.ref,{title:'AbortController',noteIds:[f.good]});
+   },prepareReport]);
+   const jobs=f.tools.list(f.agentId).items;
+   assert.equal(jobs.length,2);
+   const pending=jobs.find(j=>j.tool==='write-learning-report');
+   assert.equal(pending.status,'awaiting-approval');
+   assert.deepEqual(pending.input.noteIds,[f.good]);
+   assert.equal(f.audits.filter(a=>a.kind==='report-materials-reviewed').length,1);
+   await assert.rejects(fs.access(pending.prepared.path),{code:'ENOENT'});
+ }finally{f.close();}
+});
+await test('A named application lookup permits a separate sourced board choice after the read',async()=>{
+ const f=fixture({ownerText:'先用 list-plugin-development 查开发申请。如果没有查重功能，我要登记这个需求。'});
+ try{
+   f.journal.get=()=>({desired:'running',epoch:1});
+   f.agent.factory.cognition=new CognitionStore(f.journal,f.domain,{factory:f.agent.factory});
+   let count=0;
+   f.tools.register('list-plugin-development',{title:'查看插件开发申请',description:'仅查看申请开发的记录',effect:'read',backend:'plugin-development',scope:'current-human-proposals',
+     inputSchema:{type:'object',properties:{},additionalProperties:false},execute:async()=>{count++;return {items:[],total:0};}});
+   await f.dialogue([call('list-plugin-development',{}),packet=>{
+     assert.equal(packet.capabilityObservations?.[0]?.result?.value.total,0);
+     assert(!packet.capabilityCatalog.some(t=>t.id==='list-plugin-development'));
+     const target=packet.boardActions.find(t=>t.op==='track-development');
+     return call(target.ref,{title:'查重功能'});
+   }]);
+   assert.equal(count,1);
+   assert.equal(f.tools.list(f.agentId).total,1);
+   assert.equal(f.agent.factory.cognition.listMatters(f.agentId,{limit:1}).total,1);
+ }finally{f.close();}
+});
 await test('A requested cross-language report using reviewed source excerpts creates one unexecuted approval preview',async()=>{
  const f=fixture({ownerText:'Prépare un rapport sur la possibilité d’interrompre une requête réseau.'});
  try{
    await f.dialogue([call('read-learning-note',{noteId:f.good}),call('write-learning-report',{title:'Uso della cancellazione delle richieste',noteIds:[f.good]}),prepareReport]);
    const job=f.tools.list(f.agentId).items.find(row=>row.tool==='write-learning-report');
+   const receipt=f.audits.find(row=>row.kind==='report-materials-reviewed').data;
+   assert.deepEqual(f.ends.filter(row=>row.rid===receipt.attemptId).map(row=>row.state),['completed']);
    assert.equal(job.status,'awaiting-approval');assert.deepEqual(job.input.noteIds,[f.good]);await assert.rejects(fs.access(job.prepared.path));
  }finally{f.close();}
 });
@@ -713,6 +1092,8 @@ await test('An annotation, a guessed receipt or a quoted request cannot grant a 
        if(decision==='bad-source')value.sources[0].quoteIndex=1000;else value.ownerId=randomUUID();
        return JSON.stringify(value);
      },'好。']);
+     const receipt=f.audits.find(row=>row.kind==='report-materials-reviewed').data;
+     assert.deepEqual(f.ends.filter(row=>row.rid===receipt.attemptId).map(row=>row.state),[decision==='reject-request'?'completed':'validation-rejected']);
      assert.equal(r.seen.at(-1).capabilityObservations.at(-1).code,decision==='reject-request'?'REPORT_NOT_REQUESTED':'INVALID_REPORT_MATERIAL_REVIEW');
      assert.equal(f.actions.list(f.agentId).length,0);
    }finally{f.close();}

@@ -9,7 +9,7 @@ import http from 'node:http';
 import net from 'node:net';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {randomUUID,createHash} from 'node:crypto';
+import {randomUUID,createHash,randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {parseArgs} from 'node:util';
 import {pathToFileURL,fileURLToPath} from 'node:url';
@@ -47,7 +47,7 @@ export class ReleaseInstallHost {
  constructor({home,exe,cache,pnpm,record=async()=>{},personaPreset='zhiqiu'}){
   Object.assign(this,{home,exe,cache,pnpm,record,personaPreset});this.profileName=exe?'desktop':'web';this.profile=path.join(home,'profiles',this.profileName);
   this.managerHome=path.join(home,...(exe?['become-human-desktop']:[]),'become-human-manager');
-  this.calls=[];this.ownerText='安装升级验收 '+randomUUID();this.answer='已经收到这条安装验收消息。';this.provider='release-install-fixture';this.model='fixture-chat';
+  this.calls=[];this.fixtureApiKey='isolated-fixture-only';this.ownerText='安装升级验收 '+randomUUID();this.answer='已经收到这条安装验收消息。';this.provider='release-install-fixture';this.model='fixture-chat';
   const system=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(APPDATA|LOCALAPPDATA|USERPROFILE|TEMP|TMP|PATH|PATHEXT|SystemRoot|SystemDrive|ComSpec|WINDIR|ProgramData|ProgramFiles(\(x86\))?|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i.test(k)));
   this.env={...system,...(process.platform!=='win32'?{HOME:home}:{}),...(exe?{ELECTRON_RUN_AS_NODE:'1'}:{}),DSH_HOME:home,CI:'true',DSH_TELEMETRY_ENABLED:'false',DSH_TELEMETRY_DISABLED:'1',BH_QA_SYNTHETIC_API_KEY:'isolated-fixture-only',PNPM_HOME:path.join(cache,'pnpm-home'),XDG_CACHE_HOME:path.join(cache,'metadata'),npm_config_cache:path.join(cache,'npm'),npm_config_registry:'https://registry.npmjs.org/'};
  }
@@ -68,7 +68,7 @@ export class ReleaseInstallHost {
    delete this.env[key];this.env.PATH=bin+path.delimiter+priorPath;
   }
   this.fixture=http.createServer(async(req,res)=>{try{
-   assert.equal(req.url,'/v1/chat/completions');assert.equal(req.method,'POST');assert.equal(req.headers.authorization,'Bearer isolated-fixture-only');
+   assert.equal(req.url,'/v1/chat/completions');assert.equal(req.method,'POST');assert(req.headers.authorization==='Bearer '+this.fixtureApiKey,'Synthetic authorization did not match');
    let body='';for await(const part of req){body+=part;if(body.length>2*1024*1024)throw Error('REQUEST_TOO_LARGE');}const request=JSON.parse(body);
    assert.equal(request.model,this.model);
    const review=request.messages.map(row=>{try{return JSON.parse(row.content);}catch{return null;}}).find(row=>Array.isArray(row?.replyUnits));
@@ -110,13 +110,22 @@ export class ReleaseInstallHost {
   const dir=path.join(this.profile,'node_modules/dsh-become-human-web');assert.equal((await fs.lstat(dir)).isSymbolicLink(),false,'Install must not reuse a source junction');
   const archiveFilesVerified=await verifyArchiveFiles(tgz,dir),manifest=JSON.parse(await fs.readFile(path.join(dir,'package.json'),'utf8'));await this.record('installed',{version:manifest.version,archiveSha256:sha(await fs.readFile(tgz)),archiveFilesVerified,actualCli:true});return manifest.version;
  }
- async start(){
-  const started=Date.now();let run,ready;
+ async start({expectMissingCredential=false}={}){
+  const started=Date.now();let run,ready,desktopSecret;
   if(this.exe){
    const resources=process.platform==='darwin'?path.resolve(path.dirname(this.exe),'../Resources'):path.join(path.dirname(this.exe),'resources');
    const runtime=path.join(resources,'app.asar/dsh'),support=path.join(resources,'runtime');
    run=this.launch(['--expose-internals',path.join(runtime,'node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'),runtime,this.profile,path.join(support,'primary-runtime'),path.join(support,'primary-runtime/dependencies/pnpm/bin/pnpm.mjs'),path.join(support,'bin')],true);
-   const messages=new Promise((resolve,reject)=>run.child.on('message',message=>{if(message?.type==='ready')resolve(new URL(message.url));if(message?.type==='fatal')reject(Error('Desktop fatal'));}));
+   // Desktop 0.3 requests a fresh credential over its parent IPC channel.
+   // This test owns the child and creates a new secret for every boot.
+   const messages=new Promise((resolve,reject)=>run.child.on('message',message=>{
+    if(message?.type==='starting'&&!desktopSecret){
+     desktopSecret=randomBytes(32).toString('base64url');
+     run.child.send({type:'desktop-auth',secret:desktopSecret},error=>{if(error)reject(error);});
+    }
+    if(message?.type==='ready'){try{resolve(new URL(message.url));}catch{reject(Error('Invalid Desktop ready URL'));}}
+    if(message?.type==='fatal')reject(Error('Desktop fatal: '+redact(message.message??'').slice(0,500)));
+   }));
    ready=await Promise.race([messages,run.exit.then(()=>{throw Error('Desktop exited '+run.tail);}),delay(90000,undefined,{ref:false}).then(()=>{throw Error('Desktop startup timed out');})]);
   }else{
    const probe=net.createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));
@@ -124,9 +133,23 @@ export class ReleaseInstallHost {
    run=this.launch(['--input-type=module','-e',code],true);
    ready=await until(async()=>{if(run.child.exitCode!==null)throw Error('Web exited '+run.tail);const file=path.join(this.managerHome,'launch.json');try{if((await fs.stat(file)).mtimeMs<started)return false;const data=JSON.parse(await fs.readFile(file,'utf8'));const url=new URL(data.url);return url.port===String(port)&&url;}catch{return false;}});
   }
-  const login=await fetch(ready,{redirect:'manual',signal:AbortSignal.timeout(10000)});assert.equal(login.status,303);const cookie=login.headers.getSetCookie().map(s=>s.split(';')[0]).join('; ');assert(cookie);
+  assert.equal(ready.hostname,'127.0.0.1','Test host must be local');
+  let cookie;
+  if(desktopSecret&&ready.pathname==='/'&&!ready.search){
+   cookie='dsh-desktop-session='+desktopSecret;
+  }else{
+   const login=await fetch(ready,{redirect:'manual',signal:AbortSignal.timeout(10000)});
+   assert.equal(login.status,303);cookie=login.headers.getSetCookie().map(s=>s.split(';')[0]).join('; ');
+  }
+  assert(cookie);
   this.rpc=async(method,payload)=>{const resp=await fetch(new URL('/api/become-human-native',ready),{method:'POST',headers:{cookie,origin:ready.origin,'content-type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method:'become-human-native',payload:{method,payload}}),signal:AbortSignal.timeout(90000)});assert.equal(resp.status,200);const packet=await resp.json();if(!packet.result?.ok)throw Error('RPC '+(payload.op??payload.kind)+' '+JSON.stringify(packet.result?.error));return packet.result.value;};
   const state=await this.read('state');assert.equal(state.setup.environment.sourceProfile,this.profileName);assert(state.setup.environment.supported);this.hostVersion=state.setup.environment.dsh;
+  if(expectMissingCredential){
+   assert(!state.setup.required);
+   assert.equal(state.status,'unavailable');
+   assert.equal(state.manager.error,'MODEL_CREDENTIAL_MISSING');
+   return state;
+  }
   if(state.setup.required)await this.control('setup-complete',{requestId:randomUUID(),expectedRevision:state.setup.revision,provider:this.provider,model:this.model,ownerName:'',personaPreset:this.personaPreset,budgetPreset:'low',timeZone:'Asia/Shanghai',startAutonomy:false});
   const chat=await this.read('chat-state');if(this.sessionId)assert.equal(chat.sessionId,this.sessionId);this.sessionId=chat.sessionId;
   const info=JSON.parse(await fs.readFile(path.join(this.managerHome,'runtime-home/manager-process.json'),'utf8'));assert.equal(info.managerPid,run.child.pid);run.workerPid=info.workerPid;
@@ -181,17 +204,19 @@ async function verifyWorkAssistant(host){
 }
 
 async function main(){
- const {values}=parseArgs({options:{tgz:{type:'string'},old:{type:'string'},exe:{type:'string'},'pnpm-js':{type:'string'},'cache-dir':{type:'string'},'home-parent':{type:'string'},output:{type:'string'},mode:{type:'string'},'baseline-only':{type:'boolean'},'work-assistant':{type:'boolean'}}});assert(values.tgz&&(values.mode==='fresh'&&!values['baseline-only']||values.old),'--tgz required; upgrade and baseline runs also require --old');assert(!values.mode||['fresh','upgrade'].includes(values.mode),'--mode must be fresh or upgrade');
+ const {values}=parseArgs({options:{tgz:{type:'string'},old:{type:'string'},exe:{type:'string'},'old-exe':{type:'string'},'pnpm-js':{type:'string'},'cache-dir':{type:'string'},'home-parent':{type:'string'},output:{type:'string'},mode:{type:'string'},'baseline-only':{type:'boolean'},'work-assistant':{type:'boolean'}}});assert(values.tgz&&(values.mode==='fresh'&&!values['baseline-only']||values.old),'--tgz required; upgrade and baseline runs also require --old');assert(!values.mode||['fresh','upgrade'].includes(values.mode),'--mode must be fresh or upgrade');
  const tgz=await fs.realpath(values.tgz),old=values.old?await fs.realpath(values.old):null,exe=values.exe?await fs.realpath(values.exe):undefined,pnpm=values['pnpm-js']?await fs.realpath(values['pnpm-js']):undefined;
+ const oldExe=values['old-exe']?await fs.realpath(values['old-exe']):undefined;
+ if(oldExe)assert(exe&&values.mode!=='fresh'&&!values['baseline-only'],'--old-exe requires a Desktop upgrade');
  const evidence=path.resolve(values.output??path.join(repository,'.dsh-verify/stable-release/install',exe?'desktop':'web',String(Date.now())));await fs.mkdir(evidence,{recursive:true});
  const parent=path.resolve(values['home-parent']??os.tmpdir());await fs.mkdir(parent,{recursive:true});const root=await fs.mkdtemp(path.join(await fs.realpath(parent),'human-release-install-'));
- const report={startedAt:new Date().toISOString(),baselineOnly:!!values['baseline-only'],candidateSha256:sha(await fs.readFile(tgz)),previousSha256:old?sha(await fs.readFile(old)):null,platform:exe?'desktop':'web',exe,pnpm,root,realProviderCalls:0,phases:[],homes:[]};if(pnpm)report.packageManager={version:JSON.parse(await fs.readFile(path.resolve(pnpm,'../../package.json'),'utf8')).version,sha256:sha(await fs.readFile(pnpm)),kind:'isolated-node-js-cli'};
+ const report={startedAt:new Date().toISOString(),baselineOnly:!!values['baseline-only'],candidateSha256:sha(await fs.readFile(tgz)),previousSha256:old?sha(await fs.readFile(old)):null,platform:exe?'desktop':'web',exe,oldExe,pnpm,root,realProviderCalls:0,phases:[],homes:[]};if(pnpm)report.packageManager={version:JSON.parse(await fs.readFile(path.resolve(pnpm,'../../package.json'),'utf8')).version,sha256:sha(await fs.readFile(pnpm)),kind:'isolated-node-js-cli'};
  if(!exe&&!pnpm)report.packageManager=await npxPackageManager();
  const record=async(name,value)=>{report.phases.push({name,...value});await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify(report,null,2));console.log(name,JSON.stringify(value));};
  await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify(report,null,2));
  let host;try{
   for(const mode of values['baseline-only']?['baseline']:values.mode?[values.mode]:['fresh','upgrade']){
-   host=new ReleaseInstallHost({home:path.join(root,mode),personaPreset:mode==='fresh'&&values['work-assistant']?'work-assistant':'zhiqiu',exe,pnpm,cache:path.resolve(values['cache-dir']??path.join(repository,'.dsh-verify/stable-release/install-cache')),record:(name,data)=>record(mode+':'+name,data)});await host.prepare();report.homes.push({mode,home:host.home,profile:host.profile,managerHome:host.managerHome});
+   host=new ReleaseInstallHost({home:path.join(root,mode),personaPreset:mode==='fresh'&&values['work-assistant']?'work-assistant':'zhiqiu',exe:mode==='upgrade'&&oldExe?oldExe:exe,pnpm,cache:path.resolve(values['cache-dir']??path.join(repository,'.dsh-verify/stable-release/install-cache')),record:(name,data)=>record(mode+':'+name,data)});await host.prepare();report.homes.push({mode,home:host.home,profile:host.profile,managerHome:host.managerHome});
    const baselineVersion=await host.install(mode==='fresh'?tgz:old);const initial=await host.start();assert.equal(initial.manager.version,baselineVersion);
    if(mode==='fresh'&&values['work-assistant'])await verifyWorkAssistant(host);
    await host.control('message',{requestId:randomUUID(),text:host.ownerText});if((await host.read('chat-state')).desired==='paused')await host.control('once');await until(async()=>{const c=await host.read('chat-state');return c.messages.some(m=>m.kind==='assistant'&&m.text===host.answer);});await host.pause();
@@ -201,11 +226,20 @@ async function main(){
    assert((await host.read('plugin-center')).lifecycle.some(p=>p.owner===extension.name));
    const before=await host.read('export');assert(before.memories.some(m=>m.type==='episode'&&JSON.stringify(m).includes(host.ownerText)),'Owner episode not persisted');
    const tools=(await host.read('tool-catalog')).filter(t=>t.available).map(t=>t.id).sort();assert(tools.length>0);const calls=host.calls.length;await host.stop();
-   if(mode==='upgrade')await host.install(tgz);
+   if(mode==='upgrade'){
+    if(oldExe){
+     await record('upgrade:previous-host',{hostVersion:host.hostVersion,version:baselineVersion});
+     host.exe=exe;
+    }
+    await host.install(tgz);
+   }
    const after=await host.start();assert.equal(after.manager.version,JSON.parse(await fs.readFile(path.join(host.profile,'node_modules/dsh-become-human-web/package.json'),'utf8')).version);
    assert.equal((await host.read('chat-state')).desired,'paused','User pause must survive installation and reopen');
    const persisted=await host.read('export');assert.deepEqual(persisted.profile,before.profile);assert.deepEqual(persisted.memories,before.memories);assert.deepEqual(persisted.messages,before.messages);assert.equal(host.calls.length,calls,'Completed chat replayed on reopen');
-   const afterTools=new Set((await host.read('tool-catalog')).filter(t=>t.available).map(t=>t.id));for(const id of tools)assert(afterTools.has(id),'Existing capability lost: '+id);
+   const afterTools=new Set((await host.read('tool-catalog')).filter(t=>t.available).map(t=>t.id));
+   // Old builds included arithmetic. Only an explicitly installed plugin adds it now.
+   for(const id of tools)if(id!=='calculate-numbers')assert(afterTools.has(id),'Existing capability lost: '+id);
+   if(mode!=='baseline')assert(!afterTools.has('calculate-numbers'),'The optional arithmetic plugin was installed by default');
    const pluginCenter=await host.read('plugin-center');assert.equal(pluginCenter.items.filter(p=>p.name===extension.name&&p.registered).length,1);assert.equal(pluginCenter.lifecycle.filter(p=>p.owner===extension.name).length,1);
    await record(mode+':preservation',{hostVersion:host.hostVersion,version:after.manager.version,sessionId:host.sessionId,persona:true,memoryRecords:before.memories.length,messages:before.messages.length,userPause:true,availableCapabilities:afterTools.size,extensionRegisteredOnce:true,noRepeatedModelCalls:true});
    if(values['baseline-only']){await host.close();host=null;continue;}

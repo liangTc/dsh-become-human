@@ -8,10 +8,13 @@ import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import {getDshRuntimeVersion} from '@deepseek-ai/dsh-app-boot';
 import {RuntimeSupervisor} from './supervisor.mjs';
+import {serverAuthenticatesRoutes} from './runtime/dsh-compatibility.mjs';
 import {rememberWebServiceHost} from './dsh-launch.mjs';
 import {saveConfiguration} from './configuration-save.mjs';
 import {RuntimeExtensions} from './extensions.mjs';
 import {PluginDevelopment} from './plugin-development.mjs';
+import {readBuiltinModelCatalog} from './source-models.mjs';
+import {ModelSourceSync} from './model-source-sync.mjs';
 import {HumanOnboarding} from './onboarding.mjs';
 import {RemoteGateway} from './remote.mjs';
 import {SingleImIngress} from './im-ingress.mjs';
@@ -77,7 +80,31 @@ export async function apply(ctx,config){
   ctx.provide('becomeHumanRemote',Object.freeze({contractVersion:1,registerAdapter:(kind,adapter)=>remote.register(kind,adapter),receive:(channelId,envelope)=>remote.receive(channelId,envelope)}));
   let bootError;if(!await updater.readyToBoot())bootError='UPDATE_RESTART_OR_RECOVERY_REQUIRED';else if(extensions.blocked)bootError='EXTENSION_RECOVERY_REQUIRED';else if(!onboarding.required&&onboarding.supported)try{await runtime.start();await updater.afterBoot();}catch(error){bootError=safeOperationCode(error,'WORKER_START_FAILED');}
   else if(!onboarding.supported)bootError=onboarding.describe().error??onboarding.issues[0]?.code??'SETUP_ENVIRONMENT_UNSUPPORTED';
-  let closing=false,tick,lastRemoteError=null;
+  let closing=false,tick,lastRemoteError=null,operations=Promise.resolve();
+  const modelSync=new ModelSourceSync({runtime,onboarding,remote,canApply:()=>!closing&&!updater.blocksRuntime&&!updater.busy&&!extensions.active&&!extensions.blocked&&!development.active});
+  const refreshModels=(force=false)=>{
+    const current=operations.catch(()=>{}).then(async()=>{
+      if(!closing)await modelSync.check(force);
+      if(runtime.cookie)bootError=null;
+    });
+    operations=current;return current;
+  };
+  // Keep credential detection independent of remote channel timeouts. At
+  // most one scheduled read is queued; a later event marks that read dirty.
+  let modelTimer,modelRunning=false,modelNotified=false;
+  const scheduleModels=(ms=1500)=>{
+    if(closing||modelRunning)return;
+    clearTimeout(modelTimer);
+    modelTimer=setTimeout(async()=>{
+      if(closing)return;
+      modelRunning=true;modelNotified=false;
+      try{await refreshModels();}catch(error){remoteFailure(error,'model-sync');}
+      finally{modelRunning=false;scheduleModels(modelNotified?120:1500);}
+    },ms);
+  };
+  // DSH emits the first event for adapter membership changes. Also watch the
+  // profile stamp for model-only edits and rotations which emit neither event.
+  for(const event of ['llm/adapters-updated','loader/volatile-update'])ctx.on?.(event,()=>{modelSync.invalidate();modelNotified=true;scheduleModels(120);});
    let feedbackProjection=null;
    async function syncFeedback(){
      if(!runtime.cookie)return;
@@ -90,21 +117,23 @@ export async function apply(ctx,config){
   const remoteFailure=(error,operation)=>{lastRemoteError={at:Date.now(),code:safeOperationCode(error,'REMOTE_OPERATION_FAILED'),operation};try{remote.recordError(error,{operation});}catch(storageError){runtime.recordLifecycle('remote-error-store-failed',{code:safeOperationCode(storageError,'REMOTE_ERROR_STORE_FAILED'),originalCode:lastRemoteError.code});}};
   const remoteStatus=()=>{try{return remote.status();}catch(error){remoteFailure(error,'remote-status');return {sessionMode:'single',unavailable:true,lastError:latestRemoteError(),channels:[],deliveries:[],deliveryParts:[]};}};
   const schedule=()=>{if(closing)return;tick=setTimeout(async()=>{try{
-    if(!updater.blocksRuntime&&!updater.busy&&!onboarding.required){
+    if(!remote.maintenance&&!updater.blocksRuntime&&!updater.busy&&!onboarding.required){
       if(runtime.cookie)await remote.tick();
-       if(!closing)await syncFeedback();
-      if(!closing)void development.advance().catch(error=>remoteFailure(error,'plugin-development'));
+      if(!closing&&!remote.maintenance)await syncFeedback();
+      if(!closing&&!remote.maintenance)void development.advance().catch(error=>remoteFailure(error,'plugin-development'));
     }
-  }catch(error){remoteFailure(error,'remote-tick');}finally{schedule();}},1500);};schedule();
+  }catch(error){remoteFailure(error,'remote-tick');}finally{schedule();}},1500);};schedule();scheduleModels(100);
   async function state(mode='full'){
-    if(mode==='chat-state'){
-      try{const chat=await runtime.state(mode);return {...chat,setup:onboarding.describe(),manager:{version:manifest.version,health:runtime.health(chat)}};}
-      catch(error){return {status:'unavailable',sessionId:null,setup:onboarding.describe(),manager:{version:manifest.version,error:bootError??safeOperationCode(error,'WORKER_UNAVAILABLE'),health:runtime.health()}};}
-    }
-    try{const s=await runtime.state(),remoteState=remoteStatus();let imState;try{imState=await im.describe();}catch(error){remoteFailure(error,'im-describe');imState={error:safeOperationCode(error,'IM_STATUS_FAILED'),channels:[],paired:[]};}const health=runtime.health(s);if(health.status==='healthy'&&(remoteState.unavailable||imState.error))health.status='degraded';return {...s,setup:onboarding.describe(),manager:{version:manifest.version,independentProcess:true,sessionMode:'single',modelSelection:runtime.selection,health,lastRemoteError:latestRemoteError(remoteState.lastError)},remote:remoteState,im:imState};}
-    catch{return {version:manifest.version,setup:onboarding.describe(),sessionId:null,desired:'paused',status:'unavailable',agentBusy:false,canThink:false,interactiveOnly:true,provider:'尚未配置',model:'',used:0,budget:config.tokenBudget,remaining:0,successes:0,intervalMs:config.intervalMs,inbox:0,persona:'',memory:'',messages:[],memories:[],attempts:[],audit:[],receipt:0,manager:{version:manifest.version,independentProcess:true,sessionMode:'single',error:bootError??runtime.lastError??(onboarding.required?'SETUP_REQUIRED':'WORKER_UNAVAILABLE'),health:runtime.health(),lastRemoteError:latestRemoteError()},remote:remoteStatus()};}
+    return modelSync.snapshot(setup=>readState(mode,setup));
   }
-  let operations=Promise.resolve();
+  async function readState(mode,setup){
+    if(mode==='chat-state'){
+      try{const chat=await runtime.state(mode);return {...chat,setup,manager:{version:manifest.version,health:runtime.health(chat)}};}
+      catch(error){return {status:'unavailable',sessionId:null,setup,manager:{version:manifest.version,error:bootError??safeOperationCode(error,'WORKER_UNAVAILABLE'),health:runtime.health()}};}
+    }
+    try{const s=await runtime.state(),remoteState=remoteStatus();let imState;try{imState=await im.describe();}catch(error){remoteFailure(error,'im-describe');imState={error:safeOperationCode(error,'IM_STATUS_FAILED'),channels:[],paired:[]};}const health=runtime.health(s);if(health.status==='healthy'&&(remoteState.unavailable||imState.error))health.status='degraded';return {...s,setup,manager:{version:manifest.version,independentProcess:true,sessionMode:'single',modelSelection:runtime.selection,health,lastRemoteError:latestRemoteError(remoteState.lastError)},remote:remoteState,im:imState};}
+    catch{return {version:manifest.version,setup,sessionId:null,desired:'paused',status:'unavailable',agentBusy:false,canThink:false,interactiveOnly:true,provider:'尚未配置',model:'',used:0,budget:config.tokenBudget,remaining:0,successes:0,intervalMs:config.intervalMs,inbox:0,persona:'',memory:'',messages:[],memories:[],attempts:[],audit:[],receipt:0,manager:{version:manifest.version,independentProcess:true,sessionMode:'single',error:bootError??runtime.lastError??(onboarding.required?'SETUP_REQUIRED':'WORKER_UNAVAILABLE'),health:runtime.health(),lastRemoteError:latestRemoteError()},remote:remoteStatus()};}
+  }
   const mutate=input=>operations=operations.catch(()=>{}).then(async()=>{
     if(!input||typeof input!=='object')throw new Error('INVALID_REQUEST');
     if(input.op==='update-check')return updater.check(input.channel);
@@ -112,15 +141,20 @@ export async function apply(ctx,config){
     if(updater.busy||updater.blocksRuntime)throw new Error('UPDATE_RESTART_OR_RECOVERY_REQUIRED');
     if(input.op==='extension-stage'){if(onboarding.required)throw new Error('SETUP_REQUIRED');return extensions.stageArchive(input);}
     if(input.op==='extension-apply'){if(onboarding.required)throw new Error('SETUP_REQUIRED');const job=await extensions.submit(input);return {extensionJob:job};}
+    // A status read needs only the current session and the stored proposal.
+    // Keep it available while that session's worker restarts for installation.
+    if(input.op==='plugin-development-review'){
+      if(onboarding.required)throw new Error('SETUP_REQUIRED');
+      return development.review(input);
+    }
     if(extensions.active&&!(extensions.waitingForIdle&&['message','pause','remote-reply'].includes(input.op)))throw new Error('EXTENSION_OPERATION_BUSY');
     if(extensions.blocked&&!['runtime-stop','remote-reply','delivery-confirm'].includes(input.op))throw new Error('EXTENSION_RECOVERY_REQUIRED');
-    if(input.op==='setup-refresh'){await onboarding.refresh();return state();}
+    if(input.op==='setup-refresh'){await modelSync.check(true);return state();}
     if(input.op==='setup-reset'){await onboarding.reset(input);bootError=null;return state();}
     if(input.op==='setup-complete'){await onboarding.complete(input);bootError=null;return state();}
     if(onboarding.required)throw new Error('SETUP_REQUIRED');
     if(input.op==='session-delete-confirm'&&development.active)throw new Error('EXTENSION_OPERATION_BUSY');
     if(input.op==='plugin-development-propose'){if(input.requirementBasis?.kind==='owner-request')throw Error('DEVELOPMENT_SOURCE_NOT_VISIBLE');return development.propose({...input,requirementBasis:{version:1,kind:'agent-proposal',sources:[]}});}
-    if(input.op==='plugin-development-review')return development.review(input);
     if(input.op==='plugin-development-approve')return development.approve(input);
     if(input.op==='plugin-development-reject')return development.reject(input);
     if(input.op==='plugin-development-request-changes'){const result=await development.requestChanges(input);await syncFeedback().catch(error=>remoteFailure(error,'plugin-development-feedback'));return result;}
@@ -138,13 +172,16 @@ export async function apply(ctx,config){
     else if(input.op==='runtime-stop')await remote.stopRuntime();
     else if(input.op==='experience-reflection-withdraw')await runtime.control(input);
     else if(input.op==='delivery-confirm'){const delivery=await remote.confirmDelivery(input);return {state:await state(),delivery};}
-    else if(['public-source-check','conversation-summary-retry','relationship-configure','work-observation-configure','work-observation-check','work-observation-retry','work-observation-forget','work-observation-annotate','board-item-create','board-item-update','board-item-transition','board-focus-set','board-focus-clear','board-reflection-apply','board-reflection-dismiss','tool-submit','tool-cancel','tool-approve','capability-configure','capability-mcp-discover','goal-revise','goal-review','goal-propose-gap','usage-prices-save','persona-development-configure','persona-development-revert','memory-lifecycle-configure','memory-lifecycle-restore','memory-lifecycle-pin','memory-lifecycle-archive','memory-lifecycle-recover','development-review-retry','action-propose-report','action-approve','action-cancel','pause','start','once','message','retry','persona','receipt','reminder-create','reminder-cancel','schedule-create','schedule-update','schedule-toggle','schedule-cancel','goal-propose','goal-transition','goal-retry','memory-save','memory-revise','memory-forget','note-revise','profile-save','profile-rollback','execution-save','data-save','skill-save','skill-toggle','skill-rollback','autonomy-configure','autonomy-pause','autonomy-resume','autonomy-retry-task','autonomy-grant','autonomy-grant-revoke','learning-feedback','learning-note-delete','session-delete-preview','session-delete-confirm','session-delete-recover','delete-fixture-preview','delete-fixture-confirm','delete-fixture-recover'].includes(input.op)){
+    else if(['public-source-check','conversation-summary-retry','relationship-configure','work-observation-configure','work-observation-check','work-observation-retry','work-observation-forget','work-observation-annotate','board-item-create','board-item-update','board-item-transition','board-focus-set','board-focus-clear','board-reflection-apply','board-reflection-dismiss','tool-cancel','tool-approve','capability-configure','capability-mcp-discover','goal-revise','goal-review','goal-propose-gap','usage-prices-save','persona-development-configure','persona-development-revert','memory-lifecycle-configure','memory-lifecycle-restore','memory-lifecycle-pin','memory-lifecycle-archive','memory-lifecycle-recover','development-review-retry','action-approve','action-cancel','pause','start','once','message','retry','persona','receipt','reminder-create','reminder-cancel','schedule-create','schedule-update','schedule-toggle','schedule-cancel','goal-propose','goal-transition','goal-retry','recall-feedback','person-speech','memory-save','memory-revise','memory-forget','note-revise','profile-save','profile-rollback','execution-save','data-save','skill-save','skill-toggle','skill-rollback','autonomy-configure','autonomy-pause','autonomy-resume','autonomy-retry-task','autonomy-grant','autonomy-grant-revoke','learning-feedback','learning-note-delete','session-delete-preview','session-delete-confirm','session-delete-recover'].includes(input.op)){
       if(input.op==='session-delete-confirm')remote.preference('reply-enabled',false);
-      const control={...input,...(input.op==='message'?{origin:'web'}:{})},result=await (['pause','start','once'].includes(input.op)?remote.controlRuntime(control):runtime.control(control,input.op==='message'?'web':undefined));if(input.op.startsWith('action-')&&result?.action)return {state:await state(),action:result.action};if(input.op==='capability-mcp-discover'&&result?.mcpDiscovery)return {state:await state(),mcpDiscovery:result.mcpDiscovery};
+      const control={...input,...(input.op==='message'?{origin:'web'}:{})},result=await (['pause','start','once'].includes(input.op)?remote.controlRuntime(control):runtime.control(control,['message','person-speech'].includes(input.op)?'web':undefined));if(input.op.startsWith('action-')&&result?.action)return {state:await state(),action:result.action};if(input.op==='capability-mcp-discover'&&result?.mcpDiscovery)return {state:await state(),mcpDiscovery:result.mcpDiscovery};
     }else throw new Error('UNKNOWN_OPERATION');
     return state();
   });
   async function read(input){
+    if(input.kind==='model-catalog')return readBuiltinModelCatalog(onboarding.config,input.provider);
+    if(input.kind==='model-sync')return onboarding.modelSync??null;
+    if(modelSync.current&&onboarding.modelSync?.state==='applying')await modelSync.current;
     if(input.kind==='update')return updater.status();
     if(input.kind==='state'||input.kind==='chat-state')return state(input.kind==='chat-state'?'chat-state':'full');
     if(input.kind==='setup')return onboarding.refresh();
@@ -155,6 +192,7 @@ export async function apply(ctx,config){
     if(input.kind==='extension-page-call')return pageBridge.call(input,'read');
     const current=await runtime.state('runtime-status');if(input.sessionId&&input.sessionId!==current.sessionId)throw new Error('STALE_SESSION');
     if(input.kind==='delivery-review')return remote.deliveryReview(input);
+    if(input.kind==='brain-timeline')return remote.withDeliveryTrace(current.sessionId,await runtime.read({...input,sessionId:current.sessionId}));
     if(input.kind==='activity'){
       const [worker,local]=await Promise.all([runtime.read({...input,sessionId:current.sessionId}),Promise.resolve(remote.events.query(current.sessionId,input))]);
       const limit=input.limit??25,items=[...worker.items,...local.items].sort((a,b)=>b.time-a.time||(a.id<b.id?1:-1)).slice(0,limit),last=items.at(-1);
@@ -177,24 +215,25 @@ export async function apply(ctx,config){
     try{const reader=request.body?.getReader(),parts=[];let bytes=0;if(reader)while(true){const r=await reader.read();if(r.done)break;bytes+=r.value.length;if(bytes>8388608){await reader.cancel();return Response.json({error:'TOO_LARGE'},{status:413});}parts.push(Buffer.from(r.value));}const input=JSON.parse(Buffer.concat(parts).toString());if(bytes>8192&&!['media-upload','extension-stage'].includes(input.op))return Response.json({error:'TOO_LARGE'},{status:413});return Response.json(await mutate(input));}
     catch(error){const code=error.message;return Response.json({error:/^[A-Z][A-Z0-9_]{2,64}$/.test(code)?code:'MANAGER_CONTROL_FAILED'},{status:error.status??400});}
   }});
-  const serve=(route,file,type,transform)=>ctx.webServer.register({path:route,kind:'exact',handler:async(req,res)=>{
-    if(!ctx.connection.authorizeIndex(req,res))return;if(req.method!=='GET'){res.writeHead(405);res.end();return;}
-    let body=await fs.readFile(new URL(file,import.meta.url),'utf8');if(transform)body=await transform(body);
-    res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(body);
-  }});
-  ctx.webServer.register({path:'/become-human-extension-client.js',kind:'exact',handler:async(req,res)=>{
-    if(!ctx.connection.authorizeIndex(req,res))return;if(req.method!=='GET'){res.writeHead(405);res.end();return;}
+  const hostAuth=serverAuthenticatesRoutes(runtimeVersion);
+  const auth=hostAuth?{auth:'required'}:{};
+  ctx.webServer.register({path:'/become-human-extension-client.js',kind:'exact',...auth,handler:async(req,res)=>{
+    if(!hostAuth&&!ctx.connection.authorizeIndex(req,res))return;if(req.method!=='GET'){res.writeHead(405);res.end();return;}
     try{const url=new URL(req.url,'http://localhost'),script=await pageBridge.script({key:url.searchParams.get('key'),fingerprint:url.searchParams.get('fingerprint')});res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(script);}catch{res.writeHead(409,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('EXTENSION_PAGE_UNAVAILABLE');}
   }});
-  serve('/become-human','./runtime/panel.html','text/html',async html=>html.replace('</main>',(await fs.readFile(new URL('./remote-panel.html',import.meta.url),'utf8'))+'</main>').replace('</body>','<script src="/become-human-remote.js" defer></script></body>'));
-  serve('/become-human-client.js','./runtime/client.js','text/javascript');serve('/become-human-remote.js','./remote-client.js','text/javascript');
+  // Old bookmarks now open the authenticated Human workspace.
+  ctx.webServer.register({path:'/become-human',kind:'exact',...auth,handler:(req,res)=>{
+    if(!hostAuth&&!ctx.connection.authorizeIndex(req,res))return;
+    if(req.method!=='GET'){res.writeHead(405);res.end();return;}
+    res.writeHead(302,{Location:'/?human=1','Cache-Control':'no-store'});res.end();
+  }});
   if(profile?.name!=='desktop'){
     const temporary=path.join(root,'launch-'+crypto.randomUUID()+'.tmp');
     await fs.writeFile(temporary,JSON.stringify({url:ctx.connection.authenticatedUrl('http://127.0.0.1:'+ctx.webServer.port+'/')}),{mode:0o600,flag:'wx'});
     try{await fs.rename(temporary,path.join(root,'launch.json'));}
     finally{await fs.rm(temporary,{force:true});}
   }
-  ctx.effect(()=>async()=>{closing=true;clearTimeout(tick);if(runtime.runtimeLease)runtime.recordLifecycle('manager-shutdown-requested');await im.close();await operations.catch(error=>runtime.recordLifecycle('manager-control-failed-on-close',{code:safeOperationCode(error,'MANAGER_CONTROL_FAILED')}));await development.close();await updater.close();await extensions.close();await hostCapabilities.close();await remote.close();await runtime.close({preserveRun:true});releaseRunningLock(managerLease);});
+  ctx.effect(()=>async()=>{closing=true;clearTimeout(tick);clearTimeout(modelTimer);if(runtime.runtimeLease)runtime.recordLifecycle('manager-shutdown-requested');await im.close();await operations.catch(error=>runtime.recordLifecycle('manager-control-failed-on-close',{code:safeOperationCode(error,'MANAGER_CONTROL_FAILED')}));await development.close();await updater.close();await extensions.close();await hostCapabilities.close();await remote.close();await runtime.close({preserveRun:true});releaseRunningLock(managerLease);});
   }catch(error){
     let stopped=true;for(const component of [startupDevelopment,startupUpdater,startupExtensions,startupHost,startupIm,startupRemote,startupRuntime])if(component)try{await component.close();}catch(closeError){stopped=false;startupRuntime?.recordLifecycle('manager-start-cleanup-failed',{code:safeOperationCode(closeError,'MANAGER_CLEANUP_FAILED')});}
     if(stopped)releaseRunningLock(managerLease);throw error;

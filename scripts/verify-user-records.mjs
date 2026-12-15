@@ -25,6 +25,18 @@ test('task and event exports preserve typed stream evidence without exporting pr
  assert.deepEqual(logSafe(events.task('human','task1'))[0].data.failureFacts,stored);
  assert.deepEqual(logSafe({streamCounts:{reasoning:'secret',text:-1,finish:1},reasoningChars:'private'}),{streamCounts:{finish:1}});
 });
+test('text-only rejection exports a typed native signal, never function arguments or arbitrary finish text',()=>{
+ const save=db.prepare('UPDATE attempt SET failure_facts=? WHERE id=?');
+ const output=facts=>{
+   save.run(JSON.stringify(facts),'a1');
+   return modelRecord(journal,'human',{attemptId:'a1',export:true}).failureFacts;
+ };
+ assert.deepEqual(output({streamFinish:'tool-calls',nativeToolOutput:true,tool_calls:[{arguments:'secret'}]}),{streamFinish:'tool-calls',nativeToolOutput:true});
+ assert.deepEqual(output({streamFinish:'private-data',nativeToolOutput:'unsafe'}),{streamFinish:'other'});
+ assert.deepEqual(output({diagnostic:{upstreamCode:'PI_AI_ERROR',upstreamMessage:'private',httpStatus:502}}),{upstreamCode:'PI_AI_ERROR',httpStatus:502});
+ assert.deepEqual(output({diagnostic:{upstreamCode:'UNLISTED_CODE',upstreamMessage:'private',httpStatus:600}}),{});
+ save.run(null,'a1');
+});
 test('exact retained input and response are read on demand, not reconstructed',()=>{const r=modelRecord(journal,'human',{attemptId:'a1',taskId:'task1'});assert.equal(r.messages[0].content[0].text,'请核对今天的安排');assert.equal(r.response,'这是实际返回');assert.equal(r.request,undefined);assert.equal(r.messages[0].content[1].image_url.url,'[图片编码已省略]');});
 test('cross-session, mismatched task and retired reads are denied',()=>{assert.throws(()=>modelRecord(journal,'other',{attemptId:'a1'}),/TASK_NOT_FOUND/);assert.throws(()=>modelRecord(journal,'human',{attemptId:'a1',taskId:'other'}),/TASK_NOT_FOUND/);assert.throws(()=>modelRecord(journal,'retired',{attemptId:'a1'}),/SESSION_RETIRED/);});
 test('historical missing, empty returned output and partial failed output remain distinct',()=>{db.prepare('UPDATE attempt SET response_text=NULL WHERE id=?').run('a1');assert.equal(modelRecord(journal,'human',{attemptId:'a1'}).responseRecorded,false);db.prepare("UPDATE attempt SET response_text='',state='failed',error='EMPTY_MODEL_OUTPUT' WHERE id=?").run('a1');const r=modelRecord(journal,'human',{attemptId:'a1'});assert.equal(r.responseRecorded,true);assert.equal(r.response,'');assert.equal(r.error,'EMPTY_MODEL_OUTPUT');db.prepare('UPDATE attempt SET response_text=? WHERE id=?').run('部分已收到','a1');assert.equal(modelRecord(journal,'human',{attemptId:'a1'}).response,'部分已收到');});

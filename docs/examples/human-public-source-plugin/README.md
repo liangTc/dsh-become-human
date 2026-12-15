@@ -2,7 +2,7 @@
 
 Human beta.22 的可选示例，包版本 0.3.0。不是默认订阅服务，也不是学习任务：定时读取明确配置的公开页面或订阅地址，内容未变化就等待，变化才提供一个行为机会。模型可以选择观察或等待；观察结果不自动发给主人。
 
-在此目录运行 `npm pack --ignore-scripts`。然后在 **Human → 设置 → 更多设置 → 工具与技能 → 行为扩展** 输入服务器本机安装包路径，确认信任并安装。也可按 [CLI 安装说明](../../BEHAVIOR_API.md) 安装到 Human 后台 profile，不要安装到宿主管理 profile。Web 的“配置”可直接填写名称、地址和检查间隔，可单独停用来源；格式及首次提供内容在高级选项中。高级 JSON 仍可编辑完整节点数组。对应的 `human-extensions.patch.yml` 示例为：
+在此目录运行 `npm pack --ignore-scripts`。然后在 **Human → 插件 → 安装与管理** 选择生成的安装包或输入服务器本机安装包路径，确认信任并安装。也可按 [CLI 安装说明](../../BEHAVIOR_API.md) 安装到 Human 后台 profile，不要安装到宿主管理 profile。Web 的“配置”可直接填写名称、地址和检查间隔，还可单独停用来源。格式及首次提供内容在高级选项中。以下是对应的 `human-extensions.patch.yml` 示例。
 
 ```yaml
 - id: human-extension.public-source-example

@@ -1,3 +1,4 @@
+import {alreadyShared,materialAlreadyShared} from './topic-memory.mjs';
 import {createHash} from 'node:crypto';
 import {contactDraft,outputDiagnostic} from './learning.mjs';
 import {learningInvitationResult} from './learning-policy.mjs';
@@ -13,10 +14,11 @@ export function contactPublicationHold(agent,task,now=Date.now()){
   const last=agent.session.snapshotEvents().findLast(e=>e.type==='user/message');
   const owner=last?{id:last.data.id,time:last.time}:null,anchor=owner?.id??'initial:'+task.persona_version;
   const social=socialStatus(journal,domain,id,s,now,owner);
+  if(social.contactHold)return social.contactHold.reason;
   if(task.kind==='chat')return task.checkpoint.anchor!==social.anchor?'contact-anchor-changed':social.reason;
   if(task.kind==='share-insight'){
     const note=agent.factory.learningPack?.available(s)&&store.offerableNote(id,store.note(id,task.checkpoint.noteId));
-    if(!note||note.feedback?.value==='not-now'||journal.value(id,'learning-shared:'+note.id,false))return 'learning-invitation-deferred';
+    if(!note||materialAlreadyShared(journal,id,note,now)||note.feedback?.value==='not-now'||journal.value(id,'learning-shared:'+note.id,false))return 'learning-invitation-deferred';
     const disposition=routeDisposition(journal,domain,id,(note.data.researchQuestion??'')+' '+note.data.title,now);
     const lastContact=Math.max(journal.value(id,'lastAutonomousContact',0),owner?.time??journal.value(id,'autonomyActivatedAt',now));
     return disposition.cooldownUntil>now||s.socialEnabled&&!social.canContact||now-lastContact<s.contactCooldownMs?'learning-invitation-deferred':null;
@@ -65,6 +67,7 @@ export async function executeContact(ctx){
     let reason=contactPublicationHold(agent,task);
     if(!reason&&!await reviewContact(ctx,response))reason='contact-grounding-wait';
     reason??=contactPublicationHold(agent,task);
+    if(!reason&&alreadyShared(journal,id,response.contactBasis,Date.now(),settings.socialTopicCooldownMs))reason='contact-source-already-shared';
     if(reason){
       journal.endAttempt(response.rid,{state:'wait',usage:response.usage,usageConfidence:response.usage?'reported':'unknown',textChars:response.text.length,reasoningChars:response.reasoningChars});
       journal.audit(id,'social-publication-deferred',{taskId:task.id,reason});

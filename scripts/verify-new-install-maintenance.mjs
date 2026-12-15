@@ -62,7 +62,7 @@ try{
   const full=brainTimeline(management,agent,{...range,exportScope:'range',limit:15});
   assert.equal(full.total,162);assert.equal(full.items.length,full.total);assert.equal(full.partial,false);assert.equal(full.hasMore,false);
   const chat=full.items.find(item=>item.id==='chat:1437');
-  assert.equal(chat.status,'success');assert.equal(chat.actions.length,4053);assert.equal(chat.actions[1].findings[0].reason,'没有发送回执。');assert.equal(chat.actions[0].reason,'conversation-behavior');
+  assert.equal(chat.status,'success');assert.equal(chat.actions.length,4053);assert.equal(chat.actions[1].findings,undefined);assert.deepEqual(chat.actions[1].issueKinds,['unsupported-tool-progress']);assert.equal(chat.actions[0].reason,'conversation-behavior');
   assert.deepEqual(chat.actions[0].issueKinds,['unsupported-tool-progress']);assert.equal(chat.actions[0].stage,'conversation-review');
   assert.equal(full.items.find(item=>item.id==='chat:1438').status,'suspended');assert(!JSON.stringify(chat).includes('PRIVATE_UNEXPORTED'));
   const selected=full.items.slice(1,16).map(item=>item.id);
@@ -95,6 +95,15 @@ try{
   const legacy=brainTimeline(management,agent,{...range,query:'正文为 0 个字符'}).items[0].actions.slice(-2);
   assert.deepEqual(legacy[0].failureFacts,{textChars:0,reasoningChars:41});
   assert.equal(legacy[1].failureFacts,undefined);
+  const lost={streamFinish:'error',textChars:0,reasoningChars:141};
+  tag('attempt-failed',{error:'MODEL_EXECUTION_FAILED',failureFacts:{phase:'stream',...lost,diagnostic:{category:'incomplete-stream',upstreamCode:'PI_AI_ERROR',upstreamMessage:'PRIVATE_UNEXPORTED'}}});
+  for(const options of [{},{exportScope:'range'}]){
+    const group=brainTimeline(management,agent,{...range,...options,query:'PI_AI_ERROR'}).items[0];
+    const step=group.actions.at(-1);
+    assert.equal(step.stage,'stream');assert.deepEqual(step.failureFacts,{...lost,upstreamCode:'PI_AI_ERROR'});
+    assert.equal(step.reason,'incomplete-stream');assert(!JSON.stringify(step).includes('PRIVATE_UNEXPORTED'));
+    if(!options.exportScope)assert.match(step.detail,/推理/);
+  }
   console.log('PASS: full range beyond preview caps, selected page, one complete activity, rejection diagnostics, publication and preemption states.');
   console.log('PASS: profile without DSH_HOME, explicit directory, legacy compatibility, HTTP diagnostics, cancellation, and independent maintenance batch states.');
 }finally{db.close();}

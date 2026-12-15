@@ -3,14 +3,14 @@ import {ToolJobDetail} from './native-tools';
 import {ActionDetail} from './native-actions';
 import {DisclosureChevron,useDisclosure} from './native-disclosure';
 
-const sources:Record<string,string>={autonomy:'自主执行',goal:'目标计划',schedule:'定时任务',tool:'工具作业',action:'文件产物'};
+const sources:Record<string,string>={autonomy:'自主执行',goal:'目标计划',schedule:'定时任务',tool:'操作记录',action:'报告'};
 const groups=[['pending','待执行'],['running','执行中'],['attention','需处理'],['done','已结束']];
 const labels:Record<string,string>={ready:'已排队',executing:'执行中',running:'执行中',suspended:'保留进度，等待续行','waiting-budget':'等待额度',pending:'尚未开始',proposed:'待确认',active:'已激活',paused:'已暂停',blocked:'受阻','needs-evidence':'需要补证','awaiting-review':'等待验收','awaiting-approval':'等待批准',completed:'执行完成',failed:'执行失败',cancelled:'已终止',expired:'已到期',unknown:'结果未知',queued:'已排队',approved:'已批准',committed:'已写入会话',staged:'待提交',prepared:'待批准',rejected:'未批准',draft:'草稿',archived:'记录已归档'};
 const time=(value:any)=>Number.isFinite(Number(value))&&Number(value)>0?new Date(Number(value)).toLocaleString('zh-CN',{hour12:false}):'未记录';
 const list=(value:any):any[]=>Array.isArray(value)?value:[];
 const text=(value:any):string=>typeof value==='string'?value:typeof value==='number'?String(value):value?.summary??value?.text??value?.title??value?.reason??'';
 const origin=(row:any)=>row.origin==='owner'?'主人指定':row.origin==='agent'?'Agent 提出':row.origin==='autonomous'?'自主触发':row.origin==='foreground'?'聊天触发':'';
-const sectionFor:Record<string,string>={goal:'goals',schedule:'tasks',tool:'tools',action:'actions'};
+const sectionFor:Record<string,string>={goal:'goals',schedule:'tasks'};
 
 function useTaskBoard(api:any,sessionId:string,filters:any,nonce:number){
   const key=JSON.stringify(filters),[result,setResult]=useState<any>({data:null,error:'',loading:true,key:'',sessionId});
@@ -49,22 +49,22 @@ export function taskTreeDisclosureIds(rows:any[],depth=0):string[]{
   return rows.flatMap((step:any,index:number)=>{const key=String(step.id??'step-'+depth+'-'+index);return ['step:'+key,'step-attempts:'+key,...list(step.attempts??step.task?.attempts).map((attempt:any,i:number)=>'step-attempt:'+key+':'+(attempt.id??i)),...taskTreeDisclosureIds(step.children,depth+1)];});
 }
 
-function TaskTree({rows,ui,onTask,disclosure,depth=0}:any){
+function TaskTree({rows,ui,onTask,onAction,disclosure,depth=0}:any){
   if(!list(rows).length||depth>4)return null;
   return <ol className="hn-task-tree">{rows.map((step:any,index:number)=>{
     const taskId=step.taskId??step.task?.recordId??step.task?.taskId??step.task?.id,attempts=list(step.attempts??step.task?.attempts),key=String(step.id??'step-'+depth+'-'+index),node='step:'+key,attemptNode='step-attempts:'+key;
     return <li key={key}><details className="hn-compact-node" open={disclosure.isOpen(node)} onToggle={event=>disclosure.setOpen(node,event.currentTarget.open)}><summary><DisclosureChevron/><strong>{index+1}. {step.title??step.question??'步骤'}</strong><span className="hn-board-status">{step.statusLabel??labels[step.status]??step.status??'未记录'}</span></summary><div className="hn-compact-node-content">
       {step.summary?<p>{step.summary}</p>:null}{step.reason?<p className="hn-note">原因：{ui.errorText(text(step.reason))}</p>:null}
       {step.task?<p className="hn-board-caption">关联执行：{step.task.statusLabel??labels[step.task.status]??step.task.status??'未记录'}</p>:null}
-      {step.noteId??step.result?.noteId?<p>已关联笔记</p>:null}{step.actionId?<p>已关联文件产物</p>:null}
+      {step.noteId??step.result?.noteId?<p>已关联笔记</p>:null}{step.actionId?<ui.Button onClick={()=>onAction(step.actionId)}>查看报告</ui.Button>:null}
       {taskId?<ui.Button onClick={()=>onTask(taskId)}>查看执行记录</ui.Button>:null}
       {attempts.length?<div className="hn-task-attempt-summary"><h4>执行尝试 · {attempts.length} 次</h4>{attempts.map((attempt:any,i:number)=><div className="hn-attempt-row" key={attempt.id??i}><span>第 {i+1} 次 · {attempt.statusLabel??labels[attempt.status??attempt.state]??attempt.status??attempt.state??'已记录'}</span><span className="hn-note">{time(attempt.started??attempt.created)}{attempt.error??attempt.reason?' · '+ui.errorText(text(attempt.error??attempt.reason)):''}</span></div>)}</div>:null}
-      <TaskTree rows={step.children} {...{ui,onTask,disclosure}} depth={depth+1}/>
+      <TaskTree rows={step.children} {...{ui,onTask,onAction,disclosure}} depth={depth+1}/>
     </div></details></li>;
   })}</ol>;
 }
 
-function BoardDetail({row:initial,api,sessionId,ui,onClose,onTask,onSection,onTool,onAction}:any){
+function BoardDetail({row:initial,api,sessionId,ui,onClose,onTask,onSection,onAction}:any){
   const result=useTaskBoard(api,sessionId,{source:initial.source,recordId:initial.recordId,limit:1},0),row=result.data?.items?.[0]??initial;
   const {Detail,Button}=ui,source=row.source,taskId=source==='autonomy'?row.taskId??row.recordId:null,destination=sectionFor[source];
   const disclosure=useDisclosure(JSON.stringify([sessionId,initial.source,initial.recordId])),nodeIds=['metadata',...taskTreeDisclosureIds(row.children),...list(row.attempts).map((attempt:any,index:number)=>'attempt:'+(attempt.id??index))];
@@ -76,41 +76,73 @@ function BoardDetail({row:initial,api,sessionId,ui,onClose,onTask,onSection,onTo
     <details className="hn-compact-node" open={disclosure.isOpen('metadata')} onToggle={event=>disclosure.setOpen('metadata',event.currentTarget.open)}><summary><DisclosureChevron/><strong>时间与进度</strong><span className="hn-board-count">更新 {time(row.updated)}</span></summary><div className="hn-compact-node-content"><dl className="hn-board-facts"><div><dt>创建时间</dt><dd>{time(row.created)}</dd></div><div><dt>更新时间</dt><dd>{time(row.updated)}</dd></div>{row.dueAt?<div><dt>计划时间</dt><dd>{time(row.dueAt)}</dd></div>:null}{row.progress?<div><dt>已完成步骤</dt><dd>{row.progress.completed} / {row.progress.total}</dd></div>:null}</dl></div></details>
     <section className="hn-group"><h4>执行结果</h4><ResultSummary {...{row,ui}}/></section>
     {row.usage?<p className="hn-note">模型请求 {row.usage.requests} 次 · 供应商报告 {Number(row.usage.reportedTokens??0).toLocaleString('zh-CN')} token{row.usage.unknownUsageRequests?' · '+row.usage.unknownUsageRequests+' 次用量不完整':''} · 保守准入量 {Number(row.usage.conservativeAdmission??0).toLocaleString('zh-CN')}</p>:null}
-    {list(row.children).length?<section className="hn-task-detail-section"><h4>目标步骤 · {row.children.length} 步</h4><TaskTree rows={row.children} {...{ui,onTask,disclosure}}/></section>:null}
+    {list(row.children).length?<section className="hn-task-detail-section"><h4>目标步骤 · {row.children.length} 步</h4><TaskTree rows={row.children} {...{ui,onTask,onAction,disclosure}}/></section>:null}
     {list(row.attempts).length?<section className="hn-task-detail-section"><h4>执行尝试 · {row.attempts.length} 次</h4>{row.attempts.map((a:any,i:number)=>{const node='attempt:'+(a.id??i);return <details className="hn-compact-node" key={a.id??i} open={disclosure.isOpen(node)} onToggle={event=>disclosure.setOpen(node,event.currentTarget.open)}><summary><DisclosureChevron/><strong>第 {i+1} 次 · {a.statusLabel??labels[a.status??a.state]??a.status??a.state}</strong><time>{time(a.started??a.created)}</time></summary><div className="hn-compact-node-content"><p>开始 {time(a.started??a.created)}{a.ended?' · 结束 '+time(a.ended):''}</p>{a.reason?<p>{ui.errorText(text(a.reason))}</p>:null}</div></details>;})}</section>:null}
-    <div className="hn-row hn-dialog-actions">{taskId?<Button primary onClick={()=>onTask(taskId)}>查看任务经过</Button>:null}{source==='tool'?<Button primary onClick={()=>onTool(row.jobId??row.recordId)}>查看工具回执</Button>:null}{source==='action'?<Button primary onClick={()=>onAction(row.actionId??row.recordId)}>查看文件与审批</Button>:null}{row.goalId&&source!=='goal'?<Button onClick={()=>onSection('goals')}>管理关联目标</Button>:null}{destination?<Button onClick={()=>onSection(destination)}>前往{sources[source]}管理</Button>:null}{row.matterId?<Button onClick={()=>onSection('attention')}>查看关注事项</Button>:null}<Button onClick={()=>onSection('reflections')}>查看结果反思</Button></div>
-    <p className="hn-board-caption">状态来自当前保留的实际记录。暂停、重试、验收及写入审批在对应管理页处理。</p>
+    <div className="hn-row hn-dialog-actions">{taskId?<Button primary onClick={()=>onTask(taskId)}>查看任务经过</Button>:null}{row.goalId&&source!=='goal'?<Button onClick={()=>onSection('goals')}>管理关联目标</Button>:null}{destination?<Button onClick={()=>onSection(destination)}>前往{sources[source]}管理</Button>:null}{row.matterId?<Button onClick={()=>onSection('attention')}>查看关注事项</Button>:null}<Button onClick={()=>onSection('reflections')}>查看结果反思</Button></div>
+    <p className="hn-board-caption">点开步骤可查看相关记录。</p>
   </Detail>;
 }
 
 export default function TaskBoard({api,s,busy,ui,onSection}:any){
-  const {Button,Field,Input,Select,Empty,TaskDetail}=ui,[query,setQuery]=useState(''),[dates,setDates]=useState({from:'',to:''}),[filters,setFilters]=useState<any>({query:'',source:'all',group:'all',from:Date.now()-86400000,offset:0,limit:20}),[nonce,setNonce]=useState(0),[selected,setSelected]=useState<any>(null),[returnTo,setReturnTo]=useState<any>(null),[taskId,setTaskId]=useState(''),[toolId,setToolId]=useState(''),[actionId,setActionId]=useState('');
+  const {Button,Field,Input,Select,Empty,TaskDetail}=ui,[query,setQuery]=useState(''),[dates,setDates]=useState({from:'',to:''}),[filters,setFilters]=useState<any>({query:'',source:'all',group:'all',offset:0,limit:20}),[nonce,setNonce]=useState(0),[selected,setSelected]=useState<any>(null),[returnTo,setReturnTo]=useState<any>(null),[taskId,setTaskId]=useState(''),[toolId,setToolId]=useState(''),[actionId,setActionId]=useState('');
   const [view,setView]=useState<'list'|'board'>('list');
   useEffect(()=>{const timer=setTimeout(()=>setFilters(old=>old.query===query.trim()?old:{...old,query:query.trim(),offset:0}),300);return ()=>clearTimeout(timer);},[query]);
   const result=useTaskBoard(api,s.sessionId,filters,nonce),data=result.data,rows=list(data?.items),counts=data?.filteredCounts??data?.counts??{};
   const columns=useMemo(()=>groups.map(([id,title])=>({id,title,rows:rows.filter((r:any)=>r.group===id)})).filter(column=>filters.group==='all'?column.rows.length>0:column.id===filters.group),[rows,filters.group]);
-  const filter=(key:string,value:string)=>setFilters(old=>({...old,[key]:value,offset:0}));
+  const reset=(group='all')=>{
+    setQuery('');setDates({from:'',to:''});
+    setFilters(old=>({...old,query:'',source:'all',group,from:undefined,to:undefined,offset:0}));
+  };
+  const filter=(key:string,value:string)=>{
+    if(key==='group'&&value==='attention')reset('attention');
+    else setFilters(old=>({...old,[key]:value,offset:0}));
+  };
   const dateRangeInvalid=!!dates.from&&!!dates.to&&new Date(dates.from).valueOf()>new Date(dates.to).valueOf();
   const applyDates=()=>setFilters(old=>({...old,from:dates.from?new Date(dates.from).valueOf():undefined,to:dates.to?new Date(dates.to).valueOf():undefined,offset:0}));
-  const advancedFilters=[filters.source!=='all'?sources[filters.source]??filters.source:'',filters.group!=='all'?groups.find(([id])=>id===filters.group)?.[1]??filters.group:'',filters.from!==undefined||filters.to!==undefined?'已限定更新时间':''].filter(Boolean);
+  const advancedFilters=[filters.source!=='all'?sources[filters.source]??filters.source:'',filters.from!==undefined||filters.to!==undefined?(filters.from!==undefined?time(filters.from):'不限')+' 至 '+(filters.to!==undefined?time(filters.to):'现在'):''].filter(Boolean);
   const openTask=(id:string)=>{setReturnTo(selected);setSelected(null);setTaskId(id);},navigate=(section:string)=>{setSelected(null);setReturnTo(null);setTaskId('');onSection(section);};
   const openRecord=(row:any)=>{setReturnTo(null);if(row.source==='autonomy')setTaskId(row.taskId??row.recordId);else if(row.source==='tool')setToolId(row.jobId??row.recordId);else if(row.source==='action')setActionId(row.actionId??row.recordId);else setSelected(row);};
-  return <section className="hn-task-board" aria-label="任务看板总览"><div className="hn-row hn-between"><p className="hn-note">点击任务查看结果、关联对话与执行记录。每 15 秒刷新。</p><Button disabled={result.loading} onClick={()=>setNonce(n=>n+1)}>{result.loading?'正在刷新…':'刷新任务'}</Button></div>
-    <div className="hn-task-stats" aria-label="任务统计">{groups.map(([id,label])=><button type="button" key={id} aria-pressed={filters.group===id} onClick={()=>filter('group',filters.group===id?'all':id)}><span>{label}</span><strong>{counts[id]??'—'}</strong></button>)}</div>
-    <div className="hn-row"><Button onClick={()=>{setDates({from:'',to:''});setFilters(old=>({...old,from:Date.now()-86400000,to:undefined,offset:0}));}}>只看近 24 小时</Button><Button onClick={()=>{setDates({from:'',to:''});setFilters(old=>({...old,from:undefined,to:undefined,offset:0}));}}>查看全部历史</Button></div><div className="hn-task-search"><Field label="搜索任务"><Input type="search" value={query} maxLength={160} onChange={setQuery} placeholder="任务名称或原因"/></Field></div>
-    <details className="hn-task-more-filters"><summary><span>更多筛选</span><span className="hn-board-count">{advancedFilters.length?advancedFilters.length+' 项生效 · '+advancedFilters.join(' · '):'类型、状态与时间'}</span></summary><div className="hn-fields"><Field label="任务类型"><Select value={filters.source} options={[["all","全部类型"],...Object.entries(sources)]} onChange={(v:string)=>filter('source',v)}/></Field><Field label="任务状态"><Select value={filters.group} options={[["all","全部状态"],...groups]} onChange={(v:string)=>filter('group',v)}/></Field><Field label="更新时间 · 从本地时间"><Input type="datetime-local" value={dates.from} onChange={(v:string)=>setDates(old=>({...old,from:v}))}/></Field><Field label="更新时间 · 至本地时间"><Input type="datetime-local" value={dates.to} onChange={(v:string)=>setDates(old=>({...old,to:v}))}/></Field></div>{dateRangeInvalid?<p role="alert">结束时间不能早于开始时间。</p>:null}<div className="hn-row"><Button disabled={dateRangeInvalid} onClick={applyDates}>应用时间范围</Button><Button onClick={()=>{setDates({from:'',to:''});setFilters(old=>({...old,from:undefined,to:undefined,offset:0}));}}>清除时间范围</Button><Button onClick={()=>{setDates({from:'',to:''});setFilters(old=>({...old,source:'all',group:'all',from:undefined,to:undefined,offset:0}));}}>重置更多筛选</Button></div></details>
+  return <section className="hn-task-board" aria-label="任务看板总览">
+    <div className="hn-task-stats" aria-label="任务统计">{groups.map(([id,label])=><button type="button" key={id} title={id==='attention'?'查看全部历史中需要处理的事项':undefined} aria-pressed={filters.group===id} onClick={()=>filter('group',filters.group===id?'all':id)}><span>{label}{id==='attention'&&(advancedFilters.length||query)?' · 全部':''}</span><strong>{(id==='attention'?data?.counts?.attention:undefined)??counts[id]??'—'}</strong></button>)}</div>
+    <div className="hn-task-toolbar">
+      <Input aria-label="搜索任务" type="search" value={query} maxLength={160} onChange={setQuery} placeholder="搜索任务名称或原因"/>
+      <div className="hn-task-view-switch" role="group" aria-label="任务呈现方式">
+        <button type="button" aria-pressed={view==='list'} onClick={()=>setView('list')}>列表</button>
+        <button type="button" aria-pressed={view==='board'} onClick={()=>setView('board')}>分栏</button>
+      </div>
+      <Button disabled={result.loading} onClick={()=>setNonce(n=>n+1)}>{result.loading?'刷新中':'刷新'}</Button>
+    </div>
+    <details className="hn-task-more-filters">
+      <summary>筛选<span className="hn-board-count">{advancedFilters.length?advancedFilters.join(' · '):'全部类型 · 全部时间'}</span></summary>
+      <div className="hn-fields">
+        <Field label="任务类型" wide><Select value={filters.source} options={[["all","全部类型"],...Object.entries(sources)]} onChange={(v:string)=>filter('source',v)}/></Field>
+        <Field label="更新于"><Input type="datetime-local" value={dates.from} onChange={(v:string)=>setDates(old=>({...old,from:v}))}/></Field>
+        <Field label="至"><Input type="datetime-local" value={dates.to} onChange={(v:string)=>setDates(old=>({...old,to:v}))}/></Field>
+      </div>
+      {dateRangeInvalid&&<p role="alert">结束时间不能早于开始时间。</p>}
+      <div className="hn-row">
+        <Button disabled={dateRangeInvalid} onClick={applyDates}>应用时间范围</Button>
+        <Button onClick={()=>{setDates({from:'',to:''});setFilters(old=>({...old,from:Date.now()-86400000,to:undefined,offset:0}));}}>近 24 小时</Button>
+        <Button onClick={()=>reset()}>清除筛选</Button>
+      </div>
+    </details>
     {result.error?<div className="hn-notice hn-error" role="alert">{ui.errorText(result.error)}{data?' · 当前保留上次结果，请刷新后核对。':''}</div>:null}
-    <p className="hn-board-caption">{filters.from?'当前按更新时间筛选；可切换“全部历史”查看旧任务。':'当前展示全部保留历史。'}统计按当前时间、类型与搜索计算，子任务不重复计数。</p>
     {result.loading&&!data?<Empty>正在读取任务…</Empty>:!data?<Empty>暂时无法取得任务列表，请刷新。</Empty>:<>
-      <div className="hn-row hn-between"><p className="hn-board-count" role="status">筛选结果 {data.total} 项 · 本页 {rows.length} 项</p><div className="hn-row"><Button disabled={filters.offset===0||result.loading} onClick={()=>setFilters(old=>({...old,offset:Math.max(0,old.offset-old.limit)}))}>上一页</Button><span className="hn-board-count">第 {Math.floor(filters.offset/filters.limit)+1} 页</span><Button disabled={!data.hasMore||result.loading} onClick={()=>setFilters(old=>({...old,offset:old.offset+old.limit}))}>下一页</Button></div></div>
-      <div className="hn-task-view-tools"><div className="hn-task-view-switch" role="group" aria-label="任务呈现方式"><button type="button" aria-pressed={view==='list'} onClick={()=>setView('list')}>简洁列表</button><button type="button" aria-pressed={view==='board'} onClick={()=>setView('board')}>分栏看板</button></div></div>
-      {!rows.length?<Empty>没有匹配任务。可调整筛选，或从“目标”“定时任务”“工具执行”创建任务。</Empty>:view==='list'?<ol className="hn-task-compact-list" aria-label="简洁任务列表">{rows.map((row:any)=><li key={row.id}><button type="button" className="hn-task-row-open" onClick={()=>openRecord(row)} aria-label={'查看任务：'+row.title}><span className="hn-task-list-title"><strong>{row.title}</strong><span>{sources[row.source]??row.source}{row.progress?' · 步骤 '+row.progress.completed+' / '+row.progress.total:''}</span></span><time>{time(row.updated)}</time><span className="hn-board-status" data-tone={row.group==='attention'?'warning':row.group==='done'?'muted':undefined}>{row.statusLabel??labels[row.status]??row.status}</span><span aria-hidden="true">›</span></button></li>)}</ol>:<div className="hn-board-columns hn-task-columns">{columns.filter(column=>filters.group==='all'||column.id===filters.group).map(column=><section className="hn-board-column" key={column.id} aria-label={column.title+'任务'}><header><h3>{column.title}</h3><span className="hn-board-count">本页 {column.rows.length}</span></header>{!column.rows.length?<Empty>本页暂无</Empty>:column.rows.map((row:any)=><article className="hn-board-card" key={row.id}><div className="hn-board-tags"><span className="hn-board-tag">{sources[row.source]??row.source}</span><span className="hn-board-status" data-tone={row.group==='attention'?'warning':row.group==='done'?'muted':undefined}>{row.statusLabel??labels[row.status]??row.status}</span></div><h4>{row.title}</h4>{row.summary?<p className="hn-task-card-summary">{row.summary}</p>:null}{row.reason?<p className="hn-task-card-summary">{ui.errorText(text(row.reason))}</p>:null}{row.progress?<p>步骤 {row.progress.completed} / {row.progress.total}</p>:null}{row.source==='goal'&&row.result?.executionComplete?<p>验收：{row.result.achieved?'规则已满足':'尚未达成'}</p>:null}<p className="hn-board-caption">更新 {time(row.updated)}</p><div className="hn-row"><Button onClick={()=>openRecord(row)}>查看详情</Button>{sectionFor[row.source]?<Button onClick={()=>navigate(sectionFor[row.source])}>管理</Button>:null}</div></article>)}</section>)}</div>}
+      <div className="hn-row hn-between hn-task-summary">
+        <span className="hn-board-count" role="status">{filters.group==='all'?'全部任务':groups.find(([id])=>id===filters.group)?.[1]} · {data.total} 项</span>
+        {data.hasMore||filters.offset>0?<div className="hn-row">
+          <Button disabled={filters.offset===0||result.loading} onClick={()=>setFilters(old=>({...old,offset:Math.max(0,old.offset-old.limit)}))}>上一页</Button>
+          <span className="hn-board-count">第 {Math.floor(filters.offset/filters.limit)+1} 页</span>
+          <Button disabled={!data.hasMore||result.loading} onClick={()=>setFilters(old=>({...old,offset:old.offset+old.limit}))}>下一页</Button>
+        </div>:null}
+      </div>
+      {!rows.length?<Empty>{query||advancedFilters.length?'没有符合筛选条件的任务。':filters.group==='attention'?'没有需要处理的任务。':filters.group!=='all'?'当前没有这类任务。':'还没有任务。在聊天中交代一件事，或添加目标和定时任务。'}</Empty>:view==='list'?<ol className="hn-task-compact-list" aria-label="简洁任务列表">{rows.map((row:any)=><li key={row.id}><button type="button" className="hn-task-row-open" onClick={()=>openRecord(row)} aria-label={'查看任务：'+row.title}><span className="hn-task-list-title"><strong>{row.title}</strong><span>{sources[row.source]??row.source}{row.progress?' · 步骤 '+row.progress.completed+' / '+row.progress.total:''}</span></span><time>{time(row.updated)}</time><span className="hn-board-status" data-tone={row.group==='attention'?'warning':row.group==='done'?'muted':undefined}>{row.statusLabel??labels[row.status]??row.status}</span><span aria-hidden="true">›</span></button></li>)}</ol>:<div className="hn-board-columns hn-task-columns">{columns.filter(column=>filters.group==='all'||column.id===filters.group).map(column=><section className="hn-board-column" key={column.id} aria-label={column.title+'任务'}><header><h3>{column.title}</h3><span className="hn-board-count">本页 {column.rows.length}</span></header>{!column.rows.length?<Empty>本页暂无</Empty>:column.rows.map((row:any)=><article className="hn-board-card" key={row.id}><div className="hn-board-tags"><span className="hn-board-tag">{sources[row.source]??row.source}</span><span className="hn-board-status" data-tone={row.group==='attention'?'warning':row.group==='done'?'muted':undefined}>{row.statusLabel??labels[row.status]??row.status}</span></div><h4>{row.title}</h4>{row.summary?<p className="hn-task-card-summary">{row.summary}</p>:null}{row.reason?<p className="hn-task-card-summary">{ui.errorText(text(row.reason))}</p>:null}{row.progress?<p>步骤 {row.progress.completed} / {row.progress.total}</p>:null}{row.source==='goal'&&row.result?.executionComplete?<p>验收：{row.result.achieved?'规则已满足':'尚未达成'}</p>:null}<p className="hn-board-caption">更新 {time(row.updated)}</p><div className="hn-row"><Button onClick={()=>openRecord(row)}>查看详情</Button>{sectionFor[row.source]?<Button onClick={()=>navigate(sectionFor[row.source])}>管理</Button>:null}</div></article>)}</section>)}</div>}
       <p className="hn-board-caption">{data.updatedAt?'更新于 '+time(data.updatedAt):''}</p>
       {data.notes?.warnings?.length?<p className="hn-board-caption" role="status">部分记录源当前不可用，列表可能不完整：{data.notes.warnings.map((w:any)=>sources[w.source]??w.source).join('、')}。</p>:null}
     </>}
-    {selected?<BoardDetail row={selected} api={api} sessionId={s.sessionId} ui={ui} onClose={()=>setSelected(null)} onTask={openTask} onSection={navigate} onTool={(id:string)=>{setSelected(null);setToolId(id);}} onAction={(id:string)=>{setSelected(null);setActionId(id);}}/>:null}
+    {selected?<BoardDetail row={selected} api={api} sessionId={s.sessionId} ui={ui} onClose={()=>setSelected(null)} onTask={openTask} onSection={navigate} onAction={(id:string)=>{setReturnTo(selected);setSelected(null);setActionId(id);}}/>:null}
     {taskId?<TaskDetail api={api} id={taskId} onSection={navigate} onClose={()=>{setTaskId('');setSelected(returnTo);setReturnTo(null);}}/>:null}
     {toolId?<ToolJobDetail api={api} id={toolId} busy={busy} ui={ui} nonce={nonce} onChanged={()=>setNonce(n=>n+1)} onClose={()=>setToolId('')}/>:null}
-    {actionId?<ActionDetail api={api} id={actionId} ui={ui} onChanged={()=>setNonce(n=>n+1)} onClose={()=>setActionId('')}/>:null}
+    {actionId?<ActionDetail api={api} id={actionId} ui={ui} onChanged={()=>setNonce(n=>n+1)} onClose={()=>{setActionId('');setSelected(returnTo);setReturnTo(null);}}/>:null}
   </section>;
 }

@@ -20,7 +20,7 @@ import WorkObservation from ${JSON.stringify(path.join(web,'native-work-observat
 import theme from ${JSON.stringify(path.join(web,'native-theme.css'))};
 import styles from ${JSON.stringify(path.join(web,'native-management.css'))};
 const originalRequirement='逐行统计日志。\\n必须返回 {counts:{INFO:1,WARN:0,ERROR:0},ignored:0}，保留大写键名。';
-const proposals=[{id:'proposal-one',revision:1,requirementBasis:{kind:'owner-request',sources:[{id:'owner-message',text:originalRequirement,developmentOnly:true}]},need:'需要解析设备日志',expectedOutcome:'从样例日志提取时间与错误类型',scope:'只读取本任务目录中的合成日志',packageName:'human-log-parser',status:'proposed',sessionId:'human-one',createdAt:Date.now()},{id:'proposal-feedback',revision:1,requirementBasis:{kind:'agent-proposal'},need:'为重复事项补充工具',expectedOutcome:'明确输入和输出',scope:'本测试任务',packageName:'human-feedback-tool',status:'proposed',sessionId:'human-one',createdAt:Date.now()}];
+const proposals=[{id:'proposal-one',revision:1,requirementBasis:{kind:'owner-request',sources:[{id:'owner-message',text:originalRequirement,developmentOnly:true}]},need:'需要解析设备日志',expectedOutcome:'从样例日志提取时间与错误类型',scope:'只读取本任务目录中的合成日志',packageName:'human-log-parser',sample:{capability:'parse',inputJson:JSON.stringify({text:'INFO ok'}),expectedJson:JSON.stringify({counts:{INFO:1,WARN:0,ERROR:0},ignored:0})},status:'proposed',sessionId:'human-one',createdAt:Date.now()},{id:'proposal-feedback',revision:1,requirementBasis:{kind:'agent-proposal'},need:'为重复事项补充工具',expectedOutcome:'明确输入和输出',scope:'本测试任务',packageName:'human-feedback-tool',status:'proposed',sessionId:'human-one',createdAt:Date.now()}];
 window.actions=[];
 const backend={read:async input=>input.kind==='behavior-catalog'?[{id:'read-log',title:'读取日志',inputSchema:{type:'object',properties:{},additionalProperties:false}}]:({items:input.sessionId==='human-one'?structuredClone(proposals):[]}),control:async input=>{
  window.actions.push(input);
@@ -59,9 +59,42 @@ function DirectorySettings(){
 }
 function settingsPanel(){
  const state={sessionId:'existing-human',desired:'running',management:{revision:1,profile:{name:'测试人物',ownerName:'小齐'}},autonomy:{settings:{quietStart:22,quietEnd:8,enabled:true,proactiveEnabled:false,quotaEnabled:false,wakeIntervalMs:600000,timeZoneOffsetMinutes:0}}};
+ const model={provider:'fixture',model:'chosen'};
+ Object.assign(state.management,{allowedRoutes:[model,{provider:'fixture',model:'other'}],execution:{routes:{foreground:model,selection:model,executor:model},reasoningEffort:'',context:{memoryLimit:8,historyLimit:5,learningLimit:0}}});
+ const now=Date.now(),digest='a'.repeat(64);
+ const job={id:'work-job',tool:'dsh-session-create',status:'awaiting-approval',version:4,digest,input:{title:'检查结算差异',text:'整理本周的异常记录'},updated:now-2*86400000,approvalExpires:now+60000,capabilitySnapshot:{title:'新建工作会话'}};
+ const report={id:'study-report',title:'本周调研总结',status:'proposed',sourceValid:true,content:'本周调研结果待复核',bytes:27,digest,path:'reports/week.md',created:now-3*86400000,version:3,noteIds:['source-1']};
+ const chatReport=location.search.includes('humanTask=tools');
+ const reportJob={id:'report-job',tool:'write-learning-report',version:7,digest:'b'.repeat(64),status:'awaiting-approval',input:{title:report.title,noteIds:report.noteIds},updated:report.created,prepared:{actionId:report.id,digest:report.digest,path:report.path,content:report.content,bytes:report.bytes},capabilitySnapshot:{title:'保存学习报告',backend:'managed-report'}};
+ if(chatReport)report.capabilityJobId=reportJob.id;
+ if(location.search.includes('staleReport'))report.content='已失效版本';
+ state.autonomy.learningPack={available:true};
+ const rows=[
+   ['schedule','team','提醒我参加周会','pending','pending','待触发'],
+   ['goal','analysis','汇总项目进度','running','active','推进中'],
+   ['autonomy','weekly','整理上周工作记录','done','completed','已完成'],
+   ['tool',job.id,'新建工作会话','attention',job.status,'待批准'],
+   ['action',report.id,report.title,'attention',report.status,'待确认']
+ ].map(([source,id,title,group,status,statusLabel],i)=>({source,id,recordId:id,title,group,status,statusLabel,updated:i<3?now-i*3600000:i===3?job.updated:report.created}));
+ const counts=items=>Object.fromEntries(['pending','running','attention','done'].map(group=>[group,items.filter(r=>r.group===group).length]));
  let Panel,client;
  const connection={rpc:{call:async(_path,_name,{method,payload})=>{
+  if(method==='read'&&payload.kind==='task-board'){
+    const matches=rows.filter(row=>(!payload.from||row.updated>=payload.from)&&(!payload.to||row.updated<=payload.to)&&(!payload.query||row.title.includes(payload.query))&&(payload.source==='all'||row.source===payload.source));
+    const items=matches.filter(row=>payload.group==='all'||row.group===payload.group);
+    return {ok:true,value:{sessionId:state.sessionId,updatedAt:now,counts:counts(rows),filteredCounts:counts(matches),items,total:items.length}};
+  }
+  if(method==='read'&&payload.kind==='tool-job'&&payload.jobId===reportJob.id)return {ok:true,value:structuredClone(reportJob)};
+  if(method==='read'&&payload.kind==='tool-job'&&payload.jobId===job.id)return {ok:true,value:structuredClone(job)};
+  if(method==='read'&&payload.kind==='action'&&payload.actionId===report.id)return {ok:true,value:structuredClone(report)};
   if(method==='control'){
+   if(['tool-approve','action-approve'].includes(payload.op)){
+    const record=payload.op==='tool-approve'?(payload.jobId===job.id?job:reportJob):report;
+    if((payload.jobId??payload.actionId)!==record.id||payload.digest!==record.digest||payload.expectedVersion!==record.version)throw Error('WRONG_APPROVAL');
+    window.actions.push(payload);record.status=record===report?'approved':'queued';record.version++;
+    Object.assign(rows.find(row=>row.id===(record===reportJob?report.id:record.id)),{status:record.status,group:'pending',statusLabel:record===report?'已批准':'待执行'});
+    return {ok:true,value:structuredClone(state)};
+   }
    if(payload.op!=='configuration-save'||payload.command.expectedRevision!==state.management.revision)throw Error('UNEXPECTED_SETTING_WRITE');
    if(payload.command.op==='autonomy-configure')state.autonomy.settings=payload.command.settings;
    else if(payload.command.op==='profile-save')state.management.profile=payload.command.profile;
@@ -75,7 +108,7 @@ function settingsPanel(){
  const useHuman=()=>React.useSyncExternalStore(client.subscribe,client.getSnapshot);
  return <Panel api={client} useHuman={useHuman}/>;
 }
-createRoot(document.getElementById('root')).render(location.search.startsWith('?directories')?<DirectorySettings/>:location.search.includes('humanSetting=')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
+createRoot(document.getElementById('root')).render(location.search.startsWith('?directories')?<DirectorySettings/>:location.search.includes('humanView=')?settingsPanel():location.search?<FirstRun/>:<App/>);`;
 const entry=path.join(dir,'fixture.tsx');await fs.writeFile(entry,fixture);
 const output=await require('esbuild').build({entryPoints:[entry],bundle:true,format:'iife',platform:'browser',write:false,loader:{'.css':'text','.png':'dataurl'},alias:{react:uiRequire.resolve('react'),'react-dom/client':uiRequire.resolve('react-dom/client'),'react-dom':uiRequire.resolve('react-dom')},logLevel:'silent'});
 const html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Personal Agent UI QA</title></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>';
@@ -84,7 +117,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url='http
 let browser;const check=async(name,fn)=>{await fn();cases.push(name);};
 try{
  browser=await browserRequire('playwright').chromium.launch({headless:true,executablePath:process.env.BH_CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe'});
- const page=await browser.newPage({viewport:{width:1280,height:850}});page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+ const page=await browser.newPage({viewport:{width:1280,height:850}});page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(['error','warning'].includes(message.type()))errors.push(message.text());});
  await page.goto(url+'?setup');
  await check('The wizard follows the hosted default until an explicit model choice, and starts with the neutral persona',async()=>{
   const routes=page.getByRole('combobox',{name:'选择首次使用的模型'}),route=model=>JSON.stringify(['fixture',model]);
@@ -198,10 +231,71 @@ try{
   await page.waitForFunction(()=>window.actions.length===2);
   assert.deepEqual(await page.evaluate(()=>window.actions.map(({command})=>[command.settings.quietStart,command.settings.quietEnd])),[[22,22],[22,8]]);
  });
+ await check('Retired grant bookmarks open the budget controls in autonomy',async()=>{
+  await page.goto(url+'?humanView=settings&humanSetting=permission');
+  await page.getByText('启用预算并设置至少一项用量上限后，可以临时补充额度。').waitFor({timeout:5000});
+  assert.equal(await page.getByRole('tab',{name:'额外额度'}).count(),0);
+  assert.equal(new URL(page.url()).searchParams.get('humanSetting'),'autonomy');
+ });
+ await check('Shared and separate model modes present one selector for each route',async()=>{
+  await page.goto(url+'?humanView=settings&humanSetting=model');
+  await page.getByLabel('默认模型',{exact:true}).waitFor({timeout:5000});
+  await page.getByText('高级模型设置',{exact:true}).click();
+  await page.getByLabel('分别为不同工作选择模型').check();
+  assert.equal(await page.getByLabel('默认模型',{exact:true}).count(),0);
+  for(const name of ['聊天模型','选择方向','执行任务'])assert.equal(await page.getByRole('combobox',{name,exact:true}).count(),1);
+ });
+ await check('A changed chat report cannot be approved from a stale preview',async()=>{
+  await page.goto(url+'?humanView=tasks&humanTask=tools&staleReport=1');
+  await page.getByRole('button',{name:'查看任务：本周调研总结'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByText(/报告依据或内容发生变化/).waitFor({timeout:5000});
+  assert(await dialog.getByRole('checkbox').isDisabled());assert(await dialog.getByRole('button',{name:'批准这一笔操作'}).isDisabled());
+  assert.equal(await page.evaluate(()=>window.actions.length),0);
+ });
+ for(const [old,width,height] of [['tools',1280,850],['actions',390,844]]){
+  await check('Task board handles old '+old+' links, approvals and historic requests at '+width,async()=>{
+   await page.setViewportSize({width,height});
+   await page.goto(url+'?humanView=tasks&humanTask='+old);
+   await page.addStyleTag({content:'html,body,#root{height:100%;margin:0}'});
+   await page.getByText('全部任务 · 5 项').waitFor({timeout:5000});
+   assert.equal(new URL(page.url()).searchParams.get('humanTask'),'overview');
+   assert.equal(await page.title(),'Personal Agent UI QA');
+   assert.equal(await page.locator('vite-error-overlay,nextjs-portal').count(),0);
+   assert.deepEqual(await page.getByRole('tablist',{name:'任务分类'}).getByRole('tab').allTextContents(),['任务看板','目标','定时任务','关注事项']);
+   assert.equal(await page.getByText(/调用工具|工具执行|报告与文件|提交只读任务/).count(),0);
+   assert(await page.locator('.hn-task-workspace .hn-settingbody').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await page.screenshot({path:path.join(dir,'tasks-'+width+'.png')});
+   await page.getByRole('button',{name:'分栏',exact:true}).click();
+   await page.locator('.hn-task-columns').waitFor();
+   await page.getByRole('button',{name:'列表',exact:true}).click();
+   await page.getByLabel('搜索任务').fill('周会');
+   await page.getByText('全部任务 · 1 项').waitFor();
+   await page.locator('.hn-task-more-filters summary').click();
+   await page.getByRole('button',{name:'近 24 小时'}).click();
+   await page.getByRole('button',{name:/需处理.*2/}).click();
+   await page.getByText('需处理 · 2 项').waitFor();
+   assert.equal(await page.getByLabel('搜索任务').inputValue(),'');
+   for(const [name,approve] of [['新建工作会话','批准这一笔操作'],['本周调研总结',old==='tools'?'批准这一笔操作':'批准此版本写入']]){
+    await page.getByRole('button',{name:'查看任务：'+name}).click();
+    const dialog=page.getByRole('dialog'),submit=dialog.getByRole('button',{name:approve});
+    await submit.waitFor({timeout:4000});assert(await submit.isDisabled());
+    assert(await dialog.getByText(name==='新建工作会话'?'整理本周的异常记录':'本周调研结果待复核',{exact:true}).isVisible());
+    await dialog.getByRole('checkbox').check();
+    assert(await submit.isEnabled());await submit.click();
+    await submit.waitFor({state:'detached'});await dialog.getByText(/已批准|排队中/).first().waitFor({timeout:4000});await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached',timeout:4000});
+   }
+   await page.getByText('没有需要处理的任务。').waitFor();
+   assert.deepEqual(await page.evaluate(()=>window.actions.map(a=>a.op)),['tool-approve',old==='tools'?'tool-approve':'action-approve']);
+  });
+ }
+ await page.setViewportSize({width:1280,height:850});
  await page.goto(url);
  await check('correct nonblank page without framework overlay',async()=>{assert.equal(await page.title(),'Personal Agent UI QA');await page.getByRole('heading',{name:'能力开发',exact:true}).waitFor();await page.getByText('需要解析设备日志',{exact:true}).waitFor();assert.equal(await page.locator('vite-error-overlay,nextjs-portal').count(),0);});
  const primary=page.locator('article').filter({hasText:'human-log-parser'}),feedbackProposal=page.locator('article').filter({hasText:'human-feedback-tool'});
  await check('reading and opening a review never approves development',async()=>{await primary.getByRole('button',{name:'查看需求与授权'}).click();await page.getByRole('region',{name:'批准能力开发'}).waitFor();assert.equal(await page.getByRole('button',{name:'批准开发并安装'}).isDisabled(),true);assert.deepEqual(await page.evaluate(()=>window.actions.map(a=>a.op)),['plugin-development-review']);});
+ await check('approved local example and complete expected result are readable before consent',async()=>{const sample=page.getByRole('region',{name:'批准能力开发'}).getByRole('region',{name:'只读验收样例'});assert.deepEqual((await sample.locator('code').allInnerTexts()).map(x=>JSON.parse(x)),[{text:'INFO ok'},{counts:{INFO:1,WARN:0,ERROR:0},ignored:0}]);});
  await check('approval shows literal original requirements independently from model interpretation',async()=>{const original=page.getByRole('region',{name:'主人原始需求'});assert.match(await original.innerText(),/逐行统计日志。\n必须返回 \{counts:\{INFO:1,WARN:0,ERROR:0\},ignored:0\}/);assert.equal(await original.locator('blockquote').evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');await page.getByText('Human 的实现理解：需要解析设备日志',{exact:true}).waitFor();});
  await check('approval scope and automatic recovery are visible',async()=>{await page.getByText('通过核验后由宿主安装本次插件',{exact:true}).waitFor();await page.getByText('等待自动恢复',{exact:true}).waitFor();assert.match(await page.getByRole('region',{name:'经历回顾状态'}).innerText(),/重新核对来源和额度/);});
  await page.screenshot({path:path.join(dir,'approval-desktop.png'),fullPage:true});

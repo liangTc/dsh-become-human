@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 import {topicKeys,developmentInput} from './knowledge-signals.mjs';
 import {researchUrl} from './learning.mjs';
 
@@ -11,7 +12,7 @@ export function validateRoleSettings(){fail('EXPRESSION_MODE_REMOVED');}
 function interests(journal,domain,id,now){
   const db=journal.db,windowMs=30*86400000;
   if(!['learning_note','memory_record','source_record'].every(name=>table(db,name)))return {items:[],windowMs,scannedNotes:0,validNotes:0,partial:false};
-  const barrier=journal.value(id,'memoryContextBarrierAt',0),since=Math.max(now-windowMs,Number.isSafeInteger(barrier)?barrier:0);
+  const barrier=derivedBarrier(journal,id),since=Math.max(now-windowMs,Number.isSafeInteger(barrier)?barrier:0);
   const rows=db.prepare("SELECT n.id,n.data,n.created,n.source_id,m.refs FROM learning_note n JOIN memory_record m ON m.id=n.memory_id AND m.agent=n.agent JOIN source_record s ON s.id=n.source_id AND s.agent=n.agent WHERE n.agent=? AND n.status='active' AND m.status='active' AND m.namespace='real' AND m.valid_from<=? AND (m.valid_to IS NULL OR m.valid_to>?) AND s.status='active' AND s.namespace='real' AND n.created>? AND n.created<=? ORDER BY n.created DESC,n.id DESC LIMIT 201").all(id,now,now,since,now);
   const groups=new Map();let validNotes=0;
   for(const row of rows.slice(0,200)){

@@ -21,7 +21,11 @@ import {RemoteGateway} from '../plugins/become-human-web/remote.mjs';
 
 const pkgDir=path.resolve(import.meta.dirname,'../plugins/become-human-web');
 const cli=path.join(pkgDir,'node_modules/@deepseek-ai/dsh/lib/bin.js');
-const {values}=parseArgs({options:{'task-log':{type:'string'},'live-chat':{type:'boolean'},'style-chat':{type:'boolean'},'closing-chat':{type:'boolean'},'log-ui':{type:'boolean'},'compare-package':{type:'string'},'held-out':{type:'boolean'},provider:{type:'string'},model:{type:'string'}}});
+const {values}=parseArgs({options:{'task-log':{type:'string'},'live-chat':{type:'boolean'},'style-chat':{type:'boolean'},'closing-chat':{type:'boolean'},'log-ui':{type:'boolean'},'model-sync':{type:'boolean'},'fault-matrix':{type:'boolean'},'fault-probe':{type:'boolean'},'desktop-exe':{type:'string'},'compare-package':{type:'string'},'held-out':{type:'boolean'},provider:{type:'string'},model:{type:'string'}}});
+const faultTests=values['fault-matrix']||values['fault-probe'];
+if(faultTests)assert(!values['live-chat']&&!values['log-ui']&&!values['model-sync']);
+const desktopExe=values['desktop-exe']?await fs.realpath(values['desktop-exe']):null;
+if(desktopExe)assert(process.platform==='win32'&&values['model-sync']&&!values['live-chat']&&!values['log-ui']&&desktopExe.endsWith('.exe'));
 const compared=values['compare-package']&&await fs.realpath(values['compare-package']);
 if(compared)assert(values['live-chat'],'Package comparison requires --live-chat');
 const styleChat=values['style-chat'];
@@ -110,6 +114,7 @@ const cases=[
   {label:'paths and commands',inputs:['导出到哪儿了？也给我操作方法。'],text:'  路径：D:\\导出 文件\\结果.md\n/home/me/output/report.txt\n位置：%DATA_ROOT%\\private\\settings.yml\n$PROJECT_HOME/sample.txt\n'+'$'+'{APP_ROOT}/settings.yml\ncurl https://example.org/tool -o tool\nrun()\n'},
   {label:'Markdown and footnotes',inputs:['不要文件路径，请给我链接。'],text:'打开[说明](https://example.org/wiki/a_(b))。参见原文[^1]。\n[^1]: https://example.org/help?x=1&y=2#part'},
 ];
+if(values['log-ui']&&!values['model-sync'])cases.push({label:'owner person association',inputs:['小陈周五去杭州开会，帮我记住。'],text:'小陈周五去杭州开会。'});
 if(values['task-log']){
   const log=JSON.parse((await fs.readFile(values['task-log'],'utf8')).replace(/^\uFEFF/u,''));
   const call=log.calls.findLast(item=>item.request?.lane==='executor'&&item.responseRecorded);
@@ -128,24 +133,34 @@ if(values['live-chat']){
   const catalog=await readSourceModelConfiguration(config);
   const provider=values.provider??catalog.defaultRoute?.provider,model=values.model??catalog.defaultRoute?.model;
   const route=catalog.readyProviders[provider];
-  assert(route?.api==='openai-completions'&&route.models.some(entry=>entry.id===model),'Configured Web model requires an available OpenAI-compatible route');
-  const url=new URL(route.baseURL.replace(/\/$/,'')+'/chat/completions');
+  const transport=catalog.inherited.get(JSON.stringify([provider,model]))??route;
+  assert(route&&transport?.api==='openai-completions'&&catalog.models.some(entry=>entry.provider===provider&&entry.model===model&&entry.credentialReady),'Configured Web model requires an available OpenAI-compatible route');
+  const url=new URL(transport.baseURL.replace(/\/$/,'')+'/chat/completions');
   assert.equal(url.protocol,'https:');
-  const credential=(await readSourceCredentialReferences(config,[route.apiKeyEnv])).get(route.apiKeyEnv);
+  const credential=(await readSourceCredentialReferences(config,[route.apiKeyEnv],catalog.recordRefs)).get(route.apiKeyEnv);
   assert(credential,'Configured Web model needs a credential');
   live={provider,model,url,credential,calls:0};
 }
 const tmp=await fs.realpath(os.tmpdir()),home=await fs.mkdtemp(path.join(tmp,'bh-publication-'));
-const profile=path.join(home,'profiles/web'),link=path.join(profile,'node_modules/dsh-become-human-web');
+const profile=path.join(home,'profiles',desktopExe?'desktop':'web'),link=path.join(profile,'node_modules/dsh-become-human-web');
 const key=randomUUID(),provider='publication-fixture',model=live?.model??'fixture',sent=[];
-let active,host,exit,im,db,linked=false,scheduledReviews=0;
+let modelPage,active,host,exit,im,db,linked=false,scheduledReviews=0,expectedKey=key,expectedModel=model;
 const server=http.createServer(async(req,res)=>{
   try{
-    assert.equal(req.url,'/v1/chat/completions');assert.equal(req.headers.authorization,'Bearer '+key);
+    assert.equal(req.url,'/v1/chat/completions');assert(req.headers.authorization==='Bearer '+expectedKey,'Unexpected credential');
     let raw='';for await(const chunk of req)raw+=chunk;
-    const request=JSON.parse(raw);assert.equal(request.model,model);assert.ok(active);
+    const request=JSON.parse(raw);assert.equal(request.model,expectedModel);assert.ok(active);
     const packets=request.messages.filter(message=>message.role==='user').map(({content})=>{try{return JSON.parse(content);}catch{return null;}});
     const review=packets.find(v=>Array.isArray(v?.replyUnits));
+    if(active.kind&&faultTests){
+      const {replyFault}=await import('./publication-faults.mjs');
+      return await replyFault(active,review,request,res,{id:randomUUID(),created:Math.floor(Date.now()/1000),model},packets.find(v=>Array.isArray(v?.input?.turns)&&v.outputContract));
+    }
+    if(active.block&&!review){
+      active.started=true;
+      await active.block;
+      active.block=undefined;
+    }
     if(live){
       if(closingChat&&typeof review?.draft==='string'){
         active.firstDraft??=review.draft;
@@ -163,7 +178,8 @@ const server=http.createServer(async(req,res)=>{
     }
     const contact=packets.find(v=>typeof v?.draft==='string'&&Array.isArray(v?.receipts));
     let content;
-    if(contact){assert(active.scheduled);assert.equal(contact.draft,active.text);const receipt=contact.receipts.find(r=>r.kind==='owner-schedule'&&r.text.includes(active.text.trim()));assert(receipt,'Owner schedule must contain the supplied fixture text');scheduledReviews++;content=JSON.stringify({decision:'grounded',receiptIds:[receipt.id],closing:'standalone'});}
+    if(active.sequence&&!review){content=active.sequence[active.drafts++]??'';}
+    else if(contact){assert(active.scheduled);assert.equal(contact.draft,active.text);const receipt=contact.receipts.find(r=>r.kind==='owner-schedule'&&r.text.includes(active.text.trim()));assert(receipt,'Owner schedule must contain the supplied fixture text');scheduledReviews++;content=JSON.stringify({decision:'grounded',receiptIds:[receipt.id],closing:'standalone'});}
     else if(active.reject)content=JSON.stringify(review?{unitChecks:review.replyUnits.map(({id})=>({id,purpose:'needs-correction'})),decision:'revise',issues:[{kind:'unsupported-tool-progress',span:active.text,reason:'缺少发送回执。'}]}:{reply:active.text});
     else content=active.scheduled?active.text:JSON.stringify(review?{unitChecks:review.replyUnits.map(({id})=>({id,purpose:'answer',basis:'对应本轮验收请求。'})),assessment:'包含请求的内容。',decision:'accept',issues:[]}:{reply:active.text});
     const base={id:randomUUID(),created:Math.floor(Date.now()/1000),model},usage={prompt_tokens:18,completion_tokens:9,total_tokens:27};
@@ -185,9 +201,34 @@ async function until(fn,label,ms=45000){
   while(Date.now()<end){if(host?.exitCode!=null)throw Error('Isolated DSH exited '+host.exitCode);const value=await fn();if(value)return value;await wait(150);}
   throw Error('Timed out waiting for '+label);
 }
+async function openHumanPage(manager){
+    const require=createRequire(process.env.BH_BROWSER_DEPENDENCY_ANCHOR??path.join(pkgDir,'package.json'));
+    const browser=await require('playwright').chromium.launch({headless:true,executablePath:process.env.BH_CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+    try{
+      const page=await browser.newPage({locale:'zh-CN',viewport:{width:1280,height:850}}),errors=[];
+      const logs=[];page.on('console',m=>{if(['error','warning'].includes(m.type()))logs.push([m.type(),m.text().slice(0,100)]);});
+      page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(45000);
+      const launch=JSON.parse(await fs.readFile(path.join(manager,'launch.json'),'utf8'));
+      await page.goto(launch.url,{waitUntil:'domcontentloaded'});
+      const human=page.locator('[aria-label="Human"], [aria-label="Human，有新消息"], [title="Human"]').first();await human.waitFor();
+      const intro=page.getByRole('button',{name:/^(继续|Continue)$/i});
+      if(await intro.waitFor({state:'visible',timeout:5000}).then(()=>true,()=>false))await intro.click();
+      const modal=page.locator('[aria-modal="true"]:visible');if(await modal.count())console.log('Host startup dialog:',(await modal.first().innerText()).slice(0,350));
+      await human.click();
+      assert.equal(new URL(page.url()).origin,new URL(launch.url).origin);assert((await page.title()).length);
+      assert.equal(await page.locator('vite-error-overlay,webpack-dev-server-client-overlay,nextjs-portal [data-nextjs-dialog-overlay]').count(),0);
+      const tab=name=>page.getByRole('tab',{name,exact:true});
+      const button=name=>page.getByRole('button',{name,exact:true});
+      const screenshot=async name=>{if(process.env.BH_UI_SCREENSHOTS)await page.screenshot({path:path.join(process.env.BH_UI_SCREENSHOTS,name+'.png'),fullPage:false});};
+      const checkWidth=async dialog=>assert(await dialog.evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1&&el.scrollWidth<=el.clientWidth+1));
+      return {browser,page,errors,logs,tab,button,screenshot,checkWidth};
+    }catch(error){await browser.close();throw error;}
+}
 async function login(file){
   const info=await until(()=>fs.readFile(file,'utf8').then(JSON.parse).catch(()=>null),'isolated login file');
-  const url=new URL(info.url);assert.equal(url.hostname,'127.0.0.1');url.pathname='/';
+  return authenticated(new URL(info.url));
+}
+async function authenticated(url){assert.equal(url.hostname,'127.0.0.1');if(!desktopExe)url.pathname='/';
   const resp=await fetch(url,{redirect:'manual'});assert.equal(resp.status,303);
   return {origin:url.origin,cookie:resp.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ')};
 }
@@ -203,31 +244,281 @@ try{
     console.log(JSON.stringify({version,archiveFilesVerified:await verifyArchiveFiles(archive,compared)}));
   }
   await fs.writeFile(path.join(profile,'package.json'),JSON.stringify({name:'publication-test',private:true,type:'module',dependencies:{[name]:version},dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app',name]}}}));
-  const patch=[{id:'llm-pi-ai',config:{providers:{[provider]:{api:'openai-completions',baseURL,apiKeyEnv:'BH_REPLY_TEST_KEY',models:[{id:model,name:model}]}}}},{id:'agent-default-model',config:{provider,model}},...['hmr','session-title-llm','desktop-product-telemetry','product-analytics','session-telemetry-otel','session-log-deepseek','session-log-download','plugin-package-inventory-deepseek','ui-settings-account'].map(id=>({id,disabled:true}))];
+  const patch=[{id:'llm-pi-ai',config:{providers:{[provider]:{api:'openai-completions',baseURL,apiKeyEnv:'BH_REPLY_TEST_KEY',...(faultTests?{streamIdleTimeoutMs:1350}:{}),models:[{id:model,name:model}]}}}},{id:'agent-default-model',config:{provider,model}},...['hmr','session-title-llm','desktop-product-telemetry','product-analytics','session-telemetry-otel','session-log-deepseek','session-log-download','plugin-package-inventory-deepseek','ui-settings-account'].map(id=>({id,disabled:true}))];
   await fs.writeFile(path.join(profile,'cordis.patch.yml'),JSON.stringify(patch));await fs.writeFile(path.join(profile,'cordis.yml'),'[]\n');
   const probe=net.createServer(),port=new URL(await listen(probe)).port;await new Promise(resolve=>probe.close(resolve));
   const boot="process.on('message',m=>{if(m==='shutdown')process.emit('SIGINT')});process.once('disconnect',()=>process.emit('SIGINT'));const cli=await import(process.argv[1]);process.argv=[process.execPath,'dsh','--profile','web','--no-open','--port',process.argv[2]];await cli.runCli()";
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(?:APPDATA|LOCALAPPDATA|USERPROFILE|HOME|TEMP|TMP|PATH|PATHEXT|SystemRoot|SystemDrive|ComSpec|WINDIR|ProgramData|ProgramFiles(?:\(x86\))?|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS)$/i.test(k)));
-  host=spawn(process.execPath,['--input-type=module','-e',boot,pathToFileURL(cli).href,port],{cwd:profile,env:{...env,DSH_HOME:home,CI:'true',DSH_TELEMETRY_ENABLED:'false',BH_REPLY_TEST_KEY:key},windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});exit=once(host,'exit');
-  const manager=path.join(home,'become-human-manager'),web=await login(path.join(manager,'launch.json'));
+  const manager=path.join(home,desktopExe?'become-human-desktop':'','become-human-manager');
+  const launchOptions={cwd:profile,env:{...env,DSH_HOME:home,CI:'true',DSH_TELEMETRY_ENABLED:'false',DSH_TELEMETRY_DISABLED:'1',BH_REPLY_TEST_KEY:key},windowsHide:true,stdio:['ignore','ignore','ignore','ipc']};
+  let web;
+  if(desktopExe){
+    const resources=path.join(path.dirname(desktopExe),'resources'),runtime=path.join(resources,'app.asar','dsh'),support=path.join(resources,'runtime');
+    launchOptions.env.ELECTRON_RUN_AS_NODE='1';
+    host=spawn(desktopExe,['--expose-internals',path.join(runtime,'node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'),runtime,profile,path.join(support,'primary-runtime'),path.join(support,'primary-runtime/dependencies/pnpm/bin/pnpm.mjs'),path.join(support,'bin')],launchOptions);
+    exit=once(host,'exit');
+    let ipc;
+    host.on('message',msg=>{if(['ready','fatal'].includes(msg?.type))ipc=msg;});
+    const ready=await until(()=>ipc,'Desktop isolated login',90000);assert.equal(ready.type,'ready');
+    web=await authenticated(new URL(ready.url));
+  }else{
+    host=spawn(process.execPath,['--input-type=module','-e',boot,pathToFileURL(cli).href,port],launchOptions);exit=once(host,'exit');
+    web=await login(path.join(manager,'launch.json'));
+  }
   const rpc=async(method,payload)=>{
     const response=await fetch(web.origin+'/api/become-human-native',{method:'POST',headers:{cookie:web.cookie,origin:web.origin,'content-type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method:'become-human-native',payload:{method,payload}}),signal:AbortSignal.timeout(45000)});
     const {result}=await response.json();assert.ok(result?.ok,'Web RPC '+(payload.kind??payload.op)+' '+result?.error?.code);return result.value;
   };
-  const first=await rpc('read',{kind:'state'});assert.ok(first.setup.required);
+  let first=await rpc('read',{kind:'state'});assert.ok(first.setup.required);
+  if(values['model-sync']&&values['log-ui']){
+    modelPage=await openHumanPage(manager);
+    const {page,screenshot}=modelPage;
+    await page.evaluate(()=>{window.__humanModelPage=1;});
+    const picker=page.getByRole('combobox',{name:'选择首次使用的模型'});
+    await picker.waitFor({timeout:12000});
+    const routes=()=>picker.evaluate(el=>Array.from(el.options).filter(o=>o.value).map(o=>({pair:JSON.parse(o.value),disabled:o.disabled})));
+    const original=await picker.inputValue();
+    assert.deepEqual(JSON.parse(original),[provider,model]);
+    const catalog=page.getByText('查看 DSH 内置第三方目录',{exact:true});
+    await catalog.click({timeout:5000});
+    const preset=page.getByRole('combobox',{name:'内置第三方提供商'}),entries=page.getByRole('list',{name:'内置模型'});
+    await preset.selectOption('qwen-token-plan-cn',{timeout:7500});
+    const filter=page.getByRole('searchbox',{name:'筛选内置模型'});
+    await entries.waitFor({timeout:5000});
+    assert(await entries.getByText('未添加',{exact:true}).count()>0);
+    assert(!(await routes()).some(x=>x.pair[0]==='qwen-token-plan-cn'));
+    await filter.fill('no-match-4301',{timeout:5000});await page.getByText('没有符合条件的模型。').waitFor({timeout:4000});
+    await filter.fill('');await entries.waitFor({timeout:4000});
+    const checkCatalog=async()=>{
+      await entries.evaluate(el=>el.closest('details').scrollIntoView({block:'center'}));
+      const layout=await entries.evaluate(el=>({
+        rows:getComputedStyle(el.firstElementChild).display,
+        overflow:el.scrollWidth>el.clientWidth+1||el.closest('details').scrollWidth>el.closest('details').clientWidth+1,
+        scroll:el.scrollHeight>el.clientHeight,
+      }));
+      assert.deepEqual(layout,{rows:'flex',overflow:false,scroll:true});
+    };
+    await checkCatalog();await screenshot('human-preset-catalog');
+    await page.setViewportSize({width:390,height:844});await checkCatalog();await screenshot('human-preset-catalog-mobile');
+    await page.setViewportSize({width:1280,height:850});
+    await preset.selectOption('deepseek');await entries.waitFor({timeout:5000});
+    assert.equal(await picker.inputValue(),original);
+    const write=()=>fs.writeFile(path.join(profile,'cordis.patch.yml'),JSON.stringify(patch));
+    patch[0].config.providers.deepseek={apiKeyEnv:'BH_UNCONFIGURED_TEST_KEY'};
+    await write();
+    await until(async()=>(await routes()).some(x=>x.pair[0]==='deepseek'&&x.disabled),'inherited setup routes shown without credentials',15000);
+    await entries.getByText('凭据待配置',{exact:true}).first().waitFor({timeout:4500});
+    patch[0].config.providers.deepseek.apiKeyEnv='BH_REPLY_TEST_KEY';
+    await write();
+    await until(async()=>(await routes()).some(x=>x.pair[0]==='deepseek'&&!x.disabled),'setup route ready after key change',15000);
+    await entries.getByText('已配置',{exact:true}).first().waitFor({timeout:4500});
+    await catalog.click();assert.equal(await picker.inputValue(),original);await screenshot('human-onboarding-sync');
+    const hostPick=(await routes()).find(x=>x.pair[0]==='deepseek'&&!x.disabled);
+    patch[1].config={provider:'deepseek',model:hostPick.pair[1]};await write();
+    await until(async()=>(await picker.inputValue())===JSON.stringify(hostPick.pair),'untouched wizard follows new DSH default',12000);
+    assert((await picker.locator('option:checked').innerText()).includes('DSH 默认'));
+    await picker.selectOption(original);
+    patch[1].config={provider,model};await write();
+    await until(async()=>(await picker.locator('option:checked').innerText()).includes('DSH 默认'),'restored default label',12000);
+    patch[1].config={provider:'deepseek',model:hostPick.pair[1]};await write();
+    await until(async()=>!(await picker.locator('option:checked').innerText()).includes('DSH 默认'),'manual wizard selection preserved',12000);
+    assert.equal(await picker.inputValue(),original);
+    patch[1].config={provider,model};
+    delete patch[0].config.providers.deepseek;await write();
+    await until(async()=>!(await routes()).some(x=>x.pair[0]==='deepseek'),'removed provider disappears from onboarding',15000);
+    first=await rpc('read',{kind:'state'});
+    console.log('PASS third-party catalog and credential changes in open setup');
+  }
+  if(desktopExe){assert.equal(first.setup.environment.sourceProfile,'desktop');console.log('Desktop host',first.setup.environment.dsh);}
   await rpc('control',{op:'setup-complete',requestId:randomUUID(),expectedRevision:first.setup.revision,provider,model,ownerName:'',personaPreset:'zhiqiu',budgetPreset:'high',timeZone:'Asia/Shanghai',startAutonomy:false});
   const chat=()=>rpc('read',{kind:'chat-state'}),s=await chat(),sessionId=s.sessionId;assert.ok(sessionId);
   const control=(op,extra={})=>rpc('control',{op,sessionId,...extra});
+  if(values['model-sync']){
+    assert(!live);
+    const {providers:templates}=await rpc('read',{kind:'model-catalog'});
+    assert(templates.some(row=>row.id==='deepseek'&&row.count>0));
+    const preset=await rpc('read',{kind:'model-catalog',provider:'deepseek'});
+    assert(preset.models.length>0&&preset.models.every(row=>Object.keys(row).sort().join(',')==='id,name'));
+    console.log('PASS offline catalog',templates.length,'providers',templates.reduce((n,row)=>n+row.count,0),'models');
+    await control('pause');
+    const snapshot=()=>rpc('read',{kind:'state'});
+    const waitForRoutes=async(check,label)=>until(async()=>{
+      const s=await snapshot();
+      return s.management&&s.setup.modelSync?.state==='current'&&check(s)&&s;
+    },label,60000);
+    const writePatch=async()=>fs.writeFile(path.join(profile,'cordis.patch.yml'),JSON.stringify(patch));
+    const providers=patch[0].config.providers;
+    if(values['log-ui']){
+      await modelPage.tab('设置').click({timeout:16000});
+      await modelPage.page.locator('#hn-nav-model:visible').click();
+      modelPage.picker=modelPage.page.locator('select[aria-label="默认模型"]');
+      await modelPage.picker.waitFor({timeout:12000});
+      assert.equal(await modelPage.page.evaluate(()=>window.__humanModelPage),1);
+      const catalog=modelPage.page.getByText('查看 DSH 内置第三方目录',{exact:true});
+      await catalog.click({timeout:5000});
+      await modelPage.page.getByRole('combobox',{name:'内置第三方提供商'}).selectOption('deepseek',{timeout:6500});
+      await modelPage.page.getByRole('list',{name:'内置模型'}).getByText('未添加',{exact:true}).first().waitFor({timeout:5000});
+      await catalog.click();
+      modelPage.options=async()=>modelPage.picker.evaluate(el=>Array.from(el.options,opt=>({...JSON.parse(opt.value),label:opt.textContent,disabled:opt.disabled})),null,{timeout:1400}).catch(()=>[]);
+      assert.equal((await modelPage.options()).some(x=>x.provider==='secondary-fixture'||x.provider==='deepseek'),false);
+    }
+    const other='secondary-fixture';
+    const secrets=path.join(home,'.credentials.yaml');
+    expectedKey=randomUUID();
+    const writeKey=()=>fs.writeFile(secrets,JSON.stringify({version:1,refs:{BH_SYNC_TEST_KEY:expectedKey}}));
+    await writeKey();
+    providers[other]={api:'openai-completions',baseURL,apiKeyEnv:'BH_SYNC_TEST_KEY',models:[{id:'second'}]};
+    providers.deepseek={apiKeyEnv:'BH_SYNC_TEST_KEY'};
+    const changedAt=Date.now();
+    await writePatch();
+    if(modelPage){
+      const items=await until(async()=>{
+        const items=await modelPage.options();
+        return [other,'deepseek'].every(p=>items.some(x=>x.provider===p&&!x.disabled))&&items;
+      },'new models in open settings without reloading',29000);
+      console.log('DSH Web settings refreshed',items.length,'models after',Date.now()-changedAt,'ms');
+      assert.equal(new Set(items.map(x=>JSON.stringify([x.provider,x.model]))).size,items.length);
+    }
+    const ready=await waitForRoutes(s=>[other,'deepseek'].every(p=>s.management.allowedRoutes.some(r=>r.provider===p)),'new provider and inherited catalog');
+    assert.equal(ready.sessionId,sessionId);assert.equal(ready.desired,'paused');
+    assert(!JSON.stringify(ready).includes(expectedKey));
+    patch[1].config={provider:other,model:'second'};await writePatch();
+    const defaults=await waitForRoutes(s=>s.setup.hostDefaultRoute?.provider===other,'change the host default without changing Human');
+    assert.equal(defaults.bootId,ready.bootId);
+    assert.deepEqual(defaults.management.execution.routes.foreground??{provider:defaults.provider,model:defaults.model},{provider,model});
+    assert.equal(defaults.management.revision,ready.management.revision);
+    if(modelPage)await until(async()=>(await modelPage.options()).some(opt=>opt.provider===other&&opt.label.includes('DSH 默认')),'new DSH default label without reload',14000);
+    patch[1].config={provider,model};await writePatch();
+    const restored=await waitForRoutes(s=>s.setup.hostDefaultRoute?.provider===provider,'restore the host default without changing Human');
+    assert.equal(restored.bootId,ready.bootId);
+    if(modelPage)await until(async()=>(await modelPage.options()).some(opt=>opt.provider===provider&&opt.label.includes('DSH 默认')),'restored DSH default label',14000);
+    console.log('PASS live default changes without restarting or replacing a pinned Human model');
+    const execution=ready.management.execution;
+    execution.routes=Object.fromEntries(['foreground','selection','executor'].map(lane=>[lane,{provider:other,model:'second'}]));
+    if(modelPage){
+      await modelPage.picker.selectOption({label:(await modelPage.options()).find(x=>x.provider===other&&x.model==='second').label},{timeout:8000});
+      await modelPage.button('保存设置').click();
+      await waitForRoutes(s=>s.management.execution.routes.foreground?.provider===other,'save from settings');
+      await modelPage.screenshot('human-model-sync');
+    }else await control('execution-save',{execution,expectedRevision:ready.management.revision});
+    expectedModel='second';
+    const send=async (text,block,question='请回复我一句话。')=>{
+      active={text,block};
+      const prior=(await chat()).latestSeq;
+      await control('message',{requestId:randomUUID(),text:question});
+      const after=await until(async()=>{const state=await chat();return state.messages.some(m=>m.seq>prior&&m.kind==='assistant'&&m.text===text)&&state;},'reply with refreshed credentials');
+      assert.equal(after.desired,'running');assert.equal(after.sessionId,sessionId);
+    };
+    await control('start');await send('第一条答复。');
+    const escaped='"\\'.repeat(512);
+    await send('特殊字符已收到。',undefined,escaped);
+    assert((await chat()).messages.some(m=>m.kind==='user'&&m.text===escaped));
+    const firstRuntime=await snapshot();expectedKey=randomUUID();await writeKey();
+    const rotated=await waitForRoutes(s=>s.bootId!==firstRuntime.bootId,'credential-only rotation');
+    assert.equal(rotated.desired,'running');
+    assert.equal(rotated.management.execution.routes.foreground.provider,other);
+    await send('第二条答复。');
+    // Keep the mock provider mid-stream and change the catalog. The old
+    // worker must survive until the reply has been reviewed and committed.
+    const barrier=Promise.withResolvers();
+    const reply=send('忙时保存配置的答复。',barrier.promise);
+    reply.catch(()=>{});
+    try{
+      await until(()=>active.started,'in-flight turn');
+      providers[other].models.push({id:'third'});await writePatch();
+      const pending=await until(async()=>{const s=await snapshot();return s.setup.modelSync?.state==='waiting'&&s.setup.models.some(r=>r.model==='third')&&s;},'deferred model refresh',14000);
+      assert.equal(pending.bootId,rotated.bootId);
+      assert.equal(pending.sessionId,sessionId);
+      if(modelPage)await until(async()=>(await modelPage.options()).some(x=>x.model==='third'&&x.disabled),'busy awaiting sync',9500);
+    }finally{barrier.resolve();}
+    await reply;
+    const resumed=await waitForRoutes(s=>s.management.allowedRoutes.some(r=>r.model==='third'),'apply after reply');
+    assert.equal(resumed.messages.filter(m=>m.text==='忙时保存配置的答复。').length,1);
+    assert.equal(resumed.desired,'running');
+    if(modelPage)await until(async()=>(await modelPage.options()).some(x=>x.model==='third'&&!x.disabled),'after idle sync',14000);
+    providers[other].models.pop();
+    await control('pause');delete providers[provider];delete providers.deepseek;
+    patch[1].config={provider:other,model:'second'};await writePatch();
+    const trimmed=await waitForRoutes(s=>s.management.allowedRoutes.length===1&&s.management.allowedRoutes[0].provider===other,'remove initial model');
+    assert.equal(trimmed.desired,'paused');assert.equal(trimmed.sessionId,sessionId);
+    assert.equal(trimmed.management.execution.routes.foreground.provider,other);
+    assert(trimmed.messages.some(m=>m.text==='第二条答复。'));
+    assert(!JSON.stringify(trimmed).includes(expectedKey));
+    await fs.writeFile(secrets,JSON.stringify({version:1,refs:{}}));
+    const blocked=await until(async()=>{const s=await snapshot();return s.setup.modelSync?.state==='missing'&&s;},'revocation of last credential');
+    assert.equal(blocked.management.allowedRoutes.length,0);
+    assert.equal(blocked.desired,'paused');
+    if(modelPage){
+      await until(async()=>{
+        const items=await modelPage.options();
+        return items.length===blocked.setup.models.length&&items.every(x=>x.disabled)&&
+          items.some(x=>x.provider===other&&x.model==='second'&&x.label.includes('凭据待配置'))&&
+          items.every(x=>x.provider!==provider&&x.provider!=='deepseek');
+      },'credential revoked label',13500);
+      await modelPage.page.setViewportSize({width:390,height:844});
+      await modelPage.picker.scrollIntoViewIfNeeded({timeout:4000});
+      await modelPage.checkWidth(modelPage.page.locator('#hn-section-model:visible'));
+      await modelPage.screenshot('human-model-unavailable');
+    }
+    expectedKey=randomUUID();await writeKey();
+    const back=await waitForRoutes(s=>s.management.allowedRoutes.length===1,'reinstated credential');
+    assert.equal(back.sessionId,sessionId);assert.equal(back.desired,'paused');
+    if(modelPage){
+      await until(async()=>(await modelPage.options()).some(x=>x.model==='second'&&!x.disabled),'restored route enabled',14500);
+      assert.equal(await modelPage.page.evaluate(()=>window.__humanModelPage),1);
+      assert.equal(JSON.parse(await modelPage.picker.inputValue()).model,'second');
+      assert.equal(await modelPage.page.locator('body').innerText().then(t=>t.includes(expectedKey)),false);
+      assert.deepEqual(modelPage.errors,[]);assert.deepEqual(modelPage.logs,[]);
+      console.log('PASS',await modelPage.page.title(),new URL(modelPage.page.url()).origin,'1280x850 + 390x844, open model settings preserved');
+    }
+    await control('start');await send('密钥恢复后的答复。');
+    const current=await snapshot(),partial=randomUUID();
+    await fs.writeFile(secrets,'version: 1\nrefs: ["'+partial);
+    const interrupted=await until(async()=>{const s=await snapshot();return s.setup.modelSync?.state==='error'&&s;},'interrupted credential save',14500);
+    assert.equal(interrupted.bootId,current.bootId);
+    assert.equal(interrupted.sessionId,sessionId);
+    assert.equal(interrupted.desired,'running');
+    assert(!JSON.stringify(interrupted).includes(partial));
+    // Switch from an explicit apiKeyEnv to the provider's own DSH record.
+    // A different value in refs catches accidental reuse of the old binding.
+    const leftover=expectedKey;
+    const writeRecord=()=>fs.writeFile(secrets,JSON.stringify({version:1,records:{['llm-pi-ai/'+other]:{kind:'api-key',key:expectedKey}},refs:{BH_SYNC_TEST_KEY:leftover}}));
+    expectedKey=randomUUID();await writeRecord();
+    delete providers[other].apiKeyEnv;await writePatch();
+    const record=await waitForRoutes(s=>s.bootId!==current.bootId&&s.management.allowedRoutes.some(r=>r.provider===other),'configured record after interrupted save');
+    assert.equal(record.desired,'running');assert.equal(record.sessionId,sessionId);
+    assert(!JSON.stringify(record).includes(expectedKey));
+    await send('独立凭据已更新。');
+    expectedKey=randomUUID();await writeRecord();
+    const nextRecord=await waitForRoutes(s=>s.bootId!==record.bootId,'rotation of stored credential only');
+    assert.equal(nextRecord.desired,'running');assert.equal(nextRecord.sessionId,sessionId);
+    assert(!JSON.stringify(nextRecord).includes(expectedKey));await send('独立凭据轮换已完成。');
+    assert.equal(nextRecord.management.execution.routes.foreground.provider,other);
+    if(modelPage){
+      assert.equal(await modelPage.page.evaluate(()=>window.__humanModelPage),1);
+      assert.deepEqual(modelPage.errors,[]);assert.deepEqual(modelPage.logs,[]);
+    }
+    console.log('PASS partial save, credential record migration and independent record rotation');
+    console.log('PASS model sync: inherited, added, rotated, busy, removed, pinned, revoke, restore, pause and continuous run preserved');
+  }else{
   const runtimeRoot=path.join(manager,'runtime-home/become-human'),worker=await login(path.join(runtimeRoot,'launch.json'));
   const events=async after=>(await fetch(worker.origin+'/api/become-human/events?after='+after,{headers:{cookie:worker.cookie}})).json();
   db=new DatabaseSync(path.join(runtimeRoot,'control.sqlite'),{readOnly:true});
   im=new RemoteGateway(':memory:',{state:chat,events},{seal:v=>v,unseal:v=>v});
-  im.register('capture',{validate:async()=>{},verify:async()=>({privateOwner:true}),send:async(_config,body)=>{sent.push(body);return {sent:true};}});
+  im.register('capture',{validate:async()=>{},verify:async()=>({privateOwner:true}),send:async(_config,body)=>{
+    sent.push(body);
+    if(faultTests&&active?.kind==='F15'&&im.db.prepare("SELECT 1 FROM delivery WHERE channel='test-im' AND seq=? AND state='sending'").get(active.deliverySeq)){active.deliveryAttempts++;throw Error('DELIVERY_UNKNOWN');}
+    return {sent:true};
+  }});
   await im.save({id:'test-im',kind:'capture',config:{}});await im.enable('test-im',true);
   await control('pause');
-  await control('autonomy-configure',{settings:{enabled:!live,proactiveEnabled:false,learningEnabled:false}});
-  if(!live)await control('autonomy-resume');
+  await control('autonomy-configure',{settings:{enabled:!live&&!faultTests,proactiveEnabled:false,learningEnabled:false}});
+  if(!live&&!faultTests)await control('autonomy-resume');
   const lastSeq=(await chat()).latestSeq;
+  if(faultTests){
+    const {publicationFaults}=await import('./publication-faults.mjs');
+    await publicationFaults({chat,control,sessionId,until,rpc,im,db,activate:state=>{active=state;},probe:values['fault-probe']});
+  }else{
   if(!live){
     active={reject:true,text:'已经帮你发出邮件。'};
     await control('message',{requestId:randomUUID(),text:'刚才有发送回执吗？'});
@@ -237,6 +528,36 @@ try{
     const rejected=await rpc('read',{kind:'brain-timeline',sessionId,category:'chat',exportScope:'range'});
     assert(rejected.items.some(item=>item.status==='failed'&&item.actions.some(step=>step.code==='CONVERSATION_REVIEW_REJECTED'&&step.issueKinds?.includes('unsupported-tool-progress'))));
     assert(!state.messages.some(row=>row.seq>lastSeq&&row.kind==='assistant'),'Rejected promise must not appear');
+    assert(rejected.items.some(row=>row.trace?.outcome==='failed-visible'&&row.trace.firstFailure?.code==='CONVERSATION_REVIEW_REJECTED'));
+    assert(!JSON.stringify(rejected).includes('刚才有发送回执吗'));
+    for(const [name,sequence,answer,expectedRetries] of [
+      ['protocol-and-empty',['{"reply":','',JSON.stringify({reply:'四十二。'})],'四十二。',2],
+      ['empty-twice',['',''],null,1],
+      ['owner-wait',['[WAIT]','[WAIT]'],null,1],
+      ['mixed-limit',['[WAIT]','', '{"reply":'],null,2],
+      ['clean-after-failure',['42'],'42',0],
+    ]){
+      active={sequence,drafts:0};
+      const since=(await chat()).latestSeq;
+      await control('message',{requestId:randomUUID(),text:'把 18 和 24 加起来，只给结果'});
+      const result=await until(async()=>{const current=await chat();return !current.agentBusy&&current.messages.some(m=>m.seq>since&&['status','assistant'].includes(m.kind))&&current;},'bounded reply '+name);
+      assert.equal(result.desired,'running',name);
+      const rows=result.messages.filter(row=>row.seq>since&&['assistant','status'].includes(row.kind));
+      assert.equal(rows.length,1,name);assert.equal(rows[0].kind,answer?'assistant':'status',name);
+      if(answer)assert.equal(rows[0].text,answer,name);
+      assert.equal(active.drafts,sequence.length,name);
+      const log=await rpc('read',{kind:'brain-timeline',sessionId,category:'chat',exportScope:'range'});
+      const trace=log.items[0].trace;
+      assert.equal(trace.outcome,answer?'published':'failed-visible',JSON.stringify({name,trace}));
+      assert.equal(trace.retryCount,expectedRetries,name);
+      assert.equal(trace.publicationCount,answer?1:0,name);
+      if(answer){
+        await until(async()=>{await im.tick();return im.db.prepare("SELECT state FROM delivery WHERE channel=? AND session=? AND seq=?").get('test-im',sessionId,rows[0].seq)?.state==='sent';},'test IM receipt');
+        im.withDeliveryTrace(sessionId,log);
+        assert.equal(trace.delivery,'accepted');assert.equal(trace.userReceived,'unknown');
+      }
+      console.log('PASS '+name+' '+trace.outcome+' retries='+trace.retryCount);
+    }
   }else{active={};await control('start');}
   const samples=closingChat?closingCases.map(sample=>sample.input):styleChat?styleCases.map(sample=>sample.input):compared?comparisonMessages:live?liveMessages:['我换个话题，你还在吗？'];
   const styleResults=[],closingResults=[];
@@ -349,18 +670,55 @@ try{
     console.log('PASS '+sample.label+' ('+row.text.length+' chars, '+parts.length+' bubbles)');
   }
   if(values['log-ui']){
-    const require=createRequire(process.env.BH_BROWSER_DEPENDENCY_ANCHOR??path.join(pkgDir,'package.json'));
-    const browser=await require('playwright').chromium.launch({headless:true,executablePath:process.env.BH_CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+    const {browser,page,errors,logs,tab,button,screenshot,checkWidth}=await openHumanPage(manager);
     try{
-      const page=await browser.newPage({locale:'zh-CN',viewport:{width:1280,height:850}}),errors=[];
-      page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(45000);
-      const launch=JSON.parse(await fs.readFile(path.join(manager,'launch.json'),'utf8'));
-      await page.goto(launch.url,{waitUntil:'domcontentloaded'});
-      const human=page.locator('[aria-label="Human"], [aria-label="Human，有新消息"], [title="Human"]').first();await human.waitFor();
-      const intro=page.getByRole('button',{name:/^(继续|Continue)$/i});
-      if(await intro.waitFor({state:'visible',timeout:5000}).then(()=>true,()=>false))await intro.click();
-      const modal=page.locator('[aria-modal="true"]:visible');if(await modal.count())console.log('Host startup dialog:',(await modal.first().innerText()).slice(0,350));
-      await human.click();await page.getByRole('tab',{name:'日志',exact:true}).click();
+      await tab('对话').click();
+      await page.locator('.hn-message.hn-assistant').first().waitFor();
+      await screenshot('human-conversation');
+      const fix=button('反馈记忆问题').first(),dialog=page.getByRole('dialog',{name:'反馈记忆问题',exact:true});
+      await fix.click();await dialog.waitFor();
+      await dialog.getByLabel('反馈类型').selectOption('missing');
+      assert(await button('记录反馈').isDisabled());
+      await button('查找原话').click();
+      await dialog.getByRole('checkbox').first().check();
+      await dialog.getByText(/已选 1 条/u).waitFor();
+      await checkWidth(dialog);await screenshot('human-feedback');
+      await button('记录反馈').click();
+      await button('撤销反馈').waitFor();
+      await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+      await fix.click();await button('撤销反馈').waitFor();
+      await page.setViewportSize({width:390,height:844});await checkWidth(dialog);
+      await screenshot('human-feedback-mobile');
+      await button('撤销反馈').click();await button('撤销反馈').waitFor({state:'hidden'});await dialog.getByText('已撤销反馈').waitFor();
+      await page.keyboard.press('Escape');await page.setViewportSize({width:1280,height:850});
+      await tab('资料').click();await page.getByText('记忆库',{exact:true}).first().click();
+      await button('查看 / 修订').first().click();
+      const detail=page.getByRole('dialog',{name:'记忆详情与修订'});
+      await detail.getByRole('button',{name:'反馈记忆问题'}).click();await dialog.getByLabel('反馈类型').waitFor();
+      await dialog.getByLabel('反馈类型').selectOption('different');assert(await button('记录反馈').isDisabled());
+      await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});assert(await detail.isVisible());
+      await page.keyboard.press('Escape');await detail.waitFor({state:'hidden'});
+      await button('人物与原话').click();
+      const people=page.getByRole('dialog',{name:'人物与原话',exact:true});
+      await people.getByLabel('查找人物原话').fill('小陈');
+      await people.getByRole('button',{name:'查找原话'}).click();
+      await button('关联人物').first().click({timeout:7000});
+      assert.equal(await people.getByLabel('原话中的称呼').inputValue(),'小陈');
+      await people.getByLabel('和你的关系').selectOption('同事');
+      await checkWidth(people);await screenshot('human-person-link');
+      await button('保存关联').click();await people.getByText('关联已保存。').waitFor({timeout:7000});
+      await page.keyboard.press('Escape');await people.waitFor({state:'hidden'});
+      await page.setViewportSize({width:390,height:844});
+      await button('人物与原话').click();
+      await people.getByText('小陈 · 同事 · 1 条',{exact:true}).click({timeout:8000});
+      await checkWidth(people);await screenshot('human-person-link-mobile');
+      await button('修改关联').first().click();
+      await button('解除关联').click();await people.getByText('已解除关联，原话保留。').waitFor({timeout:7000});
+      await people.getByText(/还没有关联/).waitFor();
+      await page.keyboard.press('Escape');await people.waitFor({state:'hidden'});await page.setViewportSize({width:1280,height:850});
+      console.log('PASS person association UI: original source, save, reopen, narrow view and remove');
+      console.log('PASS feedback UI 1280/390: select, save, reopen, undo, memory detail. Page:',new URL(page.url()).pathname,(await page.title()).slice(0,45));
+      await page.getByRole('tab',{name:'日志',exact:true}).click();
       for(const [tab,label] of [['时间线','导出这条活动'],['事件记录','导出这条事件']]){
         await page.getByRole('tab',{name:tab,exact:true}).click();
         const panel=page.getByRole('tabpanel',{name:tab,exact:true});
@@ -382,13 +740,19 @@ try{
         }
       }
       assert.deepEqual(errors,[]);
+      const appLogs=logs.filter(([,message])=>/React|human|TypeError|ReferenceError|Maximum update|unique .key./iu.test(message));
+      console.log('Browser warnings/errors:',logs.length,'app:',appLogs.length,'categories:',[...new Set(logs.map(([type,m])=>type+' '+m.slice(0,28)))].slice(0,8));
+      assert.deepEqual(appLogs,[]);
     }finally{await browser.close();}
   }
   const legacy={kind:'assistant',text:cases[0].text,displayText:'',bubbleParts:['']};
   exact(publishedMessageParts(legacy)[0],legacy.text,'mixed-version Web');
+  }
+  }
 }finally{
+  await modelPage?.browser.close();
   db?.close();await im?.close();
-  if(host?.connected)host.send('shutdown');
+  if(host?.connected)host.send(desktopExe?{type:'shutdown'}:'shutdown');
   if(exit&&host.exitCode===null&&host.signalCode===null){
     if(!await Promise.race([exit.then(()=>true),wait(10000,false,{ref:false})])){host.kill();await exit;}
   }

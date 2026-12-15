@@ -1,3 +1,4 @@
+import {materialAlreadyShared} from './topic-memory.mjs';
 import {learningOpportunitySnapshot,learningExecutionContext} from './learning-service.mjs';
 import {routeDisposition,studyDisposition} from './learning-engagement.mjs';
 import {requireOutputText} from './learning.mjs';
@@ -46,6 +47,7 @@ function shareOpportunity(agent,{settings,contactReady,now,offer}){
   for(let page=0;page<5;page++){
     const batch=store.shareCandidates(id,{limit:20,cursor});
     for(const note of batch.items){
+      if(materialAlreadyShared(journal,id,note,now))continue;
       const route=(note.data.researchQuestion??'')+' '+note.data.title;
       if(routeDisposition(journal,domain,id,route,now).cooldownUntil>now)continue;
       const next={kind:'share-insight',noteId:note.id,question:'围绕已有笔记 '+note.data.title+' 自然带起一个话题，先给引子，不推送知识正文。'};
@@ -78,7 +80,7 @@ export function learningCheckpointPolicy(agent,task,{settings,now,contactReady})
   }
   if(task.kind==='learn-ai')return {allowed:settings.sources.some(s=>s.url===sourceUrl)||settings.searchEnabled&&!!cp.source?.discovery,ready:true};
   const note=cp.noteId?store.offerableNote(id,store.note(id,cp.noteId)):null;
-  if(!settings.proactiveEnabled||!note||note.feedback?.value==='not-now'||j.value(id,'learning-shared:'+note.id,false))return {allowed:false};
+  if(!settings.proactiveEnabled||!note||materialAlreadyShared(j,id,note,now)||note.feedback?.value==='not-now'||j.value(id,'learning-shared:'+note.id,false))return {allowed:false};
   const route=(note.data.researchQuestion??'')+' '+note.data.title;
   return {allowed:!(routeDisposition(j,domain,id,route,now).cooldownUntil>now),ready:contactReady};
 }

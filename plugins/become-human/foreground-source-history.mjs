@@ -1,3 +1,4 @@
+import {derivedBarrier} from './memory-barrier.mjs';
 import {createHash} from 'node:crypto';
 import {researchUrl} from './learning.mjs';
 
@@ -27,7 +28,7 @@ export function foregroundSourceHistory(agent,{ownerText,admittedIds,title,now=D
     if(db.prepare('SELECT 1 FROM retirement WHERE id=?').get(id))return none('session-retired');
     // The existing forgetting barrier also covers an earlier URL-bearing
     // bubble in a batched owner turn when its last bubble is still active.
-    const barrier=typeof journal.value==='function'?journal.value(id,'memoryContextBarrierAt',0):0;
+    const barrier=typeof journal.value==='function'?derivedBarrier(journal,id):0;
     if(!Number.isSafeInteger(barrier)||barrier<0||barrier>now)return none('invalid-memory-barrier');
     const since=Math.max(0,now-DAY,barrier+1);
     const usable=sourceId=>{

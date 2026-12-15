@@ -40,7 +40,7 @@ async function dotenvValues(directory){
  * an environment into the manager process. Node's parseEnv is the same dotenv
  * parser used by the official DSH launcher.
  */
-export async function readSourceCredentialReferences(config,refs){
+export async function readSourceCredentialReferences(config,refs,recordRefs=new Map()){
   try{
     const sourceHome=absoluteDirectory(config?.sourceHome);
     const sourceCwd=absoluteDirectory(config?.sourceCwd??process.cwd());
@@ -56,21 +56,40 @@ export async function readSourceCredentialReferences(config,refs){
       dotenvValues(sourceCwd),
       sourceCwd===sourceHome?Promise.resolve(undefined):dotenvValues(sourceHome),
     ]);
-    const managed=credentialText===undefined?new Map():parseCredentialsDocument(credentialText,file).refs;
+    const document=credentialText===undefined?null:parseCredentialsDocument(credentialText,file);
+    const managed=document?.refs??new Map();
     const resolved=new Map();
-    for(const ref of requested){
+    const lookup=ref=>{
       const inheritedValue=config.sourceLaunchEnvironment?.getFrom?config.sourceLaunchEnvironment.getFrom(ref,['process'])?.value:inherited.get(lookupName(ref));
       const managedValue=managed.get(ref);
       // A nonempty inherited secret wins. An empty process value does not
       // shadow the managed store, matching credentials-local.inherited().
-      if(typeof inheritedValue==='string'&&inheritedValue.length){resolved.set(ref,inheritedValue);continue;}
-      if(typeof managedValue==='string'&&managedValue.length){resolved.set(ref,managedValue);continue;}
+      if(typeof inheritedValue==='string'&&inheritedValue.length)return inheritedValue;
+      if(typeof managedValue==='string'&&managedValue.length)return managedValue;
       const key=lookupName(ref);
       // getFrom(project-env,user-env) selects the first defined entry before
       // checking whether it is empty: an explicit empty project entry blocks
       // the home fallback, just as it does in the official provider.
       const fallback=project.has(key)?project.get(key):user?.get(key);
-      if(typeof fallback==='string'&&fallback.length)resolved.set(ref,fallback);
+      if(typeof fallback==='string'&&fallback.length)return fallback;
+    };
+    for(const ref of requested){
+      const route=recordRefs.get(ref);
+      if(!route){const value=lookup(ref);if(value)resolved.set(ref,value);continue;}
+      const record=document?.records?.get(route.key??route);
+      if(record){
+        // Stored records outrank ambient keys. Unsupported grants remain
+        // private to DSH, even when a fallback API key is also present.
+        if(record.kind==='api-key'&&typeof record.key==='string'&&record.key.trim())resolved.set(ref,record.key);
+        continue;
+      }
+      for(const choice of route.fallback??[]){
+        if(!credentialName(choice.name))break;
+        const value=lookup(choice.name);
+        if(!value)continue;
+        if(choice.simple)resolved.set(ref,value);
+        break;
+      }
     }
     if(process.platform==='win32'){
       const folded=new Map();

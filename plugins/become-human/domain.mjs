@@ -1,3 +1,7 @@
+import {derivedBarrier} from './memory-barrier.mjs';
+import {PersonSpeech} from './person-speech.mjs';
+import {RecallFeedback} from './recall-feedback.mjs';
+import {OwnerScenes} from './scene-state.mjs';
 import {createHash} from 'node:crypto';
 import {preferenceKey,quotedPreferenceSupported} from './preferences.mjs';
 import {retrievalTerms,topicKeys,developmentInput} from './knowledge-signals.mjs';
@@ -21,6 +25,9 @@ export class DomainMemory {
       CREATE TABLE IF NOT EXISTS persona_change(id TEXT PRIMARY KEY,agent TEXT,field TEXT,old_value REAL,new_value REAL,roots TEXT,applied INTEGER,status TEXT,base_version INTEGER);
       CREATE TABLE IF NOT EXISTS goal_record(id TEXT PRIMARY KEY,agent TEXT,description TEXT,refs TEXT,status TEXT,expires INTEGER,version INTEGER);
       CREATE INDEX IF NOT EXISTS memory_recall ON memory_record(agent,namespace,type,status,valid_from DESC);`);
+    this.scenes=new OwnerScenes(this);
+    this.feedback=new RecallFeedback(this);
+    this.people=new PersonSpeech(this);
   }
   now(agent){const time=Math.max(this.clock(),this.journal.value(agent,'timeHighWater',0));this.journal.put(agent,'timeHighWater',time);return time;}
   ensurePersona(agent){
@@ -40,9 +47,13 @@ export class DomainMemory {
     const rows=refs.map(id=>this.db.prepare("SELECT * FROM source_record WHERE id=? AND agent=? AND status='active'").get(id,agent));if(rows.some(r=>!r))throw new Error('INVALID_EVIDENCE');return rows;
   }
   save(agent,memory){return this.#save(agent,memory);}
-  #save(agent,{type,payload,refs,truth='factual',namespace='real',validTo=null,confidence=.7},ownerCorrection=false){
+  #save(agent,{type,payload,refs,truth='factual',namespace='real',validTo=null,confidence=.7},ownerCorrection=false,fromOwnerMessage=false){
     this.journal.assertAdmitted(agent);
-    if(!TYPES.includes(type)||!['factual','inferred','fictional'].includes(truth)||!['real','fictional'].includes(namespace)||!payload||typeof payload!=='object'||Array.isArray(payload)||JSON.stringify(payload).length>2048||!Number.isFinite(confidence)||confidence<0||confidence>1)throw new Error('INVALID_MEMORY');
+    // A canonical transcript can expand up to sixfold when JSON escapes
+    // control characters. Bear the same raw-text limit as its source. The
+    // public save path and all other types still have the 2,048-character JSON limit.
+    const canonicalEpisode=fromOwnerMessage&&type==='episode'&&typeof payload?.userSaid==='string'&&payload.userSaid.length<=4096&&Object.keys(payload).length===1;
+    if(!TYPES.includes(type)||!['factual','inferred','fictional'].includes(truth)||!['real','fictional'].includes(namespace)||!payload||typeof payload!=='object'||Array.isArray(payload)||!canonicalEpisode&&JSON.stringify(payload).length>2048||!Number.isFinite(confidence)||confidence<0||confidence>1)throw new Error('INVALID_MEMORY');
     if(secret(JSON.stringify(payload)))throw new Error('SENSITIVE_MEMORY_REFUSED');
     const sources=this.refs(agent,refs);
     if(namespace==='real'&&sources.some(s=>s.namespace!=='real'))throw new Error('FICTIONAL_EVIDENCE');
@@ -98,16 +109,25 @@ export class DomainMemory {
     });
   }
   observe(agent,message,time=this.clock()){
-    if(this.journal.value(agent,'observed:'+message.id,false))return;
+    if(this.journal.value(agent,'observed:'+message.id,false)){
+      if(message.source?.kind==='human'&&!this.journal.value(agent,'ownerScenesMigrated',false))this.scenes.observe(agent,message.id);
+      return;
+    }
     const body=message.content.filter(b=>b.type==='text').map(b=>b.text).join('');
     if(secret(body)||message.source?.kind!=='human')return;
+    if(body.length>4096){
+      this.journal.put(agent,'observed:'+message.id,true);
+      this.journal.audit(agent,'memory-source-skipped',{sourceId:message.id,textChars:body.length,code:'SOURCE_TEXT_TOO_LONG'});
+      return;
+    }
     this.source(agent,{id:message.id,body,occurred:time});
     if(this.sourceIsDevelopmentTest(agent,message.id)){
       // The canonical dialogue remains usable for this turn. An explicitly
       // fictional fixture must not become a real owner's episode or preference.
       this.journal.put(agent,'observed:'+message.id,true);this.journal.audit(agent,'development-input-excluded',{sourceId:message.id,textChars:body.length,scope:'automatic-long-term-memory'});return;
     }
-    this.save(agent,{type:'episode',payload:{userSaid:body},refs:[message.id],confidence:1});
+    this.scenes.observe(agent,message.id);
+    this.#save(agent,{type:'episode',payload:{userSaid:body},refs:[message.id],confidence:1},false,true);
     this.journal.put(agent,'observed:'+message.id,true);
   }
   commitPreferenceReadings(agent,readings,inputIds){
@@ -136,7 +156,7 @@ export class DomainMemory {
         JOIN source_record s ON s.agent=a.agent AND s.id=json_extract(a.data,'$.sourceId')
         WHERE a.agent=? AND a.kind='development-input-excluded' AND s.kind='user' AND s.namespace='real'
           AND s.status='active' AND s.root=s.id AND instr(s.body,'【')>0 AND s.occurred>?
-        ORDER BY s.occurred DESC,s.id`).all(agent,this.journal.value(agent,'memoryContextBarrierAt',0));
+        ORDER BY s.occurred DESC,s.id`).all(agent,derivedBarrier(this.journal,agent));
       let restored=0;
       for(const row of candidates){
         if(!/【[^】]*(?:测试|短测|验收|开发)[^】]*】/u.test(row.body)||this.sourceIsDevelopmentTest(agent,row.id)||!this.sourceUsable(agent,row.id)||secret(row.body))continue;
@@ -167,7 +187,7 @@ export class DomainMemory {
   }
   invalidate(id){
     const owner=this.db.prepare('SELECT agent FROM memory_record WHERE id=? UNION SELECT agent FROM source_record WHERE id=? LIMIT 1').get(id,id)?.agent;
-    if(owner)this.journal.put(owner,'memoryContextBarrierAt',Math.max(this.clock(),this.journal.value(owner,'memoryContextBarrierAt',0)));
+    if(owner)this.journal.put(owner,'derivedContextBarrierAt',Math.max(this.clock(),derivedBarrier(this.journal,owner)));
     for(const edge of this.db.prepare('SELECT * FROM dependency WHERE source=?').all(id)){
       if(edge.kind==='memory'){this.db.prepare("UPDATE memory_record SET status='invalid',version=version+1 WHERE id=? AND status='active'").run(edge.dependent);this.invalidate(edge.dependent);}
       if(edge.kind==='goal')this.db.prepare("UPDATE goal_record SET status=CASE WHEN status='proposed' THEN 'cancelled' ELSE 'blocked' END,version=version+1 WHERE id=? AND status IN ('proposed','active','blocked','paused','needs-evidence','awaiting-review')").run(edge.dependent);
@@ -311,5 +331,5 @@ export class DomainMemory {
     }).slice(0,2).map(summary=>({id:summary.id,batchId:summary.batchId,title:summary.title,text:summary.text,kind:'derived-model-summary',truth:'inferred',semanticValidation:'unverified-model-inference',temporalValidity:summary.temporalValidity,created:summary.created,memoryIds:summary.memoryIds,refs:summary.refs,quotes:summary.quotes.slice(0,4).map(quote=>({sourceId:quote.sourceId,text:quote.text.slice(0,160)})),originalsRetained:true,ownerFact:false}));
     return {...(persona?{persona:{version:persona.version,core:persona.core,developmentVersion:persona.developmentVersion,development:persona.development}}:{}),memories:this.recall(agent,{limit:this.journal.value(agent,'humanExecution',{}).context?.memoryLimit??8,...recall}),summaries,goals};
   }
-  purgeAgent(agent){this.development?.purge(agent);this.lifecycle?.purgeAgent(agent);for(const table of ['human_action','human_goal_plan','human_goal_request'])if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))this.db.prepare('DELETE FROM '+table+' WHERE agent=?').run(agent);for(const table of ['source_record','memory_record','extraction_block','persona_change','goal_record'])this.db.prepare('DELETE FROM '+table+' WHERE agent=?').run(agent);this.db.prepare('DELETE FROM dependency WHERE source NOT IN (SELECT id FROM source_record) AND source NOT IN (SELECT id FROM memory_record)').run();}
+  purgeAgent(agent){this.development?.purge(agent);this.lifecycle?.purgeAgent(agent);for(const table of ['human_action','human_goal_plan','human_goal_request'])if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))this.db.prepare('DELETE FROM '+table+' WHERE agent=?').run(agent);for(const table of ['source_record','memory_record','extraction_block','persona_change','goal_record','owner_scene','recall_feedback','owner_person_link'])this.db.prepare('DELETE FROM '+table+' WHERE agent=?').run(agent);this.db.prepare('DELETE FROM dependency WHERE source NOT IN (SELECT id FROM source_record) AND source NOT IN (SELECT id FROM memory_record)').run();}
 }

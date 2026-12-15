@@ -1,3 +1,4 @@
+import {developmentSample} from './runtime/development-sample.mjs';
 import {pageClientAsset} from './extension-page-bridge.mjs';
 import {extensionPages,activeExtensionPages} from './extension-pages.mjs';
 import fs from 'node:fs/promises';
@@ -7,6 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {resolveDshEntry,nodeChild} from './dsh-launch.mjs';
 import {spawn,execFile} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
+import {validateLocalUpgrade,verifyUpgradeImage,verifyUpgradePolicy} from './extension-upgrade.mjs';
 import {archiveManifest} from './extension-archive.mjs';
 export {archiveManifest} from './extension-archive.mjs';
 import YAML from 'yaml';
@@ -78,7 +80,8 @@ export class RuntimeExtensions {
   }
   get recoveryStore(){return new ExtensionRecovery(this.root,this.profile);}
   get blocked(){return this.jobs.findLast(j=>j.recovery&&!['committed','restored'].includes(j.recovery.status))??null;}
-  canRecover(job){return !!job?.recovery&&['failed','prepared'].includes(job.recovery.status)&&!!job.recovery.after;}
+  canRecover(job){return !!job?.recovery&&!!job.recovery.after&&(['failed','prepared'].includes(job.recovery.status)||
+    !!job.upgrade&&['interrupted','starting'].includes(job.recovery.status)&&job.recovery.after===job.candidateProfile);}
   async cli(args,signal){
     const entry=resolveDshEntry(this.runtime.config.sourceInstallAnchor);
     const text=await regular(path.join(this.profile,'node_modules','.modules.yaml'),{optional:true}),modules=text?YAML.parse(text.toString()):null,store=modules?.storeDir;
@@ -108,7 +111,7 @@ export class RuntimeExtensions {
   async maintenanceState(){
     let state;
     try{state=await this.runtime.state('runtime-status');}catch(error){
-      if(this.runtime.cookie||this.runtime.waiting||this.runtime.child?.exitCode===null)throw error;
+      if(this.runtime.cookie||this.runtime.waiting||this.runtime.child?.exitCode===null&&this.runtime.child.signalCode==null)throw error;
       return;
     }
     if(state?.agentBusy||state?.desired==='running'&&state.inbox>0)fail('AGENT_BUSY');
@@ -148,8 +151,10 @@ export class RuntimeExtensions {
         await this.cli(['install',snapshot.files['pnpm-lock.yaml']?'--frozen-lockfile':'--config.lockfile=false','--offline','--ignore-scripts'],signal);await this.recoveryStore.verifyPackages(snapshot);await this.recoveryStore.restoreFiles(snapshot);
       }
       if((await profileImage(this.profile)).digest!==snapshot.digest)fail('EXTENSION_RECOVERY_VERIFY_FAILED');
+      if(job.upgrade)await verifyUpgradeImage(this,job.upgrade,'previous');
       job.recovery.filesVerified=true;this.runtime.closed=false;await this.runtime.start();signal.throwIfAborted();const ready=await this.runtime.state();
       await this.verifyBehaviorOwnership(ready,signal);
+      if(job.upgrade)await verifyUpgradePolicy(this,job.upgrade);
       if(snapshot.sessionId&&ready.sessionId!==snapshot.sessionId){await this.remote.stopRuntime();fail('STALE_SESSION');}
       if(ready.desired!=='paused'){await this.remote.stopRuntime();fail('EXTENSION_RECOVERY_NOT_PAUSED');}
       signal.throwIfAborted();
@@ -187,6 +192,12 @@ export class RuntimeExtensions {
     for(const name of names)try{items.push({...await this.describe(name,c.patch),manageable:bundles.includes(name),registered:bundles.includes(name),...(!bundles.includes(name)?{code:'EXTENSION_NOT_REGISTERED'}:{})});}catch(e){items.push({name,manageable:false,registered:bundles.includes(name),code:errorCode(e),nodes:[]});}
     return {revision:c.revision,items,jobs:this.jobs.slice(-20).reverse().map(j=>({...j,canRecover:this.canRecover(j)})),recoveryRequired:this.blocked?{id:this.blocked.id,name:this.blocked.name,canRecover:this.canRecover(this.blocked)}:null,busy:!!this.active,scope:'human-private-runtime',trustedCode:true,installScripts:false};
   }
+  async similarCapabilities(sessionId,capability){
+    if(!capability)return [];
+    const catalog=await this.runtime.read({kind:'plugin-catalog',sessionId});
+    if(!Array.isArray(catalog))fail('DEVELOPMENT_RUNTIME_UNAVAILABLE');
+    return catalog.filter(row=>row.capabilities?.includes(capability)).map(row=>row.owner).sort();
+  }
   async pages(){const catalog=await this.list();return {pages:activeExtensionPages(catalog.items),revision:catalog.revision};}
   async stageArchive(input){
     if(typeof input.data!=='string'||input.data.length>6990508||!input.data.length||input.data.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(input.data))fail('EXTENSION_ARCHIVE_INVALID');
@@ -200,11 +211,22 @@ export class RuntimeExtensions {
     const job=this.jobs.find(j=>j.requestId===requestId)??JSON.parse(this.archive.prepare('SELECT job FROM completed_job WHERE request_id=?').get(requestId)?.job??'null');
     return job?structuredClone(job):null;
   }
-  submit(input){const next=(this.submission??Promise.resolve()).catch(()=>{}).then(()=>this.submitOne(input));this.submission=next;return next;}
-  async submitOne(input){
+  // The HTTP route passes exactly one argument. Only PluginDevelopment may
+  // attach an approval, independently of fields supplied by a UI client.
+  submit(input,approval){
+    const next=(this.submission??Promise.resolve()).catch(()=>{}).then(()=>this.submitOne(input,approval));
+    this.submission=next;return next;
+  }
+  async submitOne(input,approval){
     if(this.closed)fail('EXTENSION_MANAGER_CLOSED');
     if(!plain(input)||!['install','remove','toggle','configure','recover'].includes(input.action)||typeof input.requestId!=='string'||!/^[a-zA-Z0-9-]{8,100}$/.test(input.requestId)||input.trustedCode!==true)fail('EXTENSION_REQUEST_INVALID');
-    const basis=hash(JSON.stringify({action:input.action,source:input.source,name:input.name,enabled:input.enabled,entries:input.entries,operationId:input.operationId,expectedRevision:input.expectedRevision}));
+    if(!approval&&input.requestId.startsWith('development-'))fail('DEVELOPMENT_APPROVAL_REQUIRED');
+    if(approval){
+      if(input.action!=='install'||input.requestId!=='development-'+approval.taskId||input.sessionId!==approval.sessionId||!approval.sessionId||!/^[a-f0-9]{64}$/.test(approval.approvalDigest))fail('DEVELOPMENT_APPROVAL_REQUIRED');
+      developmentSample(approval.sample);
+    }
+    const developmentDigest=approval&&hash(JSON.stringify(approval));
+    const basis=hash(JSON.stringify({developmentDigest,action:input.action,source:input.source,name:input.name,enabled:input.enabled,entries:input.entries,operationId:input.operationId,expectedRevision:input.expectedRevision}));
     const old=this.jobs.find(j=>j.requestId===input.requestId)??JSON.parse(this.archive.prepare('SELECT job FROM completed_job WHERE request_id=?').get(input.requestId)?.job??'null');
     if(old){if(old.basis!==basis)fail('REQUEST_ID_CONFLICT');return {...old};}
     if(this.active)fail('EXTENSION_OPERATION_BUSY');
@@ -228,13 +250,56 @@ export class RuntimeExtensions {
       const proposed=input.action==='configure'?input.entries:descriptor.nodes.map(n=>({...n,disabled:!input.enabled})),active=validateEditorEntries(descriptor,proposed,researchUrl);
       const all=await this.list();for(const other of all.items.filter(i=>i.name!==name&&i.manageable))for(const source of validateEditorEntries(other,other.nodes,researchUrl))if(active.has(source))fail('EXTENSION_SOURCE_ID_CONFLICT');
     }
-    const job={id:randomUUID(),requestId:input.requestId,basis,action:input.action,name,version:target?.version??null,status:'queued',createdAt:Date.now(),code:null};
+    if(approval&&(name!==approval.packageName||target.kind!=='archive'||target.sha256!==approval.sha256))fail('DEVELOPMENT_ARTIFACT_CHANGED');
+    if(approval?.upgrade)await validateLocalUpgrade(this,approval,target,true);
+    else if(approval&&target.version!=='0.1.0')fail('DEVELOPMENT_ARTIFACT_CHANGED');
+    const job={id:randomUUID(),requestId:input.requestId,basis,action:input.action,name,...(approval?.upgrade?{upgrade:structuredClone(approval.upgrade)}:{}),...(approval?{developmentDigest,delivery:{state:'pending',stages:{}}}:{}),version:target?.version??null,status:'queued',createdAt:Date.now(),code:null};
     this.jobs.push(job);await this.save();
     const controller=new AbortController();this.controller=controller;this.remote.maintenance=true;
-    this.active=this.execute(job,{...input,target,descriptor,configuration:c},controller.signal).finally(()=>{this.active=null;this.controller=null;this.remote.maintenance=false;});
+    this.active=this.execute(job,{...input,target,descriptor,configuration:c},controller.signal,approval).finally(()=>{this.active=null;this.controller=null;this.remote.maintenance=false;});
     this.active.catch(()=>{});return {...job};
   }
-  async execute(job,input,signal){
+  stage(job,key,status,code){
+    if(!job.delivery)return;
+    const stages=job.delivery.stages,now=Date.now(),started=stages[key]?.started??now;
+    stages[key]={status,started,...(status==='running'?{}:{elapsedMs:Math.max(0,now-started)}),...(code?{code}:{})};
+  }
+  async verifyDevelopment(job,ready,approval,signal){
+    const delivery=job.delivery;
+    if(!approval.sample){
+      delivery.state='pending-verification';delivery.reason='DEVELOPMENT_SAMPLE_REQUIRED';
+      for(const key of ['business','restart'])this.stage(job,key,'pending');
+      return;
+    }
+    const verify=async(state,stage)=>{
+      if(!state?.bootId||state.sessionId!==approval.sessionId||state.desired!=='paused'||state.agentBusy)fail('EXTENSION_RUNTIME_STATE_CHANGED');
+      signal.throwIfAborted();
+      const proof=await this.runtime.control({op:'plugin-development-probe',sessionId:approval.sessionId,taskId:approval.taskId,
+        approvalDigest:approval.approvalDigest,owner:job.name,sample:approval.sample,stage},'development-verifier');
+      signal.throwIfAborted();
+      if(proof?.taskId!==approval.taskId||proof.stage!==stage||proof.matched!==true||!/^[a-f0-9]{64}$/.test(proof.definitionHash))fail('DEVELOPMENT_SAMPLE_FAILED');
+      if(job.upgrade){
+        if(proof.definitionHash!==job.upgrade.definitionHash)fail('UPGRADE_DEFINITION_CHANGED');
+        await verifyUpgradePolicy(this,job.upgrade);
+        await verifyUpgradeImage(this,job.upgrade,'candidate');
+      }
+      return proof.definitionHash;
+    };
+    this.stage(job,'business','running');await this.save();
+    delivery.definitionHash=await verify(ready,'business');
+    this.stage(job,'business','passed');
+    this.stage(job,'restart','running');await this.save();
+    await this.remote.stopRuntime({idleState:await this.maintenanceState(),keepWakePreference:true});
+    signal.throwIfAborted();this.runtime.closed=false;await this.runtime.start();
+    const next=await this.runtime.state();
+    if(next.bootId===ready.bootId||next.sessionId!==approval.sessionId)fail('DEVELOPMENT_RESTART_FAILED');
+    await this.verifyBehaviorOwnership(next,signal);
+    if(await verify(next,'restart')!==delivery.definitionHash)fail('DEVELOPMENT_RESTART_CHANGED');
+    this.stage(job,'restart','passed');
+    delivery.state='passed';
+    return next;
+  }
+  async execute(job,input,signal,approval){
     let stopped=false;
     try{
       job.status='running';await this.save();const previous=await this.stopForChange(job,input,signal);
@@ -247,14 +312,17 @@ export class RuntimeExtensions {
       const expectedSession=previous?.sessionId??input.sessionId??identity?.sessionId??null;
       if(identity?.sessionId&&expectedSession!==identity.sessionId)fail('STALE_SESSION');
       job.recovery=await this.recoveryStore.capture(job.id,{packages:['install','remove'].includes(job.action),sessionId:expectedSession});await this.save();
-      job.recovery.status='mutating';await this.save();
+      if(job.upgrade)await validateLocalUpgrade(this,approval,input.target,false);
+      job.recovery.status='mutating';this.stage(job,'install','running');await this.save();
       if(['install','remove'].includes(job.action)){
+        if(input.target?.kind==='archive'&&hash(await regular(input.target.path,{limit:20*1024*1024}))!==input.target.sha256)fail('EXTENSION_ARCHIVE_CHANGED');
         const args=job.action==='remove'?['remove',job.name]:['add',input.target.kind==='archive'?input.target.path:input.target.spec,'--ignore-scripts'];
         await this.cli(args,signal);
       }
       let after=await this.configuration(),patch=after.patch;
       if(job.action==='install'){
         const installed=await this.describe(job.name,patch);if(installed.version!==input.target.version||!(after.manifest.dsh?.profile?.bundles??[]).includes(job.name))fail('EXTENSION_INSTALL_VERIFICATION_FAILED');
+        if(job.upgrade)await verifyUpgradeImage(this,job.upgrade,'candidate');
         const all=await this.list(),ids=all.items.flatMap(i=>i.nodes.map(n=>n.id));if(ids.length!==new Set(ids).size)fail('EXTENSION_NODE_CONFLICT');
         await externalBehaviorOwners(this.profile,runtimeProfileManifest(after.manifest));
         const sources=new Set();for(const item of all.items.filter(i=>i.manageable))for(const source of validateEditorEntries(item,item.nodes,researchUrl)){if(sources.has(source))fail('EXTENSION_SOURCE_ID_CONFLICT');sources.add(source);}
@@ -267,10 +335,15 @@ export class RuntimeExtensions {
         patch=[...patch.filter(n=>!ids.has(n.id)),...replacement];
       }
       runtimeExtensionPatch(patch);if(JSON.stringify(patch)!==JSON.stringify(after.patch))await atomic(path.join(this.profile,'human-extensions.patch.yml'),YAML.stringify(patch));
-      job.recovery.after=(await profileImage(this.profile)).digest;job.recovery.status='starting';await this.save();
-      signal.throwIfAborted();this.runtime.closed=false;await this.runtime.start();signal.throwIfAborted();const ready=await this.runtime.state();
+      this.stage(job,'install','passed');this.stage(job,'registration','running');
+      job.recovery.after=(await profileImage(this.profile)).digest;
+      if(job.upgrade)job.candidateProfile=job.recovery.after;
+      job.recovery.status='starting';await this.save();
+      signal.throwIfAborted();this.runtime.closed=false;await this.runtime.start();signal.throwIfAborted();let ready=await this.runtime.state();
       await this.verifyBehaviorOwnership(ready,signal);
       if(expectedSession&&ready.sessionId!==expectedSession){await this.runtime.close();fail('STALE_SESSION');}
+      this.stage(job,'registration','passed');
+      if(approval)ready=await this.verifyDevelopment(job,ready,approval,signal)??ready;
       if(resume){
         if(ready.desired!=='paused'||ready.autonomy?.paused!==previous.autonomy?.paused||ready.autonomy?.error!==previous.autonomy?.error)fail('EXTENSION_RUNTIME_STATE_CHANGED');
         await this.remote.controlRuntime({op:'start',sessionId:ready.sessionId,expectedEpoch:ready.cancelEpoch},{maintenanceRestore:true});
@@ -279,6 +352,10 @@ export class RuntimeExtensions {
       job.status='completed';job.finishedAt=Date.now();job.runtime='started';job.resumed=!!resume;
       job.recovery.status='committed';await this.save();await this.recoveryStore.discard(job.id).catch(()=>{job.recovery.cleanupPending=true;});
     }catch(e){
+      if(job.delivery){
+        job.delivery.state='failed';
+        for(const [key,row] of Object.entries(job.delivery.stages))if(row.status==='running')this.stage(job,key,'failed',errorCode(e));
+      }
       if(stopped)this.remote.blockWake?.('extension-maintenance-failed');
       // A late startup/control response cannot leave the driver running after
       // shutdown cancelled this operation. The mutation remains unconfirmed.
@@ -290,7 +367,12 @@ export class RuntimeExtensions {
         catch(error){job.recovery.code=errorCode(error);}
       }
     }
-    finally{this.waitingForIdle=false;job.waitingForIdle=false;job.finishedAt=Date.now();await this.save();this.runtime.recordLifecycle?.('extension-operation',{action:job.action,name:job.name,status:job.status,code:job.code,recovery:job.recovery?.status??null});}
+    finally{
+      this.waitingForIdle=false;job.waitingForIdle=false;job.finishedAt=Date.now();await this.save();
+      // The job above remains the authoritative record after an interrupted
+      // shutdown. The worker's running-store lease has already been released.
+      if(!this.runtime.closed)this.runtime.recordLifecycle?.('extension-operation',{action:job.action,name:job.name,status:job.status,code:job.code,recovery:job.recovery?.status??null});
+    }
   }
   async close(){
     this.closed=true;

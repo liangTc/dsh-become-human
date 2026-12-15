@@ -8,7 +8,9 @@
 
 Human 运行在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 中。它从人物设定出发，结合与你相处的经历、反馈和目标，决定下一步做什么；遇到能力缺口时，可以提出开发请求，在你批准后获得新能力。
 
-[English](README.en.md) · [安装指南](docs/INSTALLATION.md) · [使用指南](docs/USAGE.md) · [测试记录](docs/TESTING_STATUS.md)
+[English](README.en.md) · [安装指南](docs/INSTALLATION.md) · [使用指南](docs/USAGE.md) · [升级计划](docs/UPGRADE_PLAN.md) · [未完成项](docs/UPGRADE_BACKLOG.md) · [测试记录](docs/TESTING_STATUS.md)
+
+在 DSH 保存模型配置后，Human 会同步提供商、模型目录和凭据状态。可在 **Human → 设置 → 模型与对话** 查看[同步状态](docs/USAGE.md#跟随-dsh-模型配置)。
 
 ## 核心能力
 
@@ -27,16 +29,16 @@ Human 按以下流程拓展能力：
 
 一个日志插件已完成从提出能力缺口、主人批准到真实模型开发、测试、宿主安装、调用与重启的验收。[测试记录](docs/TESTING_STATUS.md)
 
-> **0.7.3** 新增「个人工作助手」，可按你的授权观察 DSH 会话和工作目录。Web 支持 Windows、Linux 和 macOS，Desktop 支持 Windows 和 Apple Silicon。[发行说明](https://github.com/liangTc/dsh-become-human/releases/tag/v0.7.3)
+> **最新版** 支持 Windows Desktop 0.3.0-rc.2，改进对话中断恢复和时间线导出，精简任务与设置页。[发行说明](https://github.com/liangTc/dsh-become-human/releases/latest)
 
 ## 开始使用
 
-**Desktop** 使用 DSH `0.2.2-rc.3` 或 `0.2.2-rc.5`。在「插件 → 添加插件」填入 `dsh-become-human-web@0.7.3` 或下载好的 tgz 绝对路径，再启用并重启。[预构建包](https://github.com/liangTc/dsh-become-human/releases/download/v0.7.3/dsh-become-human-web-0.7.3.tgz)
+**Desktop** 支持 DSH `0.2.2-rc.3` 和 `0.2.2-rc.5`，Windows 还支持 `0.3.0-rc.2`。在「插件 → 添加插件」填入 `dsh-become-human-web@latest` 或下载好的 tgz 绝对路径，再启用并重启。[预构建包](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)
 
 **Web** 使用 DSH `0.2.0-rc.2` 和 Node.js 24+。在宿主配置模型后执行以下命令。
 
 ```sh
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@0.7.3 --registry=https://registry.npmjs.org/
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 

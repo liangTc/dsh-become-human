@@ -101,13 +101,20 @@ export class RuntimeSupervisor {
     if(!/^[a-zA-Z0-9_-]+$/.test(c.sourceProfile)||!/^[a-zA-Z0-9_-]+$/.test(c.runtimeProfile)||!Number.isInteger(c.runtimePort)||c.runtimePort<1024||c.runtimePort>65535)throw new Error('INVALID_RUNTIME_CONFIG');
     await fs.mkdir(c.runtimeHome,{recursive:true});if(await fs.realpath(c.runtimeHome)!==path.resolve(c.runtimeHome))throw new Error('LINKED_RUNTIME_HOME');
     const source=await readSourceModelConfiguration(c);
-    const providerId=c.provider??source.defaultRoute?.provider,modelId=c.model??source.defaultRoute?.model;
-    const selected=source.models.find(route=>route.provider===providerId&&route.model===modelId);
+    const requested={provider:c.provider??source.defaultRoute?.provider,model:c.model??source.defaultRoute?.model};
+    let selected=source.models.find(route=>route.provider===requested.provider&&route.model===requested.model);
+    // A saved initial model may have been removed after Human selected another.
+    // Boot the host with a valid route, but keep Human pinned. The model gateway
+    // rejects any absent route until the owner selects a replacement.
+    if(!selected?.credentialReady&&c.restoreModelSelection&&requested.provider&&requested.model){
+      selected=source.models.find(route=>route.credentialReady)??selected;
+    }
     if(!selected)throw new Error('MODEL_ROUTE_REQUIRES_SETUP');
     if(!selected.credentialReady)throw new Error('MODEL_CREDENTIAL_MISSING');
+    const providerId=selected.provider,modelId=selected.model;
     const native=selected.adapter==='deepseek-native';
     const original=(native?source.nativeProviders:source.providers)[providerId];
-    if(!original||!original.models?.some(m=>m.id===modelId))throw new Error('MODEL_ROUTE_REQUIRES_SETUP');
+    if(!original)throw new Error('MODEL_ROUTE_REQUIRES_SETUP');
     const provider=structuredClone(original);
     if(!provider.apiKeyEnv)throw new Error('MODEL_CREDENTIAL_REFERENCE_MISSING');
     provider.retryPolicy={mode:'normal',maxRetries:0};
@@ -123,9 +130,9 @@ export class RuntimeSupervisor {
       const linkType=process.platform==='win32'?'junction':'dir';
       try{await fs.symlink(target,link,linkType);}catch(e){if(e.code!=='EEXIST')throw e;const existing=await fs.lstat(link);if(!existing.isSymbolicLink())throw new Error('PROFILE_PACKAGE_CONFLICT');if(await fs.realpath(link)!==await fs.realpath(target)){await fs.unlink(link);await fs.symlink(target,link,linkType);}}
     }
-    const patch=[{id:'attachment-local',config:runtimeAttachmentLimits},{id:'llm-pi-ai',config:{providers:safeProviders}},{id:'llm-deepseek',name:'@deepseek-ai/dsh-llm-deepseek-api-key',disabled:!safeNativeProviders['deepseek-official'],config:safeNativeProviders['deepseek-official']??{}},{id:'agent-default-model',config:{provider:providerId,model:modelId}},{id:'become-human',config:{provider:providerId,model:modelId,allowedRoutes:this.allowedRoutes,modelCapabilities:this.modelCapabilities,...(c.legacyQuietHours?{legacyQuietHours:c.legacyQuietHours}:{}),tokenBudget:c.tokenBudget,localQuotaEnabled:false,budgetRound:c.budgetRound,maxCycles:c.maxCycles,intervalMs:c.intervalMs,interactiveOnly:c.interactiveOnly}},...['hmr','session-title-llm','session-log-deepseek','session-log-download','plugin-package-inventory-deepseek','desktop-product-telemetry','product-analytics','session-telemetry-otel','ui-settings-account','account-controller'].map(id=>({id,disabled:true}))];
-    await prepareRuntimeProfile(profile,patch);await fs.writeFile(path.join(c.runtimeHome,'runtime-selection.json'),JSON.stringify({provider:providerId,model:modelId,apiKeyEnv:provider.apiKeyEnv,apiKeyEnvs:[...new Set([...Object.values(safeProviders),...Object.values(safeNativeProviders)].map(p=>p.apiKeyEnv))]}));
-    this.selection={provider:providerId,model:modelId};
+    const patch=[{id:'attachment-local',config:runtimeAttachmentLimits},{id:'llm-pi-ai',config:{providers:safeProviders}},{id:'llm-deepseek',name:'@deepseek-ai/dsh-llm-deepseek-api-key',disabled:!safeNativeProviders['deepseek-official'],config:safeNativeProviders['deepseek-official']??{}},{id:'agent-default-model',config:{provider:providerId,model:modelId}},{id:'become-human',config:{...requested,allowedRoutes:this.allowedRoutes,modelCapabilities:this.modelCapabilities,...(c.legacyQuietHours?{legacyQuietHours:c.legacyQuietHours}:{}),tokenBudget:c.tokenBudget,localQuotaEnabled:false,budgetRound:c.budgetRound,maxCycles:c.maxCycles,intervalMs:c.intervalMs,interactiveOnly:c.interactiveOnly}},...['hmr','session-title-llm','session-log-deepseek','session-log-download','plugin-package-inventory-deepseek','desktop-product-telemetry','product-analytics','session-telemetry-otel','ui-settings-account','account-controller'].map(id=>({id,disabled:true}))];
+    await prepareRuntimeProfile(profile,patch);await fs.writeFile(path.join(c.runtimeHome,'runtime-selection.json'),JSON.stringify({...requested,apiKeyEnv:provider.apiKeyEnv,apiKeyEnvs:[...new Set([...Object.values(safeProviders),...Object.values(safeNativeProviders)].map(p=>p.apiKeyEnv))]}));
+    this.selection=requested;this.recordRefs=source.recordRefs;this.preparingRevision=source.runtimeRevision;
   }
   async start({recovering=false}={}){
     if(this.closed||this.closing||recovering&&this.recoveryDisabled)throw new Error('RUNTIME_CLOSED');
@@ -152,7 +159,7 @@ export class RuntimeSupervisor {
       await fs.unlink(launchFile).catch(error=>{if(error.code!=='ENOENT')throw error;});
       const dshEntry=resolveDshEntry(this.config.sourceInstallAnchor);
       const selection=JSON.parse(await fs.readFile(path.join(this.config.runtimeHome,'runtime-selection.json'),'utf8'));
-      const credentials=await readSourceCredentialReferences(this.config,selection.apiKeyEnvs);
+      const credentials=await readSourceCredentialReferences(this.config,selection.apiKeyEnvs,this.recordRefs);
       this.assertStarting(epoch);
       if(!credentials.get(selection.apiKeyEnv))throw new Error('MODEL_CREDENTIAL_MISSING');
       const childEnv={...process.env};
@@ -184,7 +191,7 @@ export class RuntimeSupervisor {
           if(result?.status!==303){await sleep(200);continue;}
           this.cookie=result.headers.getSetCookie().map(r=>r.split(';')[0]).join('; ');
         }
-        try{const state=await this.state();this.workerReady(child,epoch,state);return;}
+        try{const state=await this.state();this.workerReady(child,epoch,state);this.modelRevision=this.preparingRevision;return;}
         catch(error){if(error.status===401)this.cookie=null;else if(error.status!==404&&error.status!==503)throw error;}
         await sleep(200);
       }
@@ -192,7 +199,7 @@ export class RuntimeSupervisor {
     })().catch(async error=>{startFailure=error;this.lastError=safeOperationCode(error,'WORKER_START_FAILED');this.lastErrorAt=Date.now();this.recordLifecycle('runtime-start-failed',{code:this.lastError});const stopped=await this.stopChild(startingChild);if(stopped){this.cookie=null;if(startingChild&&this.child===startingChild)this.child=null;}else this.recordLifecycle('worker-stop-timeout',{code:'WORKER_STOP_TIMEOUT'});throw error;}).finally(()=>{this.waiting=null;if(!recovering&&epoch===this.lifecycleEpoch&&(startFailure||startingChild?.__humanReady&&startingChild===this.child&&!startingChild.__humanStopRequested&&(startingChild.exitCode!==null||startingChild.signalCode!==null)))this.recovery.queue(startFailure);});return this.waiting;
   }
   async request(resource,body,ownerChannel){
-    if(!this.cookie||!this.child||this.child.exitCode!==null)throw new Error('WORKER_UNAVAILABLE');
+    if(!this.cookie||!this.child||this.child.exitCode!==null||this.child.signalCode!=null)throw new Error('WORKER_UNAVAILABLE');
     const child=this.child,cookie=this.cookie;
     return workerRequest({base:this.base,cookie,resource,body,ownerChannel,ownerIngressKey:this.ownerIngressKey,
       timeoutMs:resource==='read'&&body?.kind==='identity'?4000:resource==='state'||resource==='read'&&['behavior-catalog','workflow-catalog','extension-page-catalog','chat-state','runtime-status'].includes(body?.kind)?10000:45000,
@@ -216,8 +223,8 @@ export class RuntimeSupervisor {
       if(!preserveRun){const exists=await fs.stat(path.join(this.config.runtimeHome,'become-human','agent.json')).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;});if(exists){await this.persistStopIntent('manual-stop');this.releaseRuntimeLease();}}
       this.closed=true;return;
     }
-    const stopIntent=!preserveRun||idleState?await this.persistStopIntent(idleState?'maintenance':'manual-stop'):null;
-    if(idleState)try{await this.control({op:'maintenance-pause-if-idle',sessionId:idleState.sessionId,expectedEpoch:idleState.cancelEpoch});}catch(error){
+    const stopIntent=!preserveRun?await this.persistStopIntent(idleState?'maintenance':'manual-stop'):null;
+    if(idleState)try{await this.control({op:preserveRun?'refresh-models-if-idle':'maintenance-pause-if-idle',sessionId:idleState.sessionId,expectedEpoch:idleState.cancelEpoch});}catch(error){
       // These rejections occur before changing the worker's control state.
       // A timeout/connection failure has an unknown outcome and keeps intent.
       if(['STALE_SESSION','STALE_EPOCH','AGENT_BUSY','PAUSE_REQUIRED'].includes(error.message))await this.restoreStopIntent(stopIntent);

@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {modelFailureDiagnostic,saveModelFailure} from './model-failure.mjs';
 
 const cooldownMs=5*60*1000;
-const unavailableCodes=new Set(['MODEL_EXECUTION_FAILED','EMPTY_MODEL_OUTPUT','OUTPUT_LIMIT','REQUEST_TIMEOUT','NETWORK_ERROR','INVALID_CONVERSATION_REVIEW']);
+const unavailableCodes=new Set(['FOREGROUND_REPAIR_LIMIT','MODEL_EXECUTION_FAILED','EMPTY_MODEL_OUTPUT','OUTPUT_LIMIT','REQUEST_TIMEOUT','NETWORK_ERROR','INVALID_CONVERSATION_REVIEW']);
 const codeOf=error=>error?.code??error?.message;
 const routeOf=agent=>agent.factory.management?.options(agent.id,'foreground')??agent.factory.config??{};
 const routeKey=agent=>createHash('sha256').update(JSON.stringify(routeOf(agent))).digest('hex');

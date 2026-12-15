@@ -1,8 +1,14 @@
 // Read retained input/output on demand. Never store reasoning deltas or credentials.
+import {safeUpstreamCode} from './model-failure.mjs';
+import {safeReviewDiagnostic} from './review-diagnostic.mjs';
 import {safeToolInputDiagnostic} from './capability-schema.mjs';
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
 const privateKey=/^(?:api.?key|authorization|headers|cookie|set-cookie|token|access[_-]?token|password|secret|credential.*|reasoning.*|chain.?of.?thought|internal.?reasoning)$/i;
 const streamCountKeys=['text','reasoning','usage','finish','other'];
+export function safeStreamFinish(kind){
+  if(kind==null)return null;
+  return ['stop','length','max-tokens','tool-calls','error','aborted'].includes(kind)?kind:'other';
+}
 export const validStreamCount=value=>Number.isSafeInteger(value)&&value>=0;
 export function safeStreamCounts(value){
   return Object.fromEntries(streamCountKeys.filter(key=>validStreamCount(value?.[key])).map(key=>[key,value[key]]));
@@ -13,12 +19,19 @@ export function safeStreamFacts(facts){
     if(validStreamCount(facts[key]))result[key]=facts[key];
   }
   if(facts.streamCounts)result.streamCounts=safeStreamCounts(facts.streamCounts);
-  if(['stop','length','max-tokens','error','aborted','other'].includes(facts.streamFinish))result.streamFinish=facts.streamFinish;
+  if(facts.streamFinish!=null)result.streamFinish=safeStreamFinish(facts.streamFinish);
+  const upstreamCode=safeUpstreamCode(facts.diagnostic?.upstreamCode??facts.upstreamCode);
+  const status=facts.diagnostic?.httpStatus??facts.httpStatus;
+  if(upstreamCode)result.upstreamCode=upstreamCode;
+  if(Number.isInteger(status)&&status>=400&&status<=599)result.httpStatus=status;
+  if(facts.nativeToolOutput===true)result.nativeToolOutput=true;
   return result;
 }
 function streamFactsForExport(facts){
   const result=safeStreamFacts(facts);
-  if(facts.validationDiagnostic?.code==='INVALID_TOOL_INPUT'){
+  const review=safeReviewDiagnostic(facts.validationDiagnostic);
+  if(review)result.validationDiagnostic=review;
+  else if(facts.validationDiagnostic?.code==='INVALID_TOOL_INPUT'){
     const diagnostic=safeToolInputDiagnostic(facts.validationDiagnostic);
     if(diagnostic)result.validationDiagnostic=diagnostic;
   }
