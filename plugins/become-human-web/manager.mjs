@@ -43,6 +43,20 @@ export async function apply(ctx,config){
   assertOfflineStoreUnlocked(managerHome);
   const bootstrapHome=process.env.BH_SERVICE_MANAGER_LOCK_HOME,bootstrapNonce=process.env.BH_SERVICE_MANAGER_LOCK_NONCE;delete process.env.BH_SERVICE_MANAGER_LOCK_HOME;delete process.env.BH_SERVICE_MANAGER_LOCK_NONCE;
   const managerLease=bootstrapHome===path.resolve(managerHome)&&bootstrapNonce?adoptRunningLock(managerHome,bootstrapNonce):acquireRunningLock(managerHome);let startupRuntime,startupRemote,startupIm,startupHost,startupExtensions,startupUpdater,startupDevelopment;
+  // DSH keeps these registries alive across plugin reloads. Only release
+  // registrations that succeeded for this instance, including partial startup.
+  const disposers=[];
+  let closing=false,tick,modelTimer;
+  function registerRoute(registry,route){
+    const dispose=registry.register(route);
+    if(typeof dispose==='function')disposers.push(dispose);
+  }
+  function stopServing(){
+    closing=true;
+    clearTimeout(tick);
+    clearTimeout(modelTimer);
+    while(disposers.length)disposers.pop()();
+  }
   try{
   const root=path.join(managerHome,'become-human-manager');await fs.mkdir(root,{recursive:true,mode:0o700});
   if(process.platform!=='win32'){
@@ -80,7 +94,7 @@ export async function apply(ctx,config){
   ctx.provide('becomeHumanRemote',Object.freeze({contractVersion:1,registerAdapter:(kind,adapter)=>remote.register(kind,adapter),receive:(channelId,envelope)=>remote.receive(channelId,envelope)}));
   let bootError;if(!await updater.readyToBoot())bootError='UPDATE_RESTART_OR_RECOVERY_REQUIRED';else if(extensions.blocked)bootError='EXTENSION_RECOVERY_REQUIRED';else if(!onboarding.required&&onboarding.supported)try{await runtime.start();await updater.afterBoot();}catch(error){bootError=safeOperationCode(error,'WORKER_START_FAILED');}
   else if(!onboarding.supported)bootError=onboarding.describe().error??onboarding.issues[0]?.code??'SETUP_ENVIRONMENT_UNSUPPORTED';
-  let closing=false,tick,lastRemoteError=null,operations=Promise.resolve();
+  let lastRemoteError=null,operations=Promise.resolve();
   const modelSync=new ModelSourceSync({runtime,onboarding,remote,canApply:()=>!closing&&!updater.blocksRuntime&&!updater.busy&&!extensions.active&&!extensions.blocked&&!development.active});
   const refreshModels=(force=false)=>{
     const current=operations.catch(()=>{}).then(async()=>{
@@ -91,7 +105,7 @@ export async function apply(ctx,config){
   };
   // Keep credential detection independent of remote channel timeouts. At
   // most one scheduled read is queued; a later event marks that read dirty.
-  let modelTimer,modelRunning=false,modelNotified=false;
+  let modelRunning=false,modelNotified=false;
   const scheduleModels=(ms=1500)=>{
     if(closing||modelRunning)return;
     clearTimeout(modelTimer);
@@ -200,7 +214,7 @@ export async function apply(ctx,config){
     }
     return runtime.read({...input,sessionId:current.sessionId});
   }
-  ctx.connection.fetch.register({path:'/api/become-human-native',methods:['POST'],requestBody:'streaming',fetch:async request=>{
+  registerRoute(ctx.connection.fetch,{path:'/api/become-human-native',methods:['POST'],requestBody:'streaming',fetch:async request=>{
     let rpcId='invalid-request';const reply=result=>Response.json({type:'server-response',rpcId,result},{headers:{'Cache-Control':'no-store'}});
     try{const reader=request.body?.getReader(),parts=[];let bytes=0;if(reader)while(true){const part=await reader.read();if(part.done)break;bytes+=part.value.length;if(bytes>8388608){await reader.cancel();throw new Error('TOO_LARGE');}parts.push(Buffer.from(part.value));}
       const message=JSON.parse(Buffer.concat(parts).toString());if(typeof message?.rpcId==='string'&&message.rpcId.length<=128)rpcId=message.rpcId;
@@ -209,20 +223,20 @@ export async function apply(ctx,config){
       const value=await (message.payload.method==='read'?read(message.payload.payload):mutate(message.payload.payload));return reply({ok:true,value});
     }catch(e){const code=/^[A-Z][A-Z0-9_]{2,64}$/.test(e.message)?e.message:'NATIVE_REQUEST_FAILED';return reply({ok:false,error:{code,message:code,details:{}}});}
   }});
-  ctx.connection.fetch.register({path:'/api/become-human/state',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json(await state(),{headers:{'Cache-Control':'no-store'}})});
-  ctx.connection.fetch.register({path:'/api/become-human/im-catalog',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json(await im.describe(),{headers:{'Cache-Control':'no-store'}})});
-  ctx.connection.fetch.register({path:'/api/become-human/control',methods:['POST'],requestBody:'streaming',fetch:async request=>{
+  registerRoute(ctx.connection.fetch,{path:'/api/become-human/state',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json(await state(),{headers:{'Cache-Control':'no-store'}})});
+  registerRoute(ctx.connection.fetch,{path:'/api/become-human/im-catalog',methods:['GET'],requestBody:'buffered',fetch:async()=>Response.json(await im.describe(),{headers:{'Cache-Control':'no-store'}})});
+  registerRoute(ctx.connection.fetch,{path:'/api/become-human/control',methods:['POST'],requestBody:'streaming',fetch:async request=>{
     try{const reader=request.body?.getReader(),parts=[];let bytes=0;if(reader)while(true){const r=await reader.read();if(r.done)break;bytes+=r.value.length;if(bytes>8388608){await reader.cancel();return Response.json({error:'TOO_LARGE'},{status:413});}parts.push(Buffer.from(r.value));}const input=JSON.parse(Buffer.concat(parts).toString());if(bytes>8192&&!['media-upload','extension-stage'].includes(input.op))return Response.json({error:'TOO_LARGE'},{status:413});return Response.json(await mutate(input));}
     catch(error){const code=error.message;return Response.json({error:/^[A-Z][A-Z0-9_]{2,64}$/.test(code)?code:'MANAGER_CONTROL_FAILED'},{status:error.status??400});}
   }});
   const hostAuth=serverAuthenticatesRoutes(runtimeVersion);
   const auth=hostAuth?{auth:'required'}:{};
-  ctx.webServer.register({path:'/become-human-extension-client.js',kind:'exact',...auth,handler:async(req,res)=>{
+  registerRoute(ctx.webServer,{path:'/become-human-extension-client.js',kind:'exact',...auth,handler:async(req,res)=>{
     if(!hostAuth&&!ctx.connection.authorizeIndex(req,res))return;if(req.method!=='GET'){res.writeHead(405);res.end();return;}
     try{const url=new URL(req.url,'http://localhost'),script=await pageBridge.script({key:url.searchParams.get('key'),fingerprint:url.searchParams.get('fingerprint')});res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(script);}catch{res.writeHead(409,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('EXTENSION_PAGE_UNAVAILABLE');}
   }});
   // Old bookmarks now open the authenticated Human workspace.
-  ctx.webServer.register({path:'/become-human',kind:'exact',...auth,handler:(req,res)=>{
+  registerRoute(ctx.webServer,{path:'/become-human',kind:'exact',...auth,handler:(req,res)=>{
     if(!hostAuth&&!ctx.connection.authorizeIndex(req,res))return;
     if(req.method!=='GET'){res.writeHead(405);res.end();return;}
     res.writeHead(302,{Location:'/?human=1','Cache-Control':'no-store'});res.end();
@@ -233,8 +247,9 @@ export async function apply(ctx,config){
     try{await fs.rename(temporary,path.join(root,'launch.json'));}
     finally{await fs.rm(temporary,{force:true});}
   }
-  ctx.effect(()=>async()=>{closing=true;clearTimeout(tick);clearTimeout(modelTimer);if(runtime.runtimeLease)runtime.recordLifecycle('manager-shutdown-requested');await im.close();await operations.catch(error=>runtime.recordLifecycle('manager-control-failed-on-close',{code:safeOperationCode(error,'MANAGER_CONTROL_FAILED')}));await development.close();await updater.close();await extensions.close();await hostCapabilities.close();await remote.close();await runtime.close({preserveRun:true});releaseRunningLock(managerLease);});
+  ctx.effect(()=>async()=>{stopServing();if(runtime.runtimeLease)runtime.recordLifecycle('manager-shutdown-requested');await im.close();await operations.catch(error=>runtime.recordLifecycle('manager-control-failed-on-close',{code:safeOperationCode(error,'MANAGER_CONTROL_FAILED')}));await development.close();await updater.close();await extensions.close();await hostCapabilities.close();await remote.close();await runtime.close({preserveRun:true});releaseRunningLock(managerLease);});
   }catch(error){
+    stopServing();
     let stopped=true;for(const component of [startupDevelopment,startupUpdater,startupExtensions,startupHost,startupIm,startupRemote,startupRuntime])if(component)try{await component.close();}catch(closeError){stopped=false;startupRuntime?.recordLifecycle('manager-start-cleanup-failed',{code:safeOperationCode(closeError,'MANAGER_CLEANUP_FAILED')});}
     if(stopped)releaseRunningLock(managerLease);throw error;
   }

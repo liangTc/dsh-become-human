@@ -1,6 +1,6 @@
 {
   "name": "dsh-become-human-web",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "type": "module",
   "description": "A personal agent with persistent persona, memory and approved plugin development for DSH Web and Desktop",
   "icon": "./docs/assets/avatar-pixel-icon.png",

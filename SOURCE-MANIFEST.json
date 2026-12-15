@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "0.7.4",
+  "version": "0.7.5",
   "status": "candidate",
   "targetChannel": "stable",
   "published": false,
@@ -52,8 +52,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 74548,
-      "sha256": "18850bec2a6af7bd87ef69ebe6ecc72c72e105fa2e85daeec49f313c4061c40a"
+      "bytes": 74859,
+      "sha256": "508070b3fdcc2aecbd5d24fc667a6d9e496c7414b09bbdc9cb2bf7674208ecf2"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -72,13 +72,13 @@
     },
     {
       "path": "README.en.md",
-      "bytes": 4614,
-      "sha256": "77a09d4d8cdbb90017e7ac335409ef5d33a7047b7cdd3b90c0ac0fe104b8ec18"
+      "bytes": 4786,
+      "sha256": "18eda9d73889f37a11c061dc231d00f9324e8bc82c415390c6f4de789c801d02"
     },
     {
       "path": "README.md",
-      "bytes": 4516,
-      "sha256": "f439edc6069848da465abd5854ae39e01f6fe0e3eb50a4ef06282243f8c0399e"
+      "bytes": 4692,
+      "sha256": "fb0f62da6f766e9bb1e99822a324f6973d34037fe2239b43cf21d148e97fa09f"
     },
     {
       "path": "SECURITY.md",
@@ -127,8 +127,8 @@
     },
     {
       "path": "docs/INSTALLATION.md",
-      "bytes": 22383,
-      "sha256": "c99ee2e2eb64d1546a5dfa74bef3024b7a9b662abed5697f5f035a501aa994a0"
+      "bytes": 23093,
+      "sha256": "e2285ad43a6d4b3ad09e2384c7069f6f5d64f6be3f584558100eca9b94a13868"
     },
     {
       "path": "docs/LEARNING_AND_CONVERSATION.md",
@@ -468,7 +468,7 @@
     {
       "path": "package.json",
       "bytes": 1153,
-      "sha256": "a02eac5f6db4be7138d5e87fde16b4255040d716cfca0b94f8dc62fdf44f1ccc"
+      "sha256": "6d95c0db6583f67e52cbd8e63cf56f8c60a787c942d4cf2e28b871309b906da6"
     },
     {
       "path": "plugins/become-human-web/LICENSE",
@@ -482,8 +482,8 @@
     },
     {
       "path": "plugins/become-human-web/README.md",
-      "bytes": 3922,
-      "sha256": "f1db650daac10c3dbca544148ae0a50986d235967e5552d269702a2c64dad5cc"
+      "bytes": 4016,
+      "sha256": "5991ab965856034e12c43ee7ad5d8a266a07f48da3a7d5cb7a3f520a01a4f095"
     },
     {
       "path": "plugins/become-human-web/THIRD_PARTY_NOTICES.md",
@@ -608,7 +608,7 @@
     {
       "path": "plugins/become-human-web/im/BUILD-MANIFEST.json",
       "bytes": 60367,
-      "sha256": "fe652a4d7864584eb3ca2ab1bd7e7c292465fa34550de931038f9bcbd752d231"
+      "sha256": "42cb6eaf0d622d19c7f67240416dc69e49003182b1e0c2b744ee16f110281837"
     },
     {
       "path": "plugins/become-human-web/im/LICENSE",
@@ -2672,8 +2672,8 @@
     },
     {
       "path": "plugins/become-human-web/manager.mjs",
-      "bytes": 25929,
-      "sha256": "acd7b19363445e087fdb9ffeb04fff9821157c9a3fcf267cb62412a005200826"
+      "bytes": 26416,
+      "sha256": "929bd992b3d14cc350bfd6bd28e1fa9eae62b2dcdf114a76e4bf8e8284fe7d8f"
     },
     {
       "path": "plugins/become-human-web/model-alerts.mjs",
@@ -2948,12 +2948,12 @@
     {
       "path": "plugins/become-human-web/package-lock.json",
       "bytes": 460558,
-      "sha256": "5db1b47808a1ed04d4e186ea97c001461aa0432b23130f0ab05a8d45ce5288de"
+      "sha256": "7225f39080157eb026c5b258f3e371e8876a7bd7340a65c7334b448fea9272dd"
     },
     {
       "path": "plugins/become-human-web/package.json",
       "bytes": 8032,
-      "sha256": "57477950fecaf0c4d025085701c745ae54e4c6f1c294e60578f8a4a4f6932d70"
+      "sha256": "9051696b5656d21d4644a4ef16d6153356eafe64dcf2c9b1b99489b74b81c05d"
     },
     {
       "path": "plugins/become-human-web/plugin-development-bootstrap.mjs",
@@ -3728,7 +3728,7 @@
     {
       "path": "plugins/become-human/package.json",
       "bytes": 6024,
-      "sha256": "c636b111eb4269ab11ad6897f1543c2777f7189acdb7ffa5ba06ac1c82f33fc6"
+      "sha256": "eb6ceb86f56b18af1404cb5a87bb8d46eaca87efcc796f320e0c86a323f9463e"
     },
     {
       "path": "plugins/become-human/person-speech.mjs",
@@ -4232,8 +4232,8 @@
     },
     {
       "path": "scripts/verify-desktop-manager.mjs",
-      "bytes": 4233,
-      "sha256": "73371d8bb6266ec64612649f2da415829ab6c7186cafd94ef796d9a28ba33dc3"
+      "bytes": 5235,
+      "sha256": "b8e89e5829e5113bcbfba28061ad5239f9e67ded5d17a14ae6cf025fa48b9ac9"
     },
     {
       "path": "scripts/verify-desktop-worker.mjs",
