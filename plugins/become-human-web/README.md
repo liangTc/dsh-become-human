@@ -20,10 +20,11 @@ Web 使用 Node.js 24+ 和 DSH `0.2.0-rc.2`。Desktop 使用应用自带运行�
 **Web 安装命令**
 
 ```sh
-npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
+human_version=$(npm view dsh-become-human-web@latest version --registry=https://registry.npmjs.org/) &&
+npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "dsh-become-human-web@${human_version:?}" --registry=https://registry.npmjs.org/
 ```
 
-**Desktop** 进入「插件 → 添加插件」，填入 `dsh-become-human-web@latest` 或下载好的 tgz 绝对路径，安装后启用并重启。[预构建包与校验文件](https://github.com/liangTc/dsh-become-human/releases/latest)
+**Desktop** 进入「插件 → 添加插件」，填入最新预构建包的本机绝对路径，安装后启用并重启。[预构建包与校验文件](https://github.com/liangTc/dsh-become-human/releases/latest)
 
 打开 **Human → 选择模型 → 设置人物与额度 → 创建并启动**。自主活动和人格偏移默认关闭，按需开启。模型先在宿主配置，凭据通过引用解析；首次设置不接收明文密钥。
 

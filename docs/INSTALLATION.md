@@ -34,13 +34,14 @@ Desktop 首次设置可选择宿主模型，退出并重新启动后回到原会
 在终端运行以下命令安装并启动 DSH Web。首次使用时，在宿主中配置模型，再打开 Human 完成首次设置。
 
 ```sh
-npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
+human_version=$(npm view dsh-become-human-web@latest version --registry=https://registry.npmjs.org/) &&
+npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "dsh-become-human-web@${human_version:?}" --registry=https://registry.npmjs.org/
 npx --yes --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web
 ```
 
 Linux 和 macOS 将保护本地数据所需的密钥保存在当前用户的 `~/.dsh-become-human-keys/wrapping.key`。目录权限为 `0700`，文件权限为 `0600`。恢复加密数据需要原账户中的这把密钥和原数据路径。Windows 继续使用 DPAPI。
 
-Apple Silicon Desktop 用户可在宿主「插件 → 添加插件」中填入 `dsh-become-human-web@latest` 或下载好的 tgz 绝对路径。已验证官方 `0.2.2-rc.3` 和 `0.2.2-rc.5`。Linux 和 Intel Mac 的 Desktop 原生验收仍缺相应安装包。[平台测试记录](TESTING_STATUS.md)
+Apple Silicon Desktop 用户请[下载最新安装包](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)，在宿主「插件 → 添加插件」中填入 tgz 绝对路径。已验证官方 `0.2.2-rc.3` 和 `0.2.2-rc.5`。Linux 和 Intel Mac 的 Desktop 原生验收仍缺相应安装包。[平台测试记录](TESTING_STATUS.md)
 
 <a id="desktop-windows"></a>
 
@@ -86,10 +87,14 @@ npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --packag
 
 ### 从 npm 安装
 
+先向 npm 查询 `latest`，再把查到的版本交给 DSH。pnpm 11 默认有 [24 小时发布等待期](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)，直接把 `@latest` 交给宿主可能选中上一版。以下命令无需手填版本号，保留宿主现有配置。
+
 停止要更新的 DSH 服务后执行（与下方 `.tgz` 方式二选一）：
 
 ```powershell
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
+$humanVersion = npm view dsh-become-human-web@latest version --registry=https://registry.npmjs.org/
+if ($LASTEXITCODE -ne 0 -or $humanVersion -notmatch '^\d+\.\d+\.\d+$') { throw '无法确认最新正式版' }
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "dsh-become-human-web@$humanVersion" --registry=https://registry.npmjs.org/
 ```
 
 安装后直接进入第 4 步启动与配置，无需重复安装本地包。组合包与依赖使用 npm 官方注册表。若宿主的发布等待期暂时拦截新版本，可使用下方的 GitHub 预构建包，核对校验文件后再安装。

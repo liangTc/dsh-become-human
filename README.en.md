@@ -31,12 +31,13 @@ One log-processing plugin completed the full path from an owner request and appr
 
 ## Get started
 
-**Desktop** supports DSH `0.2.2-rc.3` and `0.2.2-rc.5`, plus `0.3.0-rc.2` on Windows. Enter `dsh-become-human-web@latest` or the absolute path to the downloaded tgz under **Plugins → Add plugin**, enable it and restart. [Prebuilt package](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)
+**Desktop** supports DSH `0.2.2-rc.3` and `0.2.2-rc.5`, plus `0.3.0-rc.2` on Windows. Enter the absolute path to the downloaded tgz under **Plugins → Add plugin**, enable it and restart. [Prebuilt package](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)
 
-**Web** requires DSH `0.2.0-rc.2` and Node.js 24+. Configure a model in the host, then run the following commands.
+**Web** requires DSH `0.2.0-rc.2` and Node.js 24+. Configure a model in the host, then run the following commands. On Windows, follow the [PowerShell instructions](docs/INSTALLATION.md#从-npm-安装).
 
 ```sh
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
+human_version=$(npm view dsh-become-human-web@latest version --registry=https://registry.npmjs.org/) &&
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "dsh-become-human-web@${human_version:?}" --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 

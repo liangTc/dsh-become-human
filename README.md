@@ -33,12 +33,13 @@ Human 按以下流程拓展能力：
 
 ## 开始使用
 
-**Desktop** 支持 DSH `0.2.2-rc.3` 和 `0.2.2-rc.5`，Windows 还支持 `0.3.0-rc.2`。在「插件 → 添加插件」填入 `dsh-become-human-web@latest` 或下载好的 tgz 绝对路径，再启用并重启。[预构建包](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)
+**Desktop** 支持 DSH `0.2.2-rc.3` 和 `0.2.2-rc.5`，Windows 还支持 `0.3.0-rc.2`。下载最新安装包，在「插件 → 添加插件」填入 tgz 绝对路径，再启用并重启。[预构建包](https://github.com/liangTc/dsh-become-human/releases/latest/download/dsh-become-human-web.tgz)
 
-**Web** 使用 DSH `0.2.0-rc.2` 和 Node.js 24+。在宿主配置模型后执行以下命令。
+**Web** 使用 DSH `0.2.0-rc.2` 和 Node.js 24+。在宿主配置模型后执行以下命令。Windows 请用 [PowerShell 安装步骤](docs/INSTALLATION.md#从-npm-安装)。
 
 ```sh
-npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add dsh-become-human-web@latest --registry=https://registry.npmjs.org/
+human_version=$(npm view dsh-become-human-web@latest version --registry=https://registry.npmjs.org/) &&
+npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh plugin --profile web add "dsh-become-human-web@${human_version:?}" --registry=https://registry.npmjs.org/
 npx --yes --registry=https://registry.npmjs.org/ --package=pnpm@11.28.5 --package=@deepseek-ai/dsh@0.2.0-rc.2 -- dsh web --no-open
 ```
 
